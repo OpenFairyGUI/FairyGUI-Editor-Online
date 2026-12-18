@@ -1,4 +1,5 @@
 import type { FairyPackageImportConflictStrategy } from "../services/FairyPackageTransfer";
+import { bindModalDialogLifecycle } from "../ui/EditorFormControls";
 
 export type EditorDialogContext = {
     getActiveDialog(): fgui.Window | null;
@@ -182,22 +183,20 @@ export function showEditorConfirmation(
     const cancel = content.getChild("n3").asButton;
     confirm.title = confirmTitle;
     cancel.title = "Cancel";
-    const close = (): void => {
-        dialog.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+    });
     confirm.onClick(options.eventOwner, () => {
         options.setDebugAttribute(debugAttribute, "confirmed");
-        close();
+        lifecycle.close();
         onConfirm();
     });
     cancel.onClick(options.eventOwner, () => {
         options.setDebugAttribute(debugAttribute, "cancelled");
-        close();
+        lifecycle.close();
         options.setStatus(cancelMessage);
-    });
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     });
     options.setActiveDialog(dialog);
     dialog.show();

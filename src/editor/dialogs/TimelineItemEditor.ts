@@ -14,6 +14,7 @@ import { createDefaultCustomEasePath, createDefaultTimelinePath } from "../model
 import { showTimelinePathEditor } from "../TimelinePathEditor";
 import {
     addInspectorLine,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorCheckButton,
     createInspectorTextInput,
@@ -214,16 +215,28 @@ export function showTimelineItemEditor(
     addInspectorLine(content, "timelineActionCustomEaseLabel", "Custom ease", 16, 258, 76, "#bdbdbd");
     const customEaseInput = createInspectorTextInput(content, "timelineActionCustomEase", 94, 254, 450, String(sourceModel.customEasePath || ""), true);
     const customEaseEditButton = createInspectorButton(content, "timelineActionCustomEaseEdit", "Edit...", 552, 253, 72);
+    let activeCurveDialog: fgui.Window | null = null;
+    const timelineLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            activeCurveDialog?.dispose();
+            activeCurveDialog = null;
+        },
+    });
     pathEditButton.onClick(options.eventOwner, () => {
         const startX = Number(startInput.text.split(",")[0]) || 0;
         const startY = Number(startInput.text.split(",")[1]) || 0;
         const endX = Number(endInput.text.split(",")[0]) || 0;
         const endY = Number(endInput.text.split(",")[1]) || 0;
-        showTimelinePathEditor({
+        activeCurveDialog?.dispose();
+        activeCurveDialog = showTimelinePathEditor({
             mode: "path",
             value: pathInput.text,
             defaultPoints: createDefaultTimelinePath(endX - startX, endY - startY),
             onApply: (value) => {
+                if (timelineLifecycle.isDisposed()) return;
                 pathInput.text = value;
                 options.setDebugAttribute("data-fairy-editor-timeline-curve-draft", value ? "path" : "path-cleared");
                 hint.text = "Motion path draft updated. Apply the outer Timeline action to save it.";
@@ -231,11 +244,13 @@ export function showTimelineItemEditor(
         });
     });
     customEaseEditButton.onClick(options.eventOwner, () => {
-        showTimelinePathEditor({
+        activeCurveDialog?.dispose();
+        activeCurveDialog = showTimelinePathEditor({
             mode: "ease",
             value: customEaseInput.text,
             defaultPoints: createDefaultCustomEasePath(),
             onApply: (value) => {
+                if (timelineLifecycle.isDisposed()) return;
                 customEaseInput.text = value;
                 options.setDebugAttribute("data-fairy-editor-timeline-curve-draft", "ease");
                 hint.text = "Custom ease draft updated. Apply the outer Timeline action to save it.";
@@ -345,6 +360,7 @@ export function showTimelineItemEditor(
         }
         setActionEnabled(confirm, false);
         void options.applyPreparation(preparation).then((applied) => {
+            if (timelineLifecycle.isDisposed()) return;
             if (!applied) {
                 setActionEnabled(confirm, true);
                 return;
@@ -354,13 +370,11 @@ export function showTimelineItemEditor(
                 "data-fairy-editor-timeline-item",
                 `${transitionName}:${itemIndex}:${mode}`,
             );
-            dialog.dispose();
-            if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+            timelineLifecycle.close();
         });
     });
     cancel.onClick(options.eventOwner, () => {
-        dialog.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+        timelineLifecycle.close();
         options.setStatus("Timeline action edit cancelled.");
     });
     dialog.contentPane = content;

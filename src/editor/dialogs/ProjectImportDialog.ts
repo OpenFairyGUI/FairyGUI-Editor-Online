@@ -1,5 +1,10 @@
 import type { BrowserProjectImportResult } from "../services/BrowserProjectImport";
-import { createInspectorButton, setOverflowText } from "../ui/EditorFormControls";
+import {
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    setOverflowText,
+    type ModalDialogLifecycle,
+} from "../ui/EditorFormControls";
 
 type ProjectImportDialogCallbacks = {
     applyImport: (picked: BrowserProjectImportResult, label: string) => Promise<boolean>;
@@ -12,7 +17,9 @@ type ProjectImportDialogCallbacks = {
 };
 
 export class ProjectImportDialog {
-    private host: fgui.GComponent | null = null;
+    private window: fgui.Window | null = null;
+    private dialogContent: fgui.GComponent | null = null;
+    private lifecycle: ModalDialogLifecycle | null = null;
     private pending: BrowserProjectImportResult | null = null;
     private interactionToken = 0;
     private importing = false;
@@ -35,30 +42,20 @@ export class ProjectImportDialog {
     close(): void {
         if (this.importing) return;
         this.interactionToken += 1;
-        if (!this.host) return;
-        if (this.host.parent) {
-            this.host.parent.removeChild(this.host, true);
+        if (!this.window) return;
+        const lifecycle = this.lifecycle;
+        if (lifecycle) {
+            lifecycle.close();
         } else {
-            this.host.dispose();
+            this.window.dispose();
+            this.clearWindowState();
         }
-        this.host = null;
-        this.pending = null;
-        this.callbacks.setDebugAttribute("data-fairy-editor-workspace-import-dialog", "closed");
-        this.callbacks.setDebugAttribute("data-fairy-editor-workspace-pending-import", "false");
     }
 
     layout(): void {
-        if (!this.host) return;
-        const rootWidth = Math.max(720, this.mainView.width || Laya.stage.width || 720);
-        const rootHeight = Math.max(420, this.mainView.height || Laya.stage.height || 420);
-        this.host.setXY(0, 0);
-        this.host.setSize(rootWidth, rootHeight);
-        this.host.getChild("projectImportScrim")?.setSize(rootWidth, rootHeight);
-        const dialog = this.getContent();
-        dialog?.setXY(
-            Math.round((rootWidth - dialog.width) / 2),
-            Math.round((rootHeight - dialog.height) / 2),
-        );
+        if (!this.window) return;
+        void this.mainView;
+        this.window.centerOn(fgui.GRoot.inst, true);
     }
 
     pickDirectory(): void {
@@ -84,23 +81,32 @@ export class ProjectImportDialog {
     }
 
     private ensureOpen(): void {
-        if (this.host) return;
-        const host = new fgui.GComponent();
-        host.name = "projectImportDialogHost";
-        host.opaque = true;
-        host.touchable = true;
-
-        const scrim = new fgui.GGraph();
-        scrim.name = "projectImportScrim";
-        scrim.drawRect(0, "#000000", "rgba(0,0,0,0.45)");
-        host.addChild(scrim);
-
+        if (this.window) return;
+        const windowDialog = new fgui.Window();
+        windowDialog.modal = true;
+        windowDialog.name = "projectImportDialogHost";
         const dialog = fgui.UIPackage.createObject("Builder", "CreateProjectDialog").asCom;
         dialog.name = "projectImportDialog";
-        host.addChild(dialog);
         this.configure(dialog);
-        this.mainView.addChild(host);
-        this.host = host;
+        windowDialog.contentPane = dialog;
+        this.window = windowDialog;
+        this.dialogContent = dialog;
+        this.lifecycle = bindModalDialogLifecycle(windowDialog, {
+            eventOwner: this,
+            onDispose: () => this.clearWindowState(),
+        });
+        windowDialog.show();
+        windowDialog.centerOn(fgui.GRoot.inst, true);
+    }
+
+    private clearWindowState(): void {
+        this.interactionToken += 1;
+        this.window = null;
+        this.dialogContent = null;
+        this.lifecycle = null;
+        this.pending = null;
+        this.callbacks.setDebugAttribute("data-fairy-editor-workspace-import-dialog", "closed");
+        this.callbacks.setDebugAttribute("data-fairy-editor-workspace-pending-import", "false");
     }
 
     private configure(dialog: fgui.GComponent): void {
@@ -254,6 +260,7 @@ export class ProjectImportDialog {
             this.render(readyMessage);
             this.callbacks.setStatus(readyStatus);
         } catch (error) {
+            if (token !== this.interactionToken) return;
             this.pending = null;
             this.render(`选择失败：${error instanceof Error ? error.message : String(error)}`);
             this.callbacks.onError(label, error);
@@ -283,7 +290,7 @@ export class ProjectImportDialog {
             }
         } finally {
             this.importing = false;
-            if (cancel && this.host) {
+            if (cancel && this.window) {
                 cancel.title = "取消";
                 cancel.grayed = false;
                 cancel.touchable = true;
@@ -292,8 +299,7 @@ export class ProjectImportDialog {
     }
 
     private getContent(): fgui.GComponent | null {
-        const dialog = this.host?.getChild("projectImportDialog");
-        return dialog ? dialog.asCom : null;
+        return this.dialogContent;
     }
 
     private addLine(

@@ -6,7 +6,7 @@ import { importTypeScriptModule } from "../import-typescript-module.mjs";
 const root = process.cwd();
 
 function readSource(relativePath) {
-    return readFileSync(path.join(root, relativePath), "utf8");
+    return readFileSync(path.join(root, relativePath), "utf8").replace(/\r\n/g, "\n");
 }
 
 const editorShellSource = readSource("src/editor/EditorShell.ts");

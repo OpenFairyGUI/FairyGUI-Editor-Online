@@ -35,7 +35,7 @@ import type { ImageResourceEditableProps } from "../model/EditorCommand";
 import type { ProjectSnapshotPackage, ProjectSnapshotResource } from "../model/ProjectSnapshot";
 import { pickBrowserFile, pickBrowserFiles } from "../services/BrowserProjectImport";
 import { createStoredZipBlob } from "../services/BrowserProjectStorage";
-import { addDialogBackground } from "../ui/EditorFormControls";
+import { addDialogBackground, bindModalDialogLifecycle } from "../ui/EditorFormControls";
 
 export type ResourceEditorContext = {
     resource: ProjectSnapshotResource | null;
@@ -451,14 +451,19 @@ export function showImageEditor(options: ResourceEditorContext): void {
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        if (disposed) return;
-        disposed = true;
-        if (preview) preview.url = "";
-        if (previewUrl) releaseLayaObjectUrl(previewUrl);
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            disposed = true;
+            if (preview) preview.url = "";
+            if (previewUrl) {
+                releaseLayaObjectUrl(previewUrl);
+                previewUrl = "";
+            }
+        },
+    });
     updateSource.onClick(options.eventOwner, () => void applySourceUpdate());
     cutAlpha.onClick(options.eventOwner, () => void applyAlphaCrop());
     content.getChild("apply").asButton.onClick(options.eventOwner, () => void apply(false));
@@ -469,7 +474,7 @@ export function showImageEditor(options: ResourceEditorContext): void {
             return;
         }
         options.setStatus("Image edit cancelled.");
-        dialog.dispose();
+        lifecycle.close();
     });
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
@@ -721,23 +726,29 @@ export function showFontEditor(options: ResourceEditorContext): void {
                     sourceBytes: new TextEncoder().encode(nextSource),
                 },
             ));
-            if (!applied) return;
+            if (lifecycle.isDisposed() || !applied) return;
             source = nextSource;
             options.setStatus(`Updated bitmap font ${resource.name || resource.id}.`);
-            if (close) dialog.dispose();
+            if (close) lifecycle.close();
         } finally {
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        preview.url = "";
-        if (previewUrl) releaseLayaObjectUrl(previewUrl);
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            preview.url = "";
+            if (previewUrl) {
+                releaseLayaObjectUrl(previewUrl);
+                previewUrl = "";
+            }
+        },
+    });
     content.getChild("apply").asButton.onClick(options.eventOwner, () => void apply(false));
     content.getChild("save").asButton.onClick(options.eventOwner, () => void apply(true));
-    content.getChild("cancel").asButton.onClick(options.eventOwner, () => dialog.dispose());
+    content.getChild("cancel").asButton.onClick(options.eventOwner, () => lifecycle.close());
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
     options.setActiveDialog(dialog);
@@ -912,14 +923,18 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
             schedule();
         }, delay);
     };
-    const cleanup = (): void => {
-        if (cleaned) return;
-        cleaned = true;
-        clearTimer();
-        preview.url = "";
-        for (const url of previewUrls) if (url) releaseLayaObjectUrl(url);
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
+    bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            if (cleaned) return;
+            cleaned = true;
+            clearTimer();
+            preview.url = "";
+            for (const url of previewUrls) if (url) releaseLayaObjectUrl(url);
+        },
+    });
     content.getChild("btnExport").asButton.onClick(options.eventOwner, () => {
         void exportMovieClipFrames(movieClip).then((blob) => {
             options.download(blob, `${resource.name || resource.id}-frames.zip`);
@@ -929,7 +944,6 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
             options.setStatus(`MovieClip export failed: ${error instanceof Error ? error.message : String(error)}`);
         });
     });
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
     play.selected = true;
     play.onClick(options.eventOwner, schedule);
     const readReplacementTiming = (): MovieClipTimingUpdate | null => {

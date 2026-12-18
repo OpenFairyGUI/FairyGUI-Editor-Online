@@ -14,9 +14,12 @@ import type { ProjectSnapshotComponent } from "../model/ProjectSnapshot";
 import {
     addInspectorLine,
     addDialogBackground,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposePopupMenu,
+    openBrowserColorPicker,
 } from "../ui/EditorFormControls";
 
 export type ComponentPropertyEditorContext = {
@@ -150,22 +153,24 @@ export function showComponentCustomPropertyDefinitionsEditor(options: ComponentP
                 },
                 { ...current, customProperties: properties },
             ));
-            if (!applied) return;
+            if (customLifecycle.isDisposed() || !applied) return;
             options.setDebugAttribute(
                 "data-fairy-editor-component-custom-properties",
                 `${selector.componentResourceId}:${properties.length}`,
             );
-            dialog.dispose();
+            customLifecycle.close();
         } finally {
             busy = false;
         }
     });
+    const customLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+    });
     content.getChild("close").onClick(options.eventOwner, () => {
         options.setStatus("Component custom properties edit cancelled.");
-        dialog.dispose();
-    });
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+        customLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
@@ -245,7 +250,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     pivotPreset.enabled = true;
     pivotPreset.tooltips = "选择轴心预设";
     pivotPreset.onClick(options.eventOwner, () => {
-        pivotPresetMenu?.dispose();
+        disposePopupMenu(pivotPresetMenu);
         const menu = new fgui.PopupMenu();
         pivotPresetMenu = menu;
         for (const [title, x, y] of [
@@ -271,10 +276,19 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     });
 
     let scrollDraft = structuredClone(current);
+    let activeScrollDialog: fgui.Window | null = null;
     panel.getChild("scrollEdit").enabled = true;
     panel.getChild("scrollEdit").asButton.onClick(options.eventOwner, () => {
+        activeScrollDialog?.dispose();
         const scrollDialog = new fgui.Window();
         scrollDialog.modal = true;
+        activeScrollDialog = scrollDialog;
+        const scrollLifecycle = bindModalDialogLifecycle(scrollDialog, {
+            eventOwner: options.eventOwner,
+            onDispose: () => {
+                if (activeScrollDialog === scrollDialog) activeScrollDialog = null;
+            },
+        });
         const scrollContent = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
         scrollContent.setSize(284, 590);
         scrollContent.getChild("n2").visible = false;
@@ -342,9 +356,9 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
                 headerRes: scrollLabel("headerRes").title.trim(),
                 footerRes: scrollLabel("footerRes").title.trim(),
             };
-            scrollDialog.dispose();
+            scrollLifecycle.close();
         });
-        closeScroll.onClick(options.eventOwner, () => scrollDialog.dispose());
+        closeScroll.onClick(options.eventOwner, () => scrollLifecycle.close());
         scrollDialog.contentPane = scrollContent;
         scrollDialog.show();
         scrollDialog.centerOn(fgui.GRoot.inst, true);
@@ -425,32 +439,26 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     const pickerColor = /^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : "#383838";
     colorSwatch.fillColor = pickerColor;
     bgColorButton.tooltips = `Background color: ${bgColorValue || "(default)"}. Click to pick.`;
-    let colorPicker: HTMLInputElement | null = null;
+    let disposeColorPicker: (() => void) | null = null;
     const removeColorPicker = (): void => {
-        colorPicker?.remove();
-        colorPicker = null;
+        disposeColorPicker?.();
+        disposeColorPicker = null;
     };
     bgColorButton.onClick(options.eventOwner, () => {
         removeColorPicker();
-        const input = document.createElement("input");
-        input.type = "color";
-        input.value = /^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : pickerColor;
-        input.setAttribute("aria-label", "Component background color");
-        input.setAttribute("data-fairy-editor-component-background-color", selector.componentResourceId);
-        input.style.position = "fixed";
-        input.style.left = "-100px";
-        input.style.top = "-100px";
-        input.addEventListener("input", () => {
-            bgColorValue = input.value;
-            colorSwatch.fillColor = bgColorValue;
-            bgColorButton.tooltips = `Background color: ${bgColorValue}. Click to pick.`;
-            bgColorEnabled.selected = true;
-            options.setDebugAttribute("data-fairy-editor-component-background-color-draft", bgColorValue);
+        disposeColorPicker = openBrowserColorPicker({
+            initialColor: /^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : pickerColor,
+            ariaLabel: "Component background color",
+            dataAttributes: { "data-fairy-editor-component-background-color": selector.componentResourceId },
+            onInput: (nextColor) => {
+                bgColorValue = nextColor;
+                colorSwatch.fillColor = bgColorValue;
+                bgColorButton.tooltips = `Background color: ${bgColorValue}. Click to pick.`;
+                bgColorEnabled.selected = true;
+                options.setDebugAttribute("data-fairy-editor-component-background-color-draft", bgColorValue);
+            },
+            onClose: () => { disposeColorPicker = null; },
         });
-        input.addEventListener("change", removeColorPicker, { once: true });
-        document.body.appendChild(input);
-        colorPicker = input;
-        input.click();
     });
     const clearBackgroundColor = createInspectorButton(
         panel,
@@ -553,28 +561,33 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
                 return;
             }
             const applied = await options.applyPreparation(preparation);
-            if (!applied) return;
+            if (propsLifecycle.isDisposed() || !applied) return;
             options.setDebugAttribute(
                 "data-fairy-editor-component-properties",
                 `${selector.componentResourceId}:${updated.size.width}x${updated.size.height}:${updated.properties.overflow}:${updated.properties.scrollType}:${updated.properties.pivot.x},${updated.properties.pivot.y}:${updated.properties.opaque}:${updated.properties.initName}:${updated.properties.mask}:${updated.properties.hitTest}:${updated.properties.bgColorEnabled ? updated.properties.bgColor : "disabled"}`,
             );
-            if (close) dialog.dispose();
+            if (close) propsLifecycle.close();
         } finally {
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        removeColorPicker();
-        pivotPresetMenu?.dispose();
-        pivotPresetMenu = null;
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const propsLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            removeColorPicker();
+            disposePopupMenu(pivotPresetMenu);
+            pivotPresetMenu = null;
+            activeScrollDialog?.dispose();
+            activeScrollDialog = null;
+        },
+    });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
         options.setStatus("Component properties edit cancelled.");
-        dialog.dispose();
+        propsLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
@@ -760,24 +773,26 @@ export function showComponentExtensionPropertiesEditor(options: ComponentPropert
                 return;
             }
             const applied = await options.applyPreparation(preparation);
-            if (!applied) return;
+            if (extLifecycle.isDisposed() || !applied) return;
             options.setDebugAttribute(
                 "data-fairy-editor-component-extension-properties",
                 `${selector.componentResourceId}:${current.extensionType}`,
             );
-            if (close) dialog.dispose();
+            if (close) extLifecycle.close();
         } finally {
             busy = false;
         }
     };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const extLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
         options.setStatus(`${current.extensionType} definition properties edit cancelled.`);
-        dialog.dispose();
+        extLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();

@@ -16,7 +16,6 @@ const OUTPUT_PATH = path.resolve(
 	'editor',
 	'project-snapshot.json',
 );
-const OUTPUT_META_PATH = `${OUTPUT_PATH}.meta`;
 
 function callOptional(object, methodName, fallback) {
 	if (!object || typeof object[methodName] !== 'function') return fallback;
@@ -170,12 +169,7 @@ const snapshot = {
 };
 
 await mkdir(path.dirname(OUTPUT_PATH), { recursive: true });
-await writeFile(OUTPUT_PATH, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
-await writeFile(
-	OUTPUT_META_PATH,
-	`${JSON.stringify({ uuid: '437ccad5-fbc5-45d4-970d-46f83241a7e9' }, null, 2)}\n`,
-	'utf8',
-);
+await writeFile(OUTPUT_PATH, JSON.stringify(snapshot), 'utf8');
 
 console.log(
 	JSON.stringify(

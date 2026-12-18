@@ -378,6 +378,17 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             options.setStatus("Publish settings skipped: JPEG quality must be an integer from 0 to 100.");
             return;
         }
+        const hasCodeGeneration = Boolean(
+            publish.codeGeneration
+            && typeof publish.codeGeneration === "object"
+            && !Array.isArray(publish.codeGeneration),
+        );
+        const nextCodeGeneration = hasCodeGeneration || allowGenCode.selected
+            ? {
+                ...object(publish.codeGeneration),
+                allowGenCode: allowGenCode.selected,
+            }
+            : undefined;
         projectSettings.publish = {
             ...publish,
             path: text(globalPanel, "path"),
@@ -393,6 +404,7 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
                 | (globalPanel.getChild("4x").asButton.selected ? 4 : 0),
             jpegQuality,
             compressPNG: globalPanel.getChild("compressPNG").asComboBox.selectedIndex === 1,
+            ...(nextCodeGeneration ? { codeGeneration: nextCodeGeneration } : {}),
             atlasSetting: {
                 ...atlas,
                 maxSize: Number(globalPanel.getChild("maxAtlasSize").asComboBox.value),

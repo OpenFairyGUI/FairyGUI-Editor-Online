@@ -13,9 +13,11 @@ import type { EditorDisplayNodeSelector } from "../model/EditorCommand";
 import type { ProjectSnapshotDisplayNode } from "../model/ProjectSnapshot";
 import {
     addInspectorLine,
+    bindModalDialogLifecycle,
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposePopupMenu,
 } from "../ui/EditorFormControls";
 
 export type RelationGearEditorContext = {
@@ -190,16 +192,23 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
             ...replacements.map((relation) => ({ targetNodeId, ...relation })),
         );
     };
+    const relationLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            if (typePopup) {
+                fgui.GRoot.inst.hidePopup(typePopup);
+                typePopup.dispose();
+                typePopup = null;
+            }
+            disposePopupMenu(targetMenu);
+            targetMenu = null;
+            options.setDebugAttribute("data-fairy-editor-relations-dialog", "closed");
+        },
+    });
     const closeDialog = (): void => {
-        if (typePopup) {
-            fgui.GRoot.inst.hidePopup(typePopup);
-            typePopup.dispose();
-            typePopup = null;
-        }
-        targetMenu?.dispose();
-        targetMenu = null;
-        dialog.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+        relationLifecycle.close();
     };
     const showTypes = (targetNodeId: string, anchor: fgui.GObject): void => {
         if (typePopup) {
@@ -282,7 +291,7 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     };
 
     addTarget.onClick(options.eventOwner, () => {
-        targetMenu?.dispose();
+        disposePopupMenu(targetMenu);
         const menu = new fgui.PopupMenu();
         targetMenu = menu;
         const available = model.targets.filter((target) => !draftTargets.has(target.id));
@@ -402,12 +411,18 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
     let activeMode = "default";
     let commitEditor = (): void => undefined;
     let addMenu: fgui.PopupMenu | null = null;
+    const gearLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            disposePopupMenu(addMenu);
+            addMenu = null;
+            options.setDebugAttribute("data-fairy-editor-gears-dialog", "closed");
+        },
+    });
     const closeDialog = (): void => {
-        addMenu?.dispose();
-        addMenu = null;
-        dialog.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-        options.setDebugAttribute("data-fairy-editor-gears-dialog", "closed");
+        gearLifecycle.close();
     };
     const findController = (name: string) => model.controllers.find((controller) => controller.name === name)
         || model.controllers[0];
@@ -726,11 +741,17 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
             renderEditor();
         });
     };
+    const rowListenerCleanups = new WeakMap<fgui.GComponent, () => void>();
     const renderRows = (): void => {
+        for (let rowIndex = 0; rowIndex < gearList.numChildren; rowIndex += 1) {
+            const existingRow = gearList.getChildAt(rowIndex)?.asCom;
+            if (existingRow) rowListenerCleanups.get(existingRow)?.();
+        }
         gearList.removeChildrenToPool();
         for (const [index, gear] of draftGears.entries()) {
             const displayGear = gear.kind === "display" || gear.kind === "display2";
             const row = gearList.addItemFromPool("ui://Builder/GearPropsItem").asCom;
+            rowListenerCleanups.get(row)?.();
             row.name = `desktopGearRow_${gear.kind}_${index}`;
             row.data = index;
             row.alpha = selectedIndex === index ? 1 : 0.72;
@@ -756,11 +777,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                 renderRows();
                 renderEditor();
             };
-            row.onClick(options.eventOwner, select);
-            for (const childName of ["controller", "tween", "gearSettings", "positionsInPercent"]) {
-                row.getChild(childName)?.onClick(options.eventOwner, select);
-            }
-            deleteButton.onClick(options.eventOwner, (event: Laya.Event) => {
+            const onDelete = (event: Laya.Event): void => {
                 event.stopPropagation();
                 commitEditor();
                 draftGears.splice(index, 1);
@@ -768,6 +785,21 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                 activeMode = "default";
                 renderRows();
                 renderEditor();
+            };
+            const selectTargets: Array<fgui.GObject | null> = [
+                row,
+                ...["controller", "tween", "gearSettings", "positionsInPercent"].map((childName) => row.getChild(childName)),
+            ];
+            for (const target of selectTargets) {
+                target?.onClick(options.eventOwner, select);
+            }
+            deleteButton.onClick(options.eventOwner, onDelete);
+            rowListenerCleanups.set(row, () => {
+                for (const target of selectTargets) {
+                    target?.offClick(options.eventOwner, select);
+                }
+                deleteButton.offClick(options.eventOwner, onDelete);
+                rowListenerCleanups.delete(row);
             });
         }
         gearList.resizeToFit(344);
@@ -775,7 +807,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
 
     addGear.onClick(options.eventOwner, () => {
         commitEditor();
-        addMenu?.dispose();
+        disposePopupMenu(addMenu);
         const menu = new fgui.PopupMenu();
         addMenu = menu;
         const usedKinds = new Set(draftGears.map((gear) => gear.kind));

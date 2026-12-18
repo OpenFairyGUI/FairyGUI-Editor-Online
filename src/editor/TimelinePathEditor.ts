@@ -5,6 +5,7 @@ import {
     stringifyTimelinePathData,
     type TimelinePathPoint,
 } from "./model/TimelinePathData";
+import { bindModalDialogLifecycle } from "./ui/EditorFormControls";
 
 interface TimelinePathEditorOptions {
     mode: "path" | "ease";
@@ -464,6 +465,10 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
     cancel.title = "Cancel";
     cancel.setXY(550, 394);
     cancel.setSize(94, 22);
+    const pathLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: dialog,
+        onDispose: stopDrag,
+    });
     confirm.onClick(dialog, () => {
         if (points.length < 2) {
             hint.color = "#ef6f6f";
@@ -476,14 +481,11 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
             return;
         }
         options.onApply(stringifyTimelinePathData(points));
-        stopDrag();
-        dialog.dispose();
+        pathLifecycle.close();
     });
     cancel.onClick(dialog, () => {
-        stopDrag();
-        dialog.dispose();
+        pathLifecycle.close();
     });
-    dialog.on(Laya.Event.UNDISPLAY, dialog, stopDrag);
 
     refreshPointCombo();
     loadSelectedPoint();

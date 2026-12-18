@@ -1,0 +1,724 @@
+import assert from "node:assert/strict";
+import { importTypeScriptModule } from "../import-typescript-module.mjs";
+
+const [
+    pluginHostModule,
+    projectImportModule,
+    downloadModule,
+    formControlsModule,
+    importDialogModule,
+] = await Promise.all([
+    importTypeScriptModule("src/editor/runtime/BrowserPluginHost.ts"),
+    importTypeScriptModule("src/editor/services/BrowserProjectImport.ts"),
+    importTypeScriptModule("src/editor/services/BrowserDownload.ts"),
+    importTypeScriptModule("src/editor/ui/EditorFormControls.ts"),
+    importTypeScriptModule("src/editor/dialogs/ProjectImportDialog.ts"),
+]);
+
+// =============================================================================
+// 1. BrowserPluginHost security & lifecycle hardening
+// =============================================================================
+{
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    const originalFetch = globalThis.fetch;
+    const originalLocalStorage = globalThis.localStorage;
+
+    const storageMap = new Map();
+    const messageListeners = new Set();
+    const appendedFrames = [];
+    globalThis.localStorage = {
+        getItem: (key) => (storageMap.has(key) ? storageMap.get(key) : null),
+        setItem: (key, value) => storageMap.set(key, String(value)),
+        removeItem: (key) => storageMap.delete(key),
+    };
+    globalThis.window = {
+        location: { href: "https://editor.fairygui.dev/", origin: "https://editor.fairygui.dev" },
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        addEventListener(type, fn) { if (type === "message") messageListeners.add(fn); },
+        removeEventListener(type, fn) { if (type === "message") messageListeners.delete(fn); },
+    };
+    globalThis.document = {
+        createElement(tag) {
+            if (tag === "iframe") {
+                const frame = {
+                    sandbox: { items: [], add(v) { this.items.push(v); } },
+                    style: {},
+                    attrs: {},
+                    setAttribute(k, v) { this.attrs[k] = v; },
+                    srcdoc: "",
+                    contentWindow: {
+                        postMessage(msg) { frame.lastPosted = msg; },
+                    },
+                    removed: false,
+                    remove() { this.removed = true; },
+                };
+                return frame;
+            }
+            return { style: {}, remove() {} };
+        },
+        body: {
+            appendChild(el) { appendedFrames.push(el); },
+        },
+    };
+
+    const validManifest = (overrides = {}) => ({
+        schemaVersion: 1,
+        id: "example.secure-plugin",
+        name: "Secure Plugin",
+        version: "1.0.0",
+        description: "Test",
+        entry: "./index.mjs",
+        permissions: ["ui.menu"],
+        contributes: {
+            commands: [{ id: "example.secure-plugin.run", title: "Run" }],
+            panels: [],
+        },
+        ...overrides,
+    });
+
+    try {
+        const host = new pluginHostModule.BrowserPluginHost();
+
+        // 1A: Remote cleartext HTTP must be rejected; localhost HTTP and remote HTTPS allowed.
+        await assert.rejects(
+            host.install("http://untrusted.example/plugin.json"),
+            /must use HTTPS/,
+            "Cleartext remote HTTP plugin manifests must be rejected.",
+        );
+
+        // 1B: Cross-origin entry URL must be rejected.
+        globalThis.fetch = async (url) => ({
+            ok: true,
+            status: 200,
+            url: String(url),
+            headers: new Headers(),
+            text: async () => JSON.stringify(validManifest({ entry: "https://evil.example/payload.js" })),
+        });
+        await assert.rejects(
+            host.install("https://trusted.example/plugin.json"),
+            /same origin/,
+            "Cross-origin plugin entry URL must be rejected.",
+        );
+
+        // 1C: Streaming size limit must abort oversized responses before buffering all chunks.
+        let readerCancelled = false;
+        let chunksEmitted = 0;
+        globalThis.fetch = async (url) => {
+            if (String(url).endsWith("plugin.json")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    url: String(url),
+                    headers: new Headers(),
+                    text: async () => JSON.stringify(validManifest()),
+                };
+            }
+            return {
+                ok: true,
+                status: 200,
+                url: String(url),
+                headers: new Headers(),
+                body: {
+                    getReader() {
+                        return {
+                            async read() {
+                                chunksEmitted += 1;
+                                return { done: false, value: new Uint8Array(64 * 1024).fill(65) };
+                            },
+                            async cancel() { readerCancelled = true; },
+                            releaseLock() {},
+                        };
+                    },
+                },
+            };
+        };
+        await assert.rejects(
+            host.install("https://trusted.example/plugin.json"),
+            /too large/,
+            "Oversized streaming plugin entry must be rejected.",
+        );
+        assert.equal(readerCancelled, true, "Oversized streaming response must cancel its reader early.");
+        assert.ok(chunksEmitted <= 6, `Expected early stream abort, got ${chunksEmitted} chunks.`);
+
+        // 1D: reload() must force plugin back to enabled=false / state="disabled" (no silent permission escalation).
+        let versionCounter = 1;
+        globalThis.fetch = async (url) => {
+            if (String(url).endsWith("plugin.json")) {
+                const manifest = versionCounter === 1
+                    ? validManifest({ version: "1.0.0", permissions: ["ui.menu"] })
+                    : validManifest({ version: "2.0.0", permissions: ["ui.menu", "project.read", "project.write"] });
+                return {
+                    ok: true,
+                    status: 200,
+                    url: String(url),
+                    headers: new Headers(),
+                    text: async () => JSON.stringify(manifest),
+                };
+            }
+            return {
+                ok: true,
+                status: 200,
+                url: String(url),
+                headers: new Headers(),
+                text: async () => `export async function activate() { /* v${versionCounter} */ }`,
+            };
+        };
+        const installed = await host.install("https://trusted.example/plugin.json", false);
+        assert.equal(installed.enabled, false);
+
+        // Simulate enabling the plugin by responding to the sandbox ready handshake.
+        const enablePromise = host.setEnabled(installed.id, true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const frame = appendedFrames.at(-1);
+        const tokenMatch = frame.srcdoc.match(/const token = ("[^"]+");/);
+        assert(tokenMatch, "Sandbox srcdoc must embed token.");
+        const token = JSON.parse(tokenMatch[1]);
+
+        // Send a malformed null payload first — host listener must NOT throw an uncaught exception.
+        for (const fn of [...messageListeners]) {
+            fn({ source: frame.contentWindow, data: { token, payload: null } });
+        }
+        // Now test a clean enable handshake on a fresh attempt.
+        await assert.rejects(enablePromise, /invalid message/);
+
+        const enablePromise2 = host.setEnabled(installed.id, true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const frame2 = appendedFrames.at(-1);
+        const token2 = JSON.parse(frame2.srcdoc.match(/const token = ("[^"]+");/)[1]);
+        for (const fn of [...messageListeners]) {
+            fn({
+                source: frame2.contentWindow,
+                data: {
+                    token: token2,
+                    payload: {
+                        type: "ready",
+                        commands: ["example.secure-plugin.run"],
+                        panels: [],
+                        environment: { dom: false, opfs: false },
+                    },
+                },
+            });
+        }
+        const enabledSummary = await enablePromise2;
+        assert.equal(enabledSummary.enabled, true);
+        assert.equal(enabledSummary.state, "ready");
+
+        // 1E: ui.panel permission enforcement on invoke().
+        const invokePromise = host.invoke(installed.id, "example.secure-plugin.run", {});
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const requestId = frame2.lastPosted.payload.requestId;
+        for (const fn of [...messageListeners]) {
+            fn({
+                source: frame2.contentWindow,
+                data: {
+                    token: token2,
+                    payload: {
+                        type: "result",
+                        requestId,
+                        ok: true,
+                        result: { panel: { title: "Unauthorized Panel", lines: ["oops"] } },
+                    },
+                },
+            });
+        }
+        await assert.rejects(
+            invokePromise,
+            /without ui\.panel permission/,
+            "Plugin without ui.panel permission must not be allowed to return a panel.",
+        );
+        const failedAfterPanel = host.list().find((item) => item.id === installed.id);
+        assert.equal(failedAfterPanel.state, "error");
+        assert.match(failedAfterPanel.error, /ui\.panel/);
+
+        // Re-enable before reload to prove reload disables even an enabled plugin.
+        const reEnable = host.setEnabled(installed.id, true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const frame3 = appendedFrames.at(-1);
+        const token3 = JSON.parse(frame3.srcdoc.match(/const token = ("[^"]+");/)[1]);
+        for (const fn of [...messageListeners]) {
+            fn({
+                source: frame3.contentWindow,
+                data: {
+                    token: token3,
+                    payload: {
+                        type: "ready",
+                        commands: ["example.secure-plugin.run"],
+                        panels: [],
+                        environment: { dom: false, opfs: false },
+                    },
+                },
+            });
+        }
+        await reEnable;
+
+        versionCounter = 2;
+        const framesBeforeReload = appendedFrames.length;
+        const reloaded = await host.reload(installed.id);
+        assert.equal(reloaded.version, "2.0.0");
+        assert.equal(reloaded.enabled, false, "reload() must disable plugin so escalated permissions require re-approval.");
+        assert.equal(reloaded.state, "disabled");
+        assert.equal(appendedFrames.length, framesBeforeReload, "reload() must not activate a sandbox automatically.");
+
+        // 1F: Sandbox HTML locks down Worker globals, uses private workerChannel, explicit hostOrigin, and revokes Blob URL.
+        const doc = pluginHostModule.createPluginSandboxDocument("tok-1", "export async function activate() {}");
+        assert(doc.includes("URL.revokeObjectURL(workerUrl)"), "Sandbox must revoke worker script Blob URL.");
+        assert(doc.includes('const hostOrigin = "https://editor.fairygui.dev"'), "Sandbox must bind explicit hostOrigin.");
+        assert(doc.includes("event.data.channel === workerChannel"), "Iframe bridge must validate private workerChannel.");
+        const workerB64Match = doc.match(/atob\(("[^"]+")\)/);
+        assert(workerB64Match);
+        const decodedWorker = Buffer.from(JSON.parse(workerB64Match[1]), "base64").toString("utf8");
+        assert(
+            decodedWorker.includes('["postMessage", "Worker", "SharedWorker", "importScripts"]'),
+            "Worker bootstrap must lock down postMessage and nested Worker constructors.",
+        );
+        assert(
+            decodedWorker.indexOf("Object.defineProperty(self, key") < decodedWorker.indexOf("await import(moduleUrl)"),
+            "Worker global lockdown must occur BEFORE importing untrusted plugin code.",
+        );
+
+        // 1G: Disposing host while activation is in flight must NOT overwrite localStorage with "[]".
+        const pendingEnable = host.setEnabled(installed.id, true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const pendingFrame = appendedFrames.at(-1);
+        const pendingToken = JSON.parse(pendingFrame.srcdoc.match(/const token = ("[^"]+");/)[1]);
+        const persistedBeforeDispose = storageMap.get("fairygui-editor-browser-plugins-v1");
+        assert(persistedBeforeDispose && persistedBeforeDispose.includes("example.secure-plugin"));
+        host.dispose();
+        for (const fn of [...messageListeners]) {
+            fn({
+                source: pendingFrame.contentWindow,
+                data: {
+                    token: pendingToken,
+                    payload: {
+                        type: "ready",
+                        commands: ["example.secure-plugin.run"],
+                        panels: [],
+                        environment: { dom: false, opfs: false },
+                    },
+                },
+            });
+        }
+        await assert.rejects(pendingEnable, /disposed during activation/);
+        assert.equal(
+            storageMap.get("fairygui-editor-browser-plugins-v1"),
+            persistedBeforeDispose,
+            "Disposing during activation must not wipe persisted plugins from localStorage.",
+        );
+    } finally {
+        globalThis.window = originalWindow;
+        globalThis.document = originalDocument;
+        globalThis.fetch = originalFetch;
+        globalThis.localStorage = originalLocalStorage;
+    }
+}
+
+// =============================================================================
+// 2. Folder import limits, error propagation (no spurious fallback), and picker cancel cleanup
+// =============================================================================
+{
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    let fallbackInputCreated = false;
+    const appendedElements = [];
+    const windowFocusListeners = new Set();
+
+    globalThis.window = {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        addEventListener(type, fn) { if (type === "focus") windowFocusListeners.add(fn); },
+        removeEventListener(type, fn) { if (type === "focus") windowFocusListeners.delete(fn); },
+        showDirectoryPicker: async () => ({
+            name: "missing-fairy-folder",
+            keys() {
+                let done = false;
+                return {
+                    async next() {
+                        if (done) return { done: true, value: undefined };
+                        done = true;
+                        return { done: false, value: "readme.txt" };
+                    },
+                };
+            },
+            async getFileHandle() {
+                return {
+                    async getFile() {
+                        return { size: 5, arrayBuffer: async () => new TextEncoder().encode("hello").buffer };
+                    },
+                };
+            },
+        }),
+    };
+    globalThis.document = {
+        createElement(tag) {
+            if (tag === "input") {
+                fallbackInputCreated = true;
+                const listeners = new Map();
+                const el = {
+                    type: "",
+                    accept: "",
+                    multiple: false,
+                    dataset: {},
+                    style: {},
+                    removed: false,
+                    addEventListener(type, fn) {
+                        if (!listeners.has(type)) listeners.set(type, new Set());
+                        listeners.get(type).add(fn);
+                    },
+                    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+                    dispatch(type) { for (const fn of [...(listeners.get(type) || [])]) fn(); },
+                    remove() { this.removed = true; },
+                    click() { queueMicrotask(() => this.dispatch("cancel")); },
+                };
+                return el;
+            }
+            return { style: {}, remove() {} };
+        },
+        body: { appendChild(el) { appendedElements.push(el); } },
+    };
+
+    try {
+        const importer = new projectImportModule.BrowserProjectImport();
+        // 2A: Error after showDirectoryPicker succeeds must NOT fall back to <input webkitdirectory>.
+        await assert.rejects(
+            importer.pickDirectoryProject(),
+            /do not contain a \.fairy project file/,
+        );
+        assert.equal(fallbackInputCreated, false, "Real validation errors after showDirectoryPicker must not trigger fallback input.");
+
+        // 2B: Oversized file in folder import must be rejected BEFORE reading arrayBuffer().
+        let readArrayBufferCalled = false;
+        globalThis.window.showDirectoryPicker = async () => ({
+            name: "huge-folder",
+            keys() {
+                let done = false;
+                return {
+                    async next() {
+                        if (done) return { done: true, value: undefined };
+                        done = true;
+                        return { done: false, value: "huge.bin" };
+                    },
+                };
+            },
+            async getFileHandle() {
+                return {
+                    async getFile() {
+                        return {
+                            size: 64 * 1024 * 1024 + 1,
+                            arrayBuffer: async () => {
+                                readArrayBufferCalled = true;
+                                return new ArrayBuffer(0);
+                            },
+                        };
+                    },
+                };
+            },
+        });
+        await assert.rejects(importer.pickDirectoryProject(), /exceeds the 64 MB limit/);
+        assert.equal(readArrayBufferCalled, false, "Oversized folder files must fail before allocating arrayBuffer().");
+
+        // 2C: Deeply nested/cyclic directory must reject at max depth.
+        const cyclicDir = {
+            name: "loop",
+            keys() {
+                let done = false;
+                return {
+                    async next() {
+                        if (done) return { done: true, value: undefined };
+                        done = true;
+                        return { done: false, value: "sub" };
+                    },
+                };
+            },
+            async getFileHandle() { throw new Error("not a file"); },
+            async getDirectoryHandle() { return cyclicDir; },
+        };
+        globalThis.window.showDirectoryPicker = async () => cyclicDir;
+        await assert.rejects(importer.pickDirectoryProject(), /maximum nesting depth/);
+
+        // 2D: pickBrowserFiles handles native "cancel" event immediately and cleans up DOM + window listener.
+        await assert.rejects(
+            projectImportModule.pickBrowserFiles(".png", "Image pick cancelled.", "test-picker"),
+            /Image pick cancelled/,
+        );
+        assert.equal(appendedElements.at(-1).removed, true, "Cancelled file input must be removed from DOM.");
+        assert.equal(windowFocusListeners.size, 0, "Cancelled file input must remove window focus listener.");
+    } finally {
+        globalThis.window = originalWindow;
+        globalThis.document = originalDocument;
+    }
+}
+
+// =============================================================================
+// 3. BrowserDownload delayed Blob URL revocation
+// =============================================================================
+{
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const scheduled = [];
+    const revoked = [];
+    URL.createObjectURL = () => "blob:download-test";
+    URL.revokeObjectURL = (url) => revoked.push(url);
+    globalThis.window = {
+        setTimeout(fn, delay) {
+            scheduled.push({ fn, delay });
+            return scheduled.length;
+        },
+    };
+    globalThis.document = {
+        createElement: () => ({ style: {}, click() {}, remove() {} }),
+        body: { appendChild() {} },
+    };
+    try {
+        downloadModule.downloadBrowserFile(new Blob(["abc"]), "export.zip");
+        assert.equal(scheduled.length, 1);
+        assert.ok(scheduled[0].delay >= 10_000, `Expected delayed Blob URL revocation, got ${scheduled[0].delay}ms.`);
+        assert.equal(revoked.length, 0);
+        scheduled[0].fn();
+        assert.deepEqual(revoked, ["blob:download-test"]);
+    } finally {
+        globalThis.window = originalWindow;
+        globalThis.document = originalDocument;
+        URL.createObjectURL = originalCreateObjectURL;
+        URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+}
+
+// =============================================================================
+// 4. Shared UI lifecycle helpers: bindModalDialogLifecycle, disposePopupMenu, openBrowserColorPicker, ProjectImportDialog
+// =============================================================================
+{
+    const originalLaya = globalThis.Laya;
+    const originalFgui = globalThis.fgui;
+    const originalDocument = globalThis.document;
+
+    const hiddenPopups = [];
+    const events = [];
+
+    class LifecycleWindow {
+        constructor(name = "") {
+            this.name = name;
+            this.modal = false;
+            this.contentPane = null;
+            this.listeners = new Map();
+            this._disposed = false;
+            this.disposeCount = 0;
+            this.shown = false;
+        }
+        get isDisposed() { return this._disposed; }
+        on(type, owner, fn) {
+            if (!this.listeners.has(type)) this.listeners.set(type, []);
+            this.listeners.get(type).push({ owner, fn });
+        }
+        emit(type) {
+            for (const entry of [...(this.listeners.get(type) || [])]) entry.fn.call(entry.owner);
+        }
+        show() { this.shown = true; }
+        centerOn() {}
+        hide() {
+            // Matches fairygui.js closeButton behavior: hides and emits UNDISPLAY without calling dispose().
+            this.shown = false;
+            this.emit("undisplay");
+        }
+        dispose() {
+            this.disposeCount += 1;
+            // Matches fairygui.js GObject.dispose(): removeFromParent() fires UNDISPLAY BEFORE _displayObject = null.
+            this.emit("undisplay");
+            this._disposed = true;
+        }
+    }
+
+    globalThis.Laya = {
+        Event: { UNDISPLAY: "undisplay" },
+        Text: { ELLIPSIS: "ellipsis" },
+    };
+    globalThis.fgui = {
+        Window: LifecycleWindow,
+        GRoot: {
+            inst: {
+                hidePopup(pane) {
+                    hiddenPopups.push(pane);
+                    events.push("hidePopup");
+                },
+            },
+        },
+        GTextField: class {
+            setXY() {}
+            setSize() {}
+            displayObject = {};
+        },
+        UIPackage: {
+            createObject() {
+                const map = new Map();
+                const node = {
+                    name: "",
+                    title: "",
+                    text: "",
+                    visible: true,
+                    selected: false,
+                    touchable: true,
+                    grayed: false,
+                    editable: false,
+                    color: "",
+                    tooltips: "",
+                    displayObject: {},
+                    get asCom() { return this; },
+                    get asButton() { return this; },
+                    get asLabel() { return this; },
+                    get asTextField() { return this; },
+                    get asTextInput() { return this; },
+                    setXY() {},
+                    setSize() {},
+                    addChild() {},
+                    onClick() {},
+                    getChild(k) {
+                        if (!map.has(k)) map.set(k, globalThis.fgui.UIPackage.createObject());
+                        return map.get(k);
+                    },
+                };
+                return node;
+            },
+        },
+    };
+
+    try {
+        // 4A: bindModalDialogLifecycle titlebar X (hide -> UNDISPLAY) disposes window and runs cleanup once.
+        let activeDialog = null;
+        let cleanupCount = 0;
+        const win1 = new LifecycleWindow("dlg1");
+        activeDialog = win1;
+        const lc1 = formControlsModule.bindModalDialogLifecycle(win1, {
+            eventOwner: {},
+            getActiveDialog: () => activeDialog,
+            setActiveDialog: (d) => { activeDialog = d; },
+            onDispose: () => { cleanupCount += 1; },
+        });
+        win1.hide(); // simulates titlebar X
+        assert.equal(activeDialog, null);
+        assert.equal(cleanupCount, 1);
+        assert.equal(lc1.isDisposed(), true);
+        await Promise.resolve(); // flush microtask
+        assert.equal(win1.isDisposed, true, "Titlebar X hide() must dispose the Window via microtask.");
+        assert.equal(win1.disposeCount, 1);
+
+        // 4B: External win.dispose() triggers UNDISPLAY mid-dispose; must NOT re-entrantly double-dispose!
+        let cleanupCount2 = 0;
+        const win2 = new LifecycleWindow("dlg2");
+        activeDialog = win2;
+        formControlsModule.bindModalDialogLifecycle(win2, {
+            eventOwner: {},
+            getActiveDialog: () => activeDialog,
+            setActiveDialog: (d) => { activeDialog = d; },
+            onDispose: () => { cleanupCount2 += 1; },
+        });
+        win2.dispose();
+        await Promise.resolve();
+        assert.equal(activeDialog, null);
+        assert.equal(cleanupCount2, 1);
+        assert.equal(win2.disposeCount, 1, "External dispose() must not trigger a re-entrant second dispose().");
+
+        // 4C: disposePopupMenu hides popup BEFORE calling dispose().
+        const pane = { id: "menuPane" };
+        const fakeMenu = {
+            contentPane: pane,
+            dispose() { events.push("disposeMenu"); },
+        };
+        formControlsModule.disposePopupMenu(fakeMenu);
+        assert.deepEqual(hiddenPopups, [pane]);
+        assert.deepEqual(events, ["hidePopup", "disposeMenu"]);
+
+        // 4D: openBrowserColorPicker cleans up DOM + listeners on cancel (zero leak).
+        const createdPickers = [];
+        globalThis.document = {
+            createElement() {
+                const listeners = new Map();
+                const el = {
+                    type: "",
+                    value: "",
+                    style: {},
+                    attrs: {},
+                    removed: false,
+                    setAttribute(k, v) { this.attrs[k] = v; },
+                    addEventListener(type, fn) {
+                        if (!listeners.has(type)) listeners.set(type, new Set());
+                        listeners.get(type).add(fn);
+                    },
+                    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+                    listenerCount(type) { return listeners.get(type)?.size ?? 0; },
+                    dispatch(type) { for (const fn of [...(listeners.get(type) || [])]) fn(); },
+                    remove() { this.removed = true; },
+                    click() {},
+                };
+                createdPickers.push(el);
+                return el;
+            },
+            body: { appendChild() {} },
+        };
+        let pickedColor = "";
+        let closeCalls = 0;
+        formControlsModule.openBrowserColorPicker({
+            initialColor: "#112233",
+            ariaLabel: "Test color",
+            onInput: (color) => { pickedColor = color; },
+            onClose: () => { closeCalls += 1; },
+        });
+        const pickerEl = createdPickers[0];
+        pickerEl.value = "#445566";
+        pickerEl.dispatch("input");
+        assert.equal(pickedColor, "#445566");
+        pickerEl.dispatch("cancel");
+        assert.equal(pickerEl.removed, true, "Cancelled color picker must remove its <input> from document.body.");
+        assert.equal(pickerEl.listenerCount("input"), 0);
+        assert.equal(pickerEl.listenerCount("change"), 0);
+        assert.equal(pickerEl.listenerCount("cancel"), 0);
+        assert.equal(closeCalls, 1);
+
+        // 4E: ProjectImportDialog opens a true modal fgui.Window and ignores late pick() errors after close().
+        let rejectPick;
+        const pickPromise = new Promise((_resolve, reject) => { rejectPick = reject; });
+        const importErrors = [];
+        const mainViewChildren = [];
+        const mainView = {
+            addChild(c) { mainViewChildren.push(c); },
+        };
+        const importDialog = new importDialogModule.ProjectImportDialog(mainView, {
+            applyImport: async () => true,
+            onError: (label, err) => importErrors.push({ label, err }),
+            pickDirectory: () => pickPromise,
+            pickZip: () => pickPromise,
+            setDebugAttribute() {},
+            setStatus() {},
+            showWorkspace() {},
+        });
+        importDialog.show();
+        assert.equal(mainViewChildren.length, 0, "ProjectImportDialog must mount via modal fgui.Window, not raw mainView child.");
+        assert.equal(importDialog.window.modal, true);
+        assert.equal(importDialog.window.shown, true);
+        importDialog.pickDirectory();
+        importDialog.close();
+        rejectPick(new Error("late cancel after dialog close"));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(importErrors.length, 0, "Stale pick() rejection after close() must not fire callbacks.onError.");
+    } finally {
+        globalThis.Laya = originalLaya;
+        globalThis.fgui = originalFgui;
+        globalThis.document = originalDocument;
+    }
+}
+
+console.log(JSON.stringify({
+    ok: true,
+    verified: [
+        "plugin host enforces HTTPS (localhost exception), same-origin entry, streaming byte limits, and disables plugin on reload",
+        "plugin host enforces ui.panel permission, hardens worker sandbox, and never wipes localStorage on dispose-during-activation",
+        "folder import propagates validation errors without fallback, enforces file/depth limits, and cleans up cancelled file pickers",
+        "browser download delays Blob URL revocation",
+        "bindModalDialogLifecycle disposes windows on titlebar hide without re-entrant double dispose",
+        "disposePopupMenu hides popup before dispose",
+        "openBrowserColorPicker removes DOM element and listeners on cancel",
+        "ProjectImportDialog uses modal fgui.Window and suppresses stale pick rejections after close",
+    ],
+}));

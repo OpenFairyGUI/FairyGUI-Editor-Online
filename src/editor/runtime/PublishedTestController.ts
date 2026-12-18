@@ -2,6 +2,7 @@ import { inspectComponent } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorComponentSelector } from "../model/EditorCommand";
 import type { ProjectSnapshotComponent, ProjectSnapshotPackage } from "../model/ProjectSnapshot";
 import {
+    disposePopupMenu,
     fitSingleRowButtons,
     sizeButtonToTitle,
 } from "../ui/EditorFormControls";
@@ -375,7 +376,7 @@ export class PublishedTestController {
     }
 
     private showPopup(anchor: fgui.GObject): void {
-        this.debugMenu?.dispose();
+        disposePopupMenu(this.debugMenu);
         const menu = new fgui.PopupMenu();
         menu.addItem(`Device: ${this.viewportState.deviceName}`);
         menu.addItem(`Orientation: ${this.viewportState.orientation}`);

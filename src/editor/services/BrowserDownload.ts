@@ -1,3 +1,5 @@
+const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
+
 export function downloadBrowserFile(blob: Blob, fileName: string): void {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -9,6 +11,7 @@ export function downloadBrowserFile(blob: Blob, fileName: string): void {
         anchor.click();
     } finally {
         anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        const timer = window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_REVOKE_DELAY_MS);
+        (timer as unknown as { unref?: () => void })?.unref?.();
     }
 }

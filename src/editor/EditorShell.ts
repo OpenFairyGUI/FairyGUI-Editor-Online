@@ -87,6 +87,8 @@ import {
     type DesktopLayoutPanels as ShellPanels,
 } from "./ui/DesktopLayoutController";
 import {
+    disposePopupMenu,
+    openBrowserColorPicker,
     setActionEnabled as setEditorFormActionEnabled,
 } from "./ui/EditorFormControls";
 import {
@@ -489,7 +491,7 @@ export class EditorShell {
         this.unbindTimeline();
         this.unbindAuthoringDialogs();
         this.unbindActions();
-        this.actionMenu?.dispose();
+        disposePopupMenu(this.actionMenu);
         this.actionMenu = null;
         this.publishedTest.dispose();
         this.desktopLayout.dispose();
@@ -1841,7 +1843,7 @@ export class EditorShell {
     }
 
     private createActionMenu(): fgui.PopupMenu {
-        this.actionMenu?.dispose();
+        disposePopupMenu(this.actionMenu);
         const menu = new fgui.PopupMenu();
         this.actionMenu = menu;
         return menu;
@@ -1912,30 +1914,32 @@ export class EditorShell {
 
         let backgroundColor = this.canvasSettings.backgroundColor;
         let canvasColor = this.canvasSettings.canvasColor;
-        const pickers: HTMLInputElement[] = [];
+        const pickerDisposers = new Map<string, () => void>();
+        const disposePickers = (): void => {
+            for (const dispose of pickerDisposers.values()) dispose();
+            pickerDisposers.clear();
+        };
         const bindColor = (name: "backgroundColor" | "canvasColor", get: () => string, set: (value: string) => void): void => {
             const button = panel.getChild(name).asButton;
             const swatch = button.getChild("n1").asGraph;
             swatch.fillColor = get();
             button.tooltips = get();
             button.onClick(this, () => {
-                const input = document.createElement("input");
-                input.type = "color";
-                input.value = get();
-                input.setAttribute("aria-label", name === "backgroundColor" ? "Canvas background color" : "Component canvas color");
-                input.style.position = "fixed";
-                input.style.left = "-100px";
-                input.style.top = "-100px";
-                input.addEventListener("input", () => {
-                    set(input.value);
-                    swatch.fillColor = input.value;
-                    button.tooltips = input.value;
-                    apply();
+                pickerDisposers.get(name)?.();
+                const dispose = openBrowserColorPicker({
+                    initialColor: get(),
+                    ariaLabel: name === "backgroundColor" ? "Canvas background color" : "Component canvas color",
+                    onInput: (nextColor) => {
+                        set(nextColor);
+                        swatch.fillColor = nextColor;
+                        button.tooltips = nextColor;
+                        apply();
+                    },
+                    onClose: () => {
+                        if (pickerDisposers.get(name) === dispose) pickerDisposers.delete(name);
+                    },
                 });
-                input.addEventListener("change", () => input.remove(), { once: true });
-                document.body.appendChild(input);
-                pickers.push(input);
-                input.click();
+                pickerDisposers.set(name, dispose);
             });
         };
         const apply = (): void => {
@@ -1974,7 +1978,10 @@ export class EditorShell {
             if (field instanceof fgui.GTextInput) field.on(Laya.Event.BLUR, this, apply);
         }
         panel.on(Laya.Event.UNDISPLAY, this, () => {
-            for (const input of pickers) input.remove();
+            disposePickers();
+            queueMicrotask(() => {
+                if (!panel.isDisposed) panel.dispose();
+            });
         });
         apply();
         fgui.GRoot.inst.showPopup(panel, this.toolbar.getChild("tbCanvas"));

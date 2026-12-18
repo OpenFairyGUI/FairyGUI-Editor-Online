@@ -10,6 +10,11 @@ interface BrowserStorageStatLike {
     kind: "file" | "directory";
 }
 
+export interface BrowserSessionLock {
+    writeMetadata(content: string): Promise<void>;
+    release(): Promise<void>;
+}
+
 export interface BrowserProjectStorageAdapter {
     readFile(filePath: string): Promise<string>;
     readFileRaw(filePath: string): Promise<Uint8Array>;
@@ -19,6 +24,7 @@ export interface BrowserProjectStorageAdapter {
     readdir(dirPath: string): Promise<string[]>;
     exists(filePath: string): Promise<boolean>;
     stat(filePath: string): Promise<BrowserStorageStatLike>;
+    acquireSessionLock?(lockPath: string): Promise<BrowserSessionLock>;
     unlink(filePath: string): Promise<void>;
     rmdir(dirPath: string): Promise<void>;
     join(...paths: string[]): string;
@@ -278,7 +284,7 @@ export class BrowserProjectStorage {
         try {
             const root = await storageManager.getDirectory();
             const workspaceRoot = await root.getDirectoryHandle(this.workspaceName, { create: true });
-            return new OpfsBrowserStorageAdapter(workspaceRoot);
+            return new OpfsBrowserStorageAdapter(workspaceRoot, this.workspaceName);
         } catch {
             return null;
         }
@@ -393,7 +399,10 @@ export class BrowserProjectStorage {
 class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
     private writeCount = 0;
 
-    private constructor(private readonly db: IDBDatabase) {}
+    private constructor(
+        private readonly db: IDBDatabase,
+        private readonly workspaceName: string,
+    ) {}
 
     static open(workspaceName: string): Promise<IndexedDbBrowserStorageAdapter> {
         if (typeof indexedDB === "undefined") {
@@ -412,10 +421,15 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
                 }
             };
             request.onerror = () => reject(request.error || new Error("Failed to open IndexedDB workspace."));
-            request.onsuccess = async () => {
-                const adapter = new IndexedDbBrowserStorageAdapter(request.result);
-                await adapter.mkdir(".", { recursive: true });
-                resolve(adapter);
+            request.onsuccess = () => {
+                const adapter = new IndexedDbBrowserStorageAdapter(request.result, workspaceName);
+                void adapter.mkdir(".", { recursive: true }).then(
+                    () => resolve(adapter),
+                    (error) => {
+                        adapter.dispose();
+                        reject(error);
+                    },
+                );
             };
         });
     }
@@ -441,6 +455,9 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     async writeFileRaw(filePath: string, data: Uint8Array): Promise<void> {
         const path = normalizeStoragePath(filePath);
+        if (path === "." || await this.getRecord("directories", path)) {
+            throw createPathError("EISDIR", `Cannot write file over directory: ${path}`);
+        }
         await this.mkdir(dirnameStoragePath(path), { recursive: true });
         await this.putRecord("files", {
             path,
@@ -457,6 +474,9 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         await this.putRecord("directories", { path: cursor, updatedAt: Date.now() });
         for (const part of parts) {
             cursor = cursor === "." ? part : `${cursor}/${part}`;
+            if (await this.getRecord("files", cursor)) {
+                throw createPathError("ENOTDIR", `Cannot create directory over file: ${cursor}`);
+            }
             await this.putRecord("directories", { path: cursor, updatedAt: Date.now() });
         }
     }
@@ -492,6 +512,10 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         if (await this.getRecord("files", path)) return { kind: "file" };
         if (await this.getRecord("directories", path)) return { kind: "directory" };
         throw createPathError("ENOENT", `Path not found: ${path}`);
+    }
+
+    acquireSessionLock(lockPath: string): Promise<BrowserSessionLock> {
+        return acquireWorkspaceWebSessionLock("indexeddb", this.workspaceName, lockPath);
     }
 
     async unlink(filePath: string): Promise<void> {
@@ -562,35 +586,44 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         });
     }
 
-    private putRecord(storeName: string, value: unknown): Promise<void> {
+    private runWriteTransaction(
+        storeName: string,
+        label: string,
+        operation: (store: IDBObjectStore) => IDBRequest,
+    ): Promise<void> {
         return new Promise((resolve, reject) => {
-            const request = this.transaction(storeName, "readwrite").put(value);
-            request.onerror = () => reject(request.error || new Error(`IndexedDB put failed: ${storeName}`));
-            request.onsuccess = () => resolve();
+            const tx = this.db.transaction(storeName, "readwrite");
+            let requestError: DOMException | null = null;
+            const request = operation(tx.objectStore(storeName));
+            request.onerror = () => {
+                requestError = request.error;
+            };
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(requestError || tx.error || new Error(`IndexedDB ${label} aborted: ${storeName}`));
+            tx.onerror = () => reject(requestError || tx.error || new Error(`IndexedDB ${label} failed: ${storeName}`));
         });
+    }
+
+    private putRecord(storeName: string, value: unknown): Promise<void> {
+        return this.runWriteTransaction(storeName, "put", (store) => store.put(value));
     }
 
     private deleteRecord(storeName: string, key: string): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const request = this.transaction(storeName, "readwrite").delete(key);
-            request.onerror = () => reject(request.error || new Error(`IndexedDB delete failed: ${key}`));
-            request.onsuccess = () => resolve();
-        });
+        return this.runWriteTransaction(storeName, `delete(${key})`, (store) => store.delete(key));
     }
 
     private clearStore(storeName: string): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const request = this.transaction(storeName, "readwrite").clear();
-            request.onerror = () => reject(request.error || new Error(`IndexedDB clear failed: ${storeName}`));
-            request.onsuccess = () => resolve();
-        });
+        return this.runWriteTransaction(storeName, "clear", (store) => store.clear());
     }
 }
 
 class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
     private writeCount = 0;
 
-    constructor(private readonly root: FileSystemDirectoryHandle) {}
+    constructor(
+        private readonly root: FileSystemDirectoryHandle,
+        private readonly workspaceName: string,
+    ) {}
 
     async readFile(filePath: string): Promise<string> {
         return await (await this.getFile(filePath)).text();
@@ -610,8 +643,17 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         const directory = await this.getDirectory(dirnameStoragePath(path), true);
         const file = await directory.getFileHandle(basenameStoragePath(path), { create: true });
         const writable = await file.createWritable();
-        await writable.write(copyArrayBuffer(data));
-        await writable.close();
+        try {
+            await writable.write(copyArrayBuffer(data));
+            await writable.close();
+        } catch (error) {
+            try {
+                await writable.abort();
+            } catch {
+                // Preserve the primary write error if aborting an errored stream also fails.
+            }
+            throw error;
+        }
         this.writeCount += 1;
     }
 
@@ -652,6 +694,10 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             await parent.getDirectoryHandle(name);
             return { kind: "directory" };
         }
+    }
+
+    acquireSessionLock(lockPath: string): Promise<BrowserSessionLock> {
+        return acquireWorkspaceWebSessionLock("opfs", this.workspaceName, lockPath);
     }
 
     async unlink(filePath: string): Promise<void> {
@@ -716,6 +762,64 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         }
         return current;
     }
+}
+
+export function createWorkspaceSessionLockName(
+    storageKind: BrowserProjectStorageKind,
+    workspaceName: string,
+    lockPath: string,
+): string {
+    const normalizedLockPath = normalizeStoragePath(lockPath);
+    return `@openfairygui/backend:${storageKind}://${workspaceName}/${normalizedLockPath}`;
+}
+
+function getWebLockManager(): LockManager | null {
+    if (typeof navigator === "undefined") return null;
+    const lockManager = (navigator as Navigator & { locks?: LockManager }).locks;
+    return lockManager && typeof lockManager.request === "function" ? lockManager : null;
+}
+
+function acquireWorkspaceWebSessionLock(
+    storageKind: BrowserProjectStorageKind,
+    workspaceName: string,
+    lockPath: string,
+): Promise<BrowserSessionLock> {
+    const lockManager = getWebLockManager();
+    if (!lockManager) {
+        return Promise.reject(createPathError(
+            "ENOTSUP",
+            "Browser openSession requires Web Locks or BackendAsyncStorageAdapter.acquireSessionLock().",
+        ));
+    }
+    const lockName = createWorkspaceSessionLockName(storageKind, workspaceName, lockPath);
+    return new Promise((resolve, reject) => {
+        let releasePlatformLock = (): void => undefined;
+        const held = new Promise<void>((release) => {
+            releasePlatformLock = release;
+        });
+        void lockManager
+            .request(lockName, { mode: "exclusive", ifAvailable: true }, async (lock) => {
+                if (!lock) {
+                    reject(createPathError("EEXIST", `Browser session lock is already held: ${lockName}`));
+                    return;
+                }
+                let released = false;
+                resolve({
+                    writeMetadata(): Promise<void> {
+                        return Promise.resolve();
+                    },
+                    release(): Promise<void> {
+                        if (!released) {
+                            released = true;
+                            releasePlatformLock();
+                        }
+                        return Promise.resolve();
+                    },
+                });
+                await held;
+            })
+            .catch(reject);
+    });
 }
 
 function normalizeStoragePath(value: string): string {

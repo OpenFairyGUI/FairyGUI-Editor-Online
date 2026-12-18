@@ -36,20 +36,24 @@ export class BrowserProjectImport {
     async pickDirectoryProject(): Promise<BrowserProjectImportResult> {
         const picker = (window as unknown as DirectoryPickerWindow).showDirectoryPicker;
         if (typeof picker === "function") {
+            let directory: FileSystemDirectoryHandle | null = null;
             try {
-                const directory = await picker({ mode: "readwrite" });
-                const files = await this.readDirectoryFiles(directory, ".");
+                directory = await picker({ mode: "readwrite" });
+            } catch (error) {
+                if (isDirectoryPickerCancelled(error)) throw error;
+                // The File System Access API can exist yet be unavailable in an
+                // embedded/browser-automation context. Keep Folder import usable
+                // through the standard directory-input fallback in that case.
+            }
+            if (directory) {
+                const stats = { fileCount: 0, totalBytes: 0 };
+                const files = await this.readDirectoryFiles(directory, ".", 0, stats);
                 return this.createImportResult({
                     source: "directory",
                     sourceName: directory.name || "selected-folder",
                     files,
                     directoryHandle: directory,
                 });
-            } catch (error) {
-                if (isDirectoryPickerCancelled(error)) throw error;
-                // The File System Access API can exist yet be unavailable in an
-                // embedded/browser-automation context. Keep Folder import usable
-                // through the standard directory-input fallback in that case.
             }
         }
 
@@ -74,25 +78,34 @@ export class BrowserProjectImport {
     private async readDirectoryFiles(
         directory: FileSystemDirectoryHandle,
         dirPath: string,
+        depth: number,
+        stats: { fileCount: number; totalBytes: number },
     ): Promise<BrowserWorkspaceFile[]> {
+        if (depth > FOLDER_MAX_DEPTH) {
+            throw new Error(`Folder import exceeds the maximum nesting depth of ${FOLDER_MAX_DEPTH}.`);
+        }
         const files: BrowserWorkspaceFile[] = [];
         const names = await readDirectoryHandleNames(directory);
         for (const name of names) {
             const childPath = joinImportPath(dirPath, name);
+            let fileHandle: FileSystemFileHandle | null = null;
             try {
-                const fileHandle = await directory.getFileHandle(name);
+                fileHandle = await directory.getFileHandle(name);
+            } catch {
+                // Continue as directory. File System Access has no stable stat call.
+            }
+            if (fileHandle) {
                 const file = await fileHandle.getFile();
+                assertImportFileBudget(childPath, file.size, stats);
                 files.push({
                     path: childPath,
                     data: new Uint8Array(await file.arrayBuffer()),
                 });
                 continue;
-            } catch {
-                // Continue as directory. File System Access has no stable stat call.
             }
 
             const childDirectory = await directory.getDirectoryHandle(name);
-            files.push(...await this.readDirectoryFiles(childDirectory, childPath));
+            files.push(...await this.readDirectoryFiles(childDirectory, childPath, depth + 1, stats));
         }
         return files;
     }
@@ -140,20 +153,40 @@ async function pickDirectoryFilesFallback(): Promise<{
         input.directory = true;
         input.style.display = "none";
 
+        let settled = false;
+        let focusTimer: number | null = null;
         const cleanup = (): void => {
-            input.remove();
+            if (focusTimer !== null) {
+                window.clearTimeout(focusTimer);
+                focusTimer = null;
+            }
+            input.removeEventListener?.("cancel", onCancel);
             window.removeEventListener("focus", onFocus);
+            input.remove();
+        };
+        const rejectCancelled = (): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error("Folder import was cancelled."));
+        };
+        const onCancel = (): void => {
+            rejectCancelled();
         };
         const onFocus = (): void => {
-            window.setTimeout(() => {
-                if (!input.files || input.files.length === 0) {
-                    cleanup();
-                    reject(new Error("Folder import was cancelled."));
+            if (focusTimer !== null) window.clearTimeout(focusTimer);
+            focusTimer = window.setTimeout(() => {
+                focusTimer = null;
+                if (!settled && (!input.files || input.files.length === 0)) {
+                    rejectCancelled();
                 }
-            }, 300);
+            }, 500);
         };
 
+        input.addEventListener?.("cancel", onCancel);
         input.onchange = async () => {
+            if (settled) return;
+            settled = true;
             try {
                 const selected = Array.from(input.files || []) as BrowserDirectoryFile[];
                 cleanup();
@@ -162,10 +195,13 @@ async function pickDirectoryFilesFallback(): Promise<{
                     return;
                 }
 
+                const stats = { fileCount: 0, totalBytes: 0 };
                 const files: BrowserWorkspaceFile[] = [];
                 for (const file of selected) {
+                    const relativePath = file.webkitRelativePath || file.name;
+                    assertImportFileBudget(relativePath, file.size, stats);
                     files.push({
-                        path: file.webkitRelativePath || file.name,
+                        path: relativePath,
                         data: new Uint8Array(await file.arrayBuffer()),
                     });
                 }
@@ -182,7 +218,13 @@ async function pickDirectoryFilesFallback(): Promise<{
 
         document.body.appendChild(input);
         window.addEventListener("focus", onFocus);
-        input.click();
+        try {
+            input.click();
+        } catch (error) {
+            settled = true;
+            cleanup();
+            reject(error);
+        }
     });
 }
 
@@ -208,20 +250,40 @@ export async function pickBrowserFiles(
         if (debugName) input.dataset.fairyEditorFilePicker = debugName;
         input.style.display = "none";
 
+        let settled = false;
+        let focusTimer: number | null = null;
         const cleanup = (): void => {
-            input.remove();
+            if (focusTimer !== null) {
+                window.clearTimeout(focusTimer);
+                focusTimer = null;
+            }
+            input.removeEventListener?.("cancel", onCancel);
             window.removeEventListener("focus", onFocus);
+            input.remove();
+        };
+        const rejectCancelled = (): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error(cancelledMessage));
+        };
+        const onCancel = (): void => {
+            rejectCancelled();
         };
         const onFocus = (): void => {
-            window.setTimeout(() => {
-                if (!input.files || input.files.length === 0) {
-                    cleanup();
-                    reject(new Error(cancelledMessage));
+            if (focusTimer !== null) window.clearTimeout(focusTimer);
+            focusTimer = window.setTimeout(() => {
+                focusTimer = null;
+                if (!settled && (!input.files || input.files.length === 0)) {
+                    rejectCancelled();
                 }
-            }, 300);
+            }, 500);
         };
 
+        input.addEventListener?.("cancel", onCancel);
         input.onchange = () => {
+            if (settled) return;
+            settled = true;
             const files = input.files ? Array.from(input.files) : [];
             cleanup();
             if (files.length === 0) {
@@ -233,7 +295,13 @@ export async function pickBrowserFiles(
 
         document.body.appendChild(input);
         window.addEventListener("focus", onFocus);
-        input.click();
+        try {
+            input.click();
+        } catch (error) {
+            settled = true;
+            cleanup();
+            reject(error);
+        }
     });
 }
 
@@ -267,6 +335,26 @@ const ZIP_MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const ZIP_MAX_ENTRY_COUNT = 10_000;
 const ZIP_MAX_ENTRY_BYTES = 64 * 1024 * 1024;
 const ZIP_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+const ZIP_INFLATE_LARGE_CHUNK_BYTES = 4 * 1024;
+const FOLDER_MAX_DEPTH = 32;
+
+function assertImportFileBudget(
+    filePath: string,
+    fileBytes: number,
+    stats: { fileCount: number; totalBytes: number },
+): void {
+    stats.fileCount += 1;
+    if (stats.fileCount > ZIP_MAX_ENTRY_COUNT) {
+        throw new Error(`Folder import exceeds the ${ZIP_MAX_ENTRY_COUNT} file limit.`);
+    }
+    if (fileBytes > ZIP_MAX_ENTRY_BYTES) {
+        throw new Error(`Folder import file ${filePath} exceeds the ${ZIP_MAX_ENTRY_BYTES / 1024 / 1024} MB limit.`);
+    }
+    stats.totalBytes += fileBytes;
+    if (stats.totalBytes > ZIP_MAX_TOTAL_BYTES) {
+        throw new Error(`Folder import contents exceed the ${ZIP_MAX_TOTAL_BYTES / 1024 / 1024} MB limit.`);
+    }
+}
 const ZIP_CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
     let crc = value;
     for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
@@ -282,6 +370,7 @@ interface ZipEntry {
     compressedSize: number;
     size: number;
     localHeaderOffset: number;
+    centralOffset: number;
 }
 
 function readZipEntries(bytes: Uint8Array): ZipEntry[] {
@@ -318,6 +407,9 @@ function readZipEntries(bytes: Uint8Array): ZipEntry[] {
         if ((flags & 1) !== 0) throw new Error("Encrypted ZIP entries are not supported.");
         if (compression !== 0 && compression !== 8) throw new Error(`ZIP compression method ${compression} is not supported.`);
         if (size > ZIP_MAX_ENTRY_BYTES) throw new Error(`ZIP entry exceeds the ${ZIP_MAX_ENTRY_BYTES / 1024 / 1024} MB limit.`);
+        if (compression === 0 && compressedSize !== size) {
+            throw new Error("ZIP stored entry compressed size does not match declared size.");
+        }
         totalSize += size;
         if (totalSize > ZIP_MAX_TOTAL_BYTES) throw new Error(`ZIP contents exceed the ${ZIP_MAX_TOTAL_BYTES / 1024 / 1024} MB limit.`);
 
@@ -337,6 +429,7 @@ function readZipEntries(bytes: Uint8Array): ZipEntry[] {
             compressedSize,
             size,
             localHeaderOffset,
+            centralOffset,
         });
         offset = entryEnd;
     }
@@ -401,7 +494,9 @@ function extractZipEntry(bytes: Uint8Array, entry: ZipEntry): Uint8Array {
     const nameLength = view.getUint16(offset + 26, true);
     const extraLength = view.getUint16(offset + 28, true);
     const dataOffset = offset + 30 + nameLength + extraLength;
-    if (dataOffset + entry.compressedSize > bytes.byteLength) throw new Error(`ZIP entry data is truncated for ${entry.path}.`);
+    if (dataOffset + entry.compressedSize > entry.centralOffset || dataOffset + entry.compressedSize > bytes.byteLength) {
+        throw new Error(`ZIP entry data is truncated for ${entry.path}.`);
+    }
     const compressed = bytes.subarray(dataOffset, dataOffset + entry.compressedSize);
     const data = entry.compression === 0
         ? new Uint8Array(compressed)
@@ -422,7 +517,7 @@ function inflateZipEntry(compressed: Uint8Array, entry: ZipEntry): Uint8Array {
         }
         chunks.push(chunk);
     });
-    const chunkSize = entry.size <= 1024 * 1024 ? 1024 : 64 * 1024;
+    const chunkSize = entry.size <= 1024 * 1024 ? 1024 : ZIP_INFLATE_LARGE_CHUNK_BYTES;
     if (compressed.byteLength === 0) {
         inflater.push(compressed, true);
     } else {

@@ -144,6 +144,14 @@ await assert.rejects(
     () => readZipProjectFiles(new File([oversizedZip], "oversized.zip")),
     /entry exceeds/,
 );
+const mismatchedStoredZip = createRawStoredZip([
+    { name: encoder.encode("mismatch.bin"), data: new Uint8Array([1, 2, 3]), declaredSize: 1024 },
+]);
+await assert.rejects(
+    () => readZipProjectFiles(new File([mismatchedStoredZip], "mismatch.zip")),
+    /stored entry compressed size/,
+    "Stored ZIP entries must reject compressedSize !== declaredSize before extracting.",
+);
 const forgedInflatedSizeZip = createForgedInflatedSizeZip();
 await assert.rejects(
     () => readZipProjectFiles(new File([forgedInflatedSizeZip], "forged-size.zip")),

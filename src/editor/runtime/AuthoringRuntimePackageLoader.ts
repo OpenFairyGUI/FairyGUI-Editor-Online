@@ -63,6 +63,7 @@ const MANIFEST_URLS = [
     "assets/resources/editor/authoring-runtime/manifest.json",
 ];
 const RUNTIME_PACKAGE_REQUEST_SUPERSEDED = "Runtime package request was superseded.";
+const STATIC_PACKAGE_LOAD_TIMEOUT_MS = 15_000;
 
 export const AUTHORING_RUNTIME_WORKSPACE_ROOT = ".fairygui-runtime";
 export const AUTHORING_RUNTIME_WORKSPACE_MANIFEST_PATH = `${AUTHORING_RUNTIME_WORKSPACE_ROOT}/manifest.json`;
@@ -79,6 +80,7 @@ export class AuthoringRuntimePackageLoader {
     } | null = null;
     private packageLoads = new Map<string, Promise<AuthoringRuntimePackageLoadResult>>();
     private leases = new Map<string, RuntimePackageLease>();
+    private pendingPackages = new Set<{ pkg: fgui.UIPackage; blobUrls: string[] }>();
     private lifecycleRevision = 0;
     private observedWorkspaceRevision: string | null = null;
     private resolvedSourceRevision = "static";
@@ -96,10 +98,15 @@ export class AuthoringRuntimePackageLoader {
 
     reset(): void {
         this.lifecycleRevision += 1;
+        this.staticManifestPromise = null;
         this.workspaceManifestPromise = null;
         this.observedWorkspaceRevision = null;
         this.resolvedSourceRevision = "static";
         this.packageLoads.clear();
+        for (const pending of [...this.pendingPackages]) {
+            this.discardPackage(pending.pkg, pending.blobUrls);
+        }
+        this.pendingPackages.clear();
         for (const [packageName, lease] of this.leases) {
             this.releaseLease(packageName, lease);
         }
@@ -115,7 +122,7 @@ export class AuthoringRuntimePackageLoader {
 
         let candidate: RuntimePackageCandidate | null;
         try {
-            candidate = await this.resolveCandidate(projectId, packageName);
+            candidate = await this.resolveCandidate(projectId, packageName, requestRevision);
         } catch (error) {
             return this.failed(packageName, this.formatError(error), undefined, this.getSourceRevision());
         }
@@ -185,32 +192,46 @@ export class AuthoringRuntimePackageLoader {
         return result;
     }
 
-    private async resolveCandidate(projectId: string, packageName: string): Promise<RuntimePackageCandidate | null> {
+    private async resolveCandidate(
+        projectId: string,
+        packageName: string,
+        requestRevision: number,
+    ): Promise<RuntimePackageCandidate | null> {
         const workspaceSource = this.resolveWorkspaceSource();
-        this.observedWorkspaceRevision = workspaceSource?.revision ?? null;
-        this.resolvedSourceRevision = workspaceSource
-            ? `workspace:${workspaceSource.revision}`
+        const workspaceRevision = workspaceSource?.revision ?? null;
+        const workspaceSourceRevision = workspaceRevision !== null
+            ? `workspace:${workspaceRevision}`
             : "static";
+        const recordObserved = (resolvedRevision: string): void => {
+            if (
+                requestRevision === this.lifecycleRevision
+                && (this.resolveWorkspaceSource()?.revision ?? null) === workspaceRevision
+            ) {
+                this.observedWorkspaceRevision = workspaceRevision;
+                this.resolvedSourceRevision = resolvedRevision;
+            }
+        };
         const workspaceManifest = await this.loadWorkspaceManifest(workspaceSource);
         if (workspaceManifest) {
+            recordObserved(workspaceSourceRevision);
             if (workspaceManifest.manifest.source.projectId !== projectId) return null;
             const entry = workspaceManifest.manifest.packages.find((candidate) => candidate.packageName === packageName);
             if (!entry) return null;
             return {
                 source: "workspace",
-                sourceRevision: this.resolvedSourceRevision,
+                sourceRevision: workspaceSourceRevision,
                 manifest: workspaceManifest.manifest,
                 entry,
                 workspace: workspaceManifest.workspace,
             };
         }
 
-        this.resolvedSourceRevision = "static";
+        recordObserved("static");
         const manifest = await this.loadStaticManifest();
         if (manifest.source.projectId !== projectId) return null;
         const entry = manifest.packages.find((candidate) => candidate.packageName === packageName);
         if (!entry) return null;
-        return { source: "static", sourceRevision: this.resolvedSourceRevision, manifest, entry };
+        return { source: "static", sourceRevision: "static", manifest, entry };
     }
 
     private async loadWorkspacePackage(
@@ -226,21 +247,30 @@ export class AuthoringRuntimePackageLoader {
 
         const descriptorPath = workspace.adapter.join(workspace.rootPath, `${candidate.entry.publishName}.fui`);
         let pkg: fgui.UIPackage | null = null;
-        let blobUrls: string[] = [];
+        const blobUrls: string[] = [];
+        let pendingEntry: { pkg: fgui.UIPackage; blobUrls: string[] } | null = null;
         try {
             const descriptor = await workspace.adapter.readFileRaw(descriptorPath);
             this.assertCurrentRequest(requestRevision, candidate.sourceRevision);
 
             const resourceKey = `workspace-runtime/${projectId}/${candidate.entry.packageId}`;
             pkg = fgui.UIPackage.addPackage(resourceKey, copyArrayBuffer(descriptor));
-            blobUrls = await this.attachWorkspaceAssets(pkg, candidate.entry, workspace, resourceKey);
+            pendingEntry = { pkg, blobUrls };
+            this.pendingPackages.add(pendingEntry);
+            await this.attachWorkspaceAssets(pkg, candidate.entry, workspace, resourceKey, blobUrls);
             this.assertCurrentRequest(requestRevision, candidate.sourceRevision);
 
-            const result = this.registerLease(projectId, candidate, sourceKey, pkg, blobUrls);
+            this.pendingPackages.delete(pendingEntry);
+            pendingEntry = null;
+            const leasedBlobUrls = blobUrls.splice(0);
+            const result = this.registerLease(projectId, candidate, sourceKey, pkg, leasedBlobUrls);
             pkg = null;
-            blobUrls = [];
             return result;
         } catch (error) {
+            if (pendingEntry) {
+                this.pendingPackages.delete(pendingEntry);
+                pendingEntry = null;
+            }
             this.discardPackage(pkg, blobUrls);
             return this.failed(
                 candidate.entry.packageName,
@@ -256,9 +286,9 @@ export class AuthoringRuntimePackageLoader {
         entry: AuthoringRuntimePackageManifestEntry,
         workspace: NonNullable<RuntimePackageCandidate["workspace"]>,
         resourceKey: string,
+        blobUrls: string[],
     ): Promise<string[]> {
         const urls: Laya.ILoadURL[] = [];
-        const blobUrls: string[] = [];
 
         for (const item of pkg.items) {
             if (!item.file) continue;
@@ -321,18 +351,35 @@ export class AuthoringRuntimePackageLoader {
             const resourceKey = await this.resolveResourceKey(candidate.entry.resourceKey);
             this.assertCurrentRequest(requestRevision, candidate.sourceRevision);
             await new Promise<void>((resolve, reject) => {
+                let settled = false;
+                const timeoutId = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    reject(new Error(`Timed out loading static runtime package ${candidate.entry.packageName}.`));
+                }, STATIC_PACKAGE_LOAD_TIMEOUT_MS);
+                const finish = (error?: unknown): void => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timeoutId);
+                    if (error) reject(error);
+                    else resolve();
+                };
                 try {
                     fgui.UIPackage.loadPackage(resourceKey, () => {
                         const loaded = fgui.UIPackage.getByName(candidate.entry.packageName);
+                        if (settled) {
+                            if (loaded) this.discardPackage(loaded, []);
+                            return;
+                        }
                         if (!loaded) {
-                            reject(new Error(`FairyGUI did not register package ${candidate.entry.packageName}.`));
+                            finish(new Error(`FairyGUI did not register package ${candidate.entry.packageName}.`));
                             return;
                         }
                         pkg = loaded;
-                        resolve();
+                        finish();
                     });
                 } catch (error) {
-                    reject(error);
+                    finish(error);
                 }
             });
             this.assertCurrentRequest(requestRevision, candidate.sourceRevision);
@@ -411,7 +458,7 @@ export class AuthoringRuntimePackageLoader {
             }
             fgui.UIPackage.removePackage(pkg.name);
         }
-        for (const blobUrl of blobUrls) {
+        for (const blobUrl of blobUrls.splice(0)) {
             URL.revokeObjectURL(blobUrl);
         }
     }
@@ -448,7 +495,11 @@ export class AuthoringRuntimePackageLoader {
 
     private async loadStaticManifest(): Promise<AuthoringRuntimePackageManifest> {
         if (!this.staticManifestPromise) {
-            this.staticManifestPromise = this.fetchStaticManifest();
+            const request = this.fetchStaticManifest().catch((error) => {
+                if (this.staticManifestPromise === request) this.staticManifestPromise = null;
+                throw error;
+            });
+            this.staticManifestPromise = request;
         }
         return await this.staticManifestPromise;
     }

@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { relativeWorkspacePath, resolveOpenFairyGuiModuleRoot } from '../project-boundary.mjs';
-import { readJson } from '../verification-helpers.mjs';
+import {
+	assertOpenFairyGuiPackageVersions,
+	readJson,
+	resolveExpectedOpenFairyGuiVersion,
+} from '../verification-helpers.mjs';
 
-const expectedVersion = '0.2.4';
+const expectedVersion = resolveExpectedOpenFairyGuiVersion();
 const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const suiteStartedAt = Date.now();
 
-for (const packageName of ['core', 'functions', 'backend', 'cli']) {
-	const packageJson = readJson(path.join(moduleRoot, packageName, 'package.json'));
-	assert.equal(packageJson.version, expectedVersion, `${packageName} must be ${expectedVersion}`);
-}
+assertOpenFairyGuiPackageVersions(moduleRoot, expectedVersion);
 
 const steps = [
 	['typecheck', process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'], 0],
@@ -66,8 +67,11 @@ const steps = [
 	['Document tabs', process.execPath, ['scripts/internal/verify-desktop-document-tabs.mjs'], 0],
 	['Phase 9 dialogs', process.execPath, ['scripts/internal/verify-phase9-dialogs.mjs'], 0],
 	['Phase 10 UI interactions', process.execPath, ['scripts/internal/verify-phase10-ui-interactions.mjs'], 0],
+	['P0 batch 1 regressions', process.execPath, ['scripts/internal/verify-p0-batch1-regressions.mjs'], 0],
+	['Batch 2 security & lifecycle', process.execPath, ['scripts/internal/verify-batch2-security-lifecycle.mjs'], 0],
 	['Inspector host layouts', process.execPath, ['scripts/internal/verify-inspector-host-layouts.mjs'], 0],
 	['build', process.execPath, ['node_modules/vite/bin/vite.js', 'build'], 0],
+	['Build hygiene', process.execPath, ['scripts/internal/verify-build-hygiene.mjs', moduleRoot], 0],
 ];
 
 for (const [label, command, args, expectedStatus] of steps) {

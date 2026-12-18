@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { resolveOpenFairyGuiModuleRoot } from '../project-boundary.mjs';
+import {
+	assertOpenFairyGuiPackageVersions,
+	importFile,
+	resolveExpectedOpenFairyGuiVersion,
+} from '../verification-helpers.mjs';
+
+const VERSIONED_RUNTIME_ASSETS = [
+	'resources/editor/project-snapshot.json',
+	'resources/editor/runtime/uam-baseline.json',
+	'resources/editor/runtime/openfairygui-backend-browser.js',
+	'resources/editor/runtime/image-validation-worker.js',
+];
+
+const MAX_CHUNK_BYTES = 500 * 1024;
+const MAX_BACKEND_BUNDLE_BYTES = 1_000_000;
+const MAX_WORKER_BUNDLE_BYTES = 150_000;
+
+function sha256Hex(buffer) {
+	return createHash('sha256').update(buffer).digest('hex');
+}
+
+function walkFiles(dir, results = []) {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const fullPath = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			walkFiles(fullPath, results);
+		} else {
+			results.push(fullPath);
+		}
+	}
+	return results;
+}
+
+const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
+const expectedVersion = resolveExpectedOpenFairyGuiVersion();
+assertOpenFairyGuiPackageVersions(moduleRoot, expectedVersion);
+
+// 1. Compact runtime JSON artifacts
+for (const relPath of [
+	'assets/resources/editor/project-snapshot.json',
+	'assets/resources/editor/runtime/uam-baseline.json',
+]) {
+	assert(existsSync(relPath), `Missing static runtime JSON: ${relPath}`);
+	const raw = readFileSync(relPath, 'utf8');
+	assert(
+		!/\r?\n\s+/.test(raw),
+		`${relPath} must be compact JSON without pretty-print indentation.`,
+	);
+	JSON.parse(raw);
+}
+
+// 2. Offline minified browser runtime and worker bundles
+const prepareScript = readFileSync('scripts/prepare-browser-runtime.mjs', 'utf8');
+assert(
+	!/\bnpx\b|esbuild@/.test(prepareScript),
+	'scripts/prepare-browser-runtime.mjs must bundle locally without shelling out to npx/esbuild.',
+);
+
+const backendBundlePath = path.resolve('assets/resources/editor/runtime/openfairygui-backend-browser.js');
+const workerBundlePath = path.resolve('assets/resources/editor/runtime/image-validation-worker.js');
+assert(existsSync(backendBundlePath), 'Missing openfairygui-backend-browser.js bundle.');
+assert(existsSync(workerBundlePath), 'Missing image-validation-worker.js bundle.');
+
+const backendBundleSource = readFileSync(backendBundlePath, 'utf8');
+const workerBundleSource = readFileSync(workerBundlePath, 'utf8');
+const backendBundleBytes = statSync(backendBundlePath).size;
+const workerBundleBytes = statSync(workerBundlePath).size;
+
+assert(
+	backendBundleBytes > 100_000 && backendBundleBytes < MAX_BACKEND_BUNDLE_BYTES,
+	`openfairygui-backend-browser.js size (${backendBundleBytes}) out of expected minified range.`,
+);
+assert(
+	backendBundleSource.split(/\r?\n/).length < 200,
+	'openfairygui-backend-browser.js must stay minified.',
+);
+assert(
+	backendBundleSource.includes('./image-validation-worker.js'),
+	'openfairygui-backend-browser.js must preserve relative ./image-validation-worker.js reference.',
+);
+assert(
+	!backendBundleSource.includes('/assets/image-validation-worker-'),
+	'openfairygui-backend-browser.js must not contain rewritten /assets/image-validation-worker-* URL.',
+);
+
+assert(
+	workerBundleBytes > 1_000 && workerBundleBytes < MAX_WORKER_BUNDLE_BYTES,
+	`image-validation-worker.js size (${workerBundleBytes}) out of expected minified range.`,
+);
+assert(
+	workerBundleSource.split(/\r?\n/).length < 100,
+	'image-validation-worker.js must stay minified.',
+);
+assert(
+	!/^\s*import\s/m.test(workerBundleSource),
+	'image-validation-worker.js must remain self-contained without static imports.',
+);
+
+const backendModule = await importFile(backendBundlePath);
+for (const exportName of [
+	'BackendRuntime',
+	'createBackendStorageFileSystem',
+	'ProjectReader',
+	'liftDocumentToUamProject',
+	'applyUamTransaction',
+	'applyUamTransactionAsync',
+	'publishBrowser',
+]) {
+	assert.equal(
+		typeof backendModule[exportName],
+		'function',
+		`openfairygui-backend-browser.js must export ${exportName}.`,
+	);
+}
+
+// 3. CSP-safe dynamic import & versioned asset URLs in source
+const bridgeSource = readFileSync('src/editor/services/BrowserLiveSessionBridge.ts', 'utf8');
+assert(
+	!/new Function\s*\(/.test(bridgeSource),
+	'BrowserLiveSessionBridge.ts must not use new Function() for dynamic import.',
+);
+assert(
+	bridgeSource.includes('import(/* @vite-ignore */ bundleUrl)'),
+	'BrowserLiveSessionBridge.ts must use native import(/* @vite-ignore */ bundleUrl).',
+);
+assert(
+	bridgeSource.includes('method: "HEAD"'),
+	'BrowserLiveSessionBridge.ts must probe backend bundle with HEAD before importing.',
+);
+assert(
+	bridgeSource.includes('withRuntimeAssetVersion'),
+	'BrowserLiveSessionBridge.ts must append runtime asset versions.',
+);
+
+const snapshotLoaderSource = readFileSync('src/editor/services/ProjectSnapshotLoader.ts', 'utf8');
+assert(
+	snapshotLoaderSource.includes('withRuntimeAssetVersion'),
+	'ProjectSnapshotLoader.ts must append runtime asset versions.',
+);
+
+// 4. Built vite-dist hygiene
+const viteDistDir = path.resolve('vite-dist');
+const viteDistAssetsDir = path.join(viteDistDir, 'assets');
+assert(existsSync(path.join(viteDistDir, 'index.html')), 'Missing vite-dist/index.html; run npm run build first.');
+assert(existsSync(viteDistAssetsDir), 'Missing vite-dist/assets directory; run npm run build first.');
+
+const distFiles = walkFiles(viteDistDir);
+const forbiddenFiles = distFiles.filter((filePath) => /\.(meta|map)$|\.d\.ts$/.test(filePath));
+assert.deepEqual(
+	forbiddenFiles,
+	[],
+	`vite-dist must not ship non-runtime metadata/maps/d.ts files: ${forbiddenFiles.join(', ')}`,
+);
+
+const viteDistBytes = distFiles.reduce((total, filePath) => total + statSync(filePath).size, 0);
+const jsChunks = readdirSync(viteDistAssetsDir)
+	.filter((name) => name.endsWith('.js'))
+	.map((name) => {
+		const fullPath = path.join(viteDistAssetsDir, name);
+		return {
+			name,
+			bytes: statSync(fullPath).size,
+			source: readFileSync(fullPath, 'utf8'),
+		};
+	});
+
+assert(jsChunks.length >= 2, `Expected code-split chunks in vite-dist/assets, found ${jsChunks.length}.`);
+let maxChunkBytes = 0;
+for (const chunk of jsChunks) {
+	maxChunkBytes = Math.max(maxChunkBytes, chunk.bytes);
+	assert(
+		chunk.bytes < MAX_CHUNK_BYTES,
+		`Chunk ${chunk.name} (${chunk.bytes} bytes) exceeds 500 KiB budget.`,
+	);
+	assert(
+		!/new Function\s*\([^)]*import/.test(chunk.source),
+		`Chunk ${chunk.name} must not contain new Function(...) dynamic import.`,
+	);
+}
+
+const combinedChunks = jsChunks.map((chunk) => chunk.source).join('\n');
+const runtimeAssetVersions = {};
+for (const relPath of VERSIONED_RUNTIME_ASSETS) {
+	const srcPath = path.resolve('assets', relPath);
+	const distPath = path.resolve(viteDistDir, relPath);
+	assert(existsSync(srcPath), `Missing source runtime asset: ${srcPath}`);
+	assert(existsSync(distPath), `Missing built runtime asset: ${distPath}`);
+	const srcHash = sha256Hex(readFileSync(srcPath));
+	const distHash = sha256Hex(readFileSync(distPath));
+	assert.equal(distHash, srcHash, `vite-dist/${relPath} is out of sync with assets/${relPath}; rerun npm run build.`);
+	const shortVersion = srcHash.slice(0, 12);
+	runtimeAssetVersions[relPath] = shortVersion;
+	assert(
+		combinedChunks.includes(shortVersion),
+		`Built JS chunks are missing version hash ${shortVersion} for ${relPath}.`,
+	);
+}
+
+console.log(
+	JSON.stringify({
+		ok: true,
+		openfairyguiVersion: expectedVersion,
+		viteDistBytes,
+		viteDistFiles: distFiles.length,
+		chunkCount: jsChunks.length,
+		maxChunkBytes,
+		backendBundleBytes,
+		workerBundleBytes,
+		runtimeAssetVersions,
+	}),
+);

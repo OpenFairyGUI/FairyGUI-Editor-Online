@@ -343,28 +343,28 @@ export function preparePlaceResourceDisplayNode(
         kind: "detachDisplayNode" as const,
         selector: { ...selector, displayNodeId },
     };
-    const copiedResource = dependencyPlan.binaryDependencies[0];
-    const addResourceOperation = copiedResource ? {
+    const copiedResources = dependencyPlan.binaryDependencies;
+    const addResourceOperations = copiedResources.map((copiedResource) => ({
         opId: createOpId("copy-library-resource"),
         kind: "addResource" as const,
         selector: { packageId: selector.packageId },
         resource: copiedResource,
-    } : null;
-    const removeResourceOperation = copiedResource ? {
+    }));
+    const removeResourceOperations = [...copiedResources].reverse().map((copiedResource) => ({
         opId: createOpId("remove-library-resource-undo"),
         kind: "removeResource" as const,
         selector: { packageId: selector.packageId, resourceId: String(copiedResource.id || "") },
-    } : null;
+    }));
     return {
         ok: true,
         transaction: {
             summary: `Place ${resource.kind} resource ${resource.name || resource.id}`
-                + `${copiedResource ? ` by copying it into package ${selector.packageId}` : ""}`,
-            operation: addResourceOperation || attachOperation,
+                + `${copiedResources.length > 0 ? ` by copying it into package ${selector.packageId}` : ""}`,
+            operation: addResourceOperations[0] || attachOperation,
             inverseOperation: detachOperation,
-            ...(addResourceOperation && removeResourceOperation ? {
-                operations: [addResourceOperation, attachOperation],
-                inverseOperations: [detachOperation, removeResourceOperation],
+            ...(addResourceOperations.length > 0 ? {
+                operations: [...addResourceOperations, attachOperation],
+                inverseOperations: [detachOperation, ...removeResourceOperations],
             } : {}),
         },
     };

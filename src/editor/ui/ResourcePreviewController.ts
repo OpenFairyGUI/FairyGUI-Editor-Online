@@ -5,6 +5,7 @@ import type {
     ProjectSnapshotPackage,
     ProjectSnapshotResource,
 } from "../model/ProjectSnapshot";
+import { disposePopupMenu } from "./EditorFormControls";
 
 export class ResourcePreviewController {
     private readonly desc: fgui.GTextField;
@@ -236,7 +237,7 @@ export class ResourcePreviewController {
         this.externalUrls.clear();
         this.host.off(fgui.Events.SIZE_CHANGED, this, this.renderCurrent);
         this.optionButton.asButton.offClick(this, this.showOptionsMenu);
-        this.optionsMenu?.dispose();
+        disposePopupMenu(this.optionsMenu);
         this.optionsMenu = null;
         this.host.removeFromParent();
         this.host.dispose();
@@ -261,7 +262,7 @@ export class ResourcePreviewController {
     }
 
     private showOptionsMenu(): void {
-        this.optionsMenu?.dispose();
+        disposePopupMenu(this.optionsMenu);
         const menu = new fgui.PopupMenu();
         const item = menu.addItem("组件缩略图", this.toggleComponentPreview.bind(this));
         item.selected = this.getComponentPreviewEnabled();

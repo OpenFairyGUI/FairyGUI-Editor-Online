@@ -25,6 +25,7 @@ import {
 import { normalizeLatestTransactionOperations } from "./LatestTransactionNormalizer";
 import { createProjectSnapshotFromUamProject } from "./UamProjectSnapshotAdapter";
 import type { FairyPackageBackendModule } from "./FairyPackageTransfer";
+import { withRuntimeAssetVersion } from "./RuntimeAssetUrls";
 
 export { createTransactionSaveTarget } from "./BrowserSaveTargetVerifier";
 export { normalizeLatestTransactionOperations } from "./LatestTransactionNormalizer";
@@ -33,8 +34,6 @@ export const BROWSER_UAM_BASELINE_URL = "resources/editor/runtime/uam-baseline.j
 export const BROWSER_BACKEND_BUNDLE_URL = "resources/editor/runtime/openfairygui-backend-browser.js";
 const RUNTIME_UAM_BASELINE_FALLBACK_URL = "assets/resources/editor/runtime/uam-baseline.json";
 const RUNTIME_BACKEND_BUNDLE_FALLBACK_URL = "assets/resources/editor/runtime/openfairygui-backend-browser.js";
-
-type DynamicImporter = (url: string) => Promise<BrowserBackendModule>;
 
 interface BrowserBackendModule {
     BackendRuntime: new (options?: { fileSystem?: unknown }) => BrowserBackendRuntime;
@@ -440,35 +439,38 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         if (this.resetOperation) return this.resetOperation;
         this.acceptingOperations = false;
         this.lifecycleGeneration += 1;
-        const runtime = this.runtime;
-        const sessionId = this.sessionId;
         const pending = [...this.inFlightOperations];
         const operation = (async (): Promise<BrowserLiveSessionResetResult> => {
-            await Promise.all(pending);
-            if (runtime && sessionId) {
-                let closed: Awaited<ReturnType<BrowserBackendRuntime["closeSession"]>>;
-                try {
-                    closed = await runtime.closeSession({ sessionId });
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    this.status = "failed";
-                    this.error = `Failed to close the previous browser live session: ${message}`;
-                    return { ok: false, errorCode: "live_session_close_failed", message: this.error };
+            try {
+                await Promise.all(pending);
+                const runtime = this.runtime;
+                const sessionId = this.sessionId;
+                if (runtime && sessionId) {
+                    let closed: Awaited<ReturnType<BrowserBackendRuntime["closeSession"]>>;
+                    try {
+                        closed = await runtime.closeSession({ sessionId });
+                    } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        this.status = "failed";
+                        this.error = `Failed to close the previous browser live session: ${message}`;
+                        return { ok: false, errorCode: "live_session_close_failed", message: this.error };
+                    }
+                    if (!closed.ok && closed.error?.code !== "session_not_found") {
+                        this.status = "failed";
+                        this.error = closed.error?.message || "Failed to close the previous browser live session.";
+                        return {
+                            ok: false,
+                            errorCode: closed.error?.code || "live_session_close_failed",
+                            message: this.error,
+                        };
+                    }
                 }
-                if (!closed.ok && closed.error?.code !== "session_not_found") {
-                    this.status = "failed";
-                    this.error = closed.error?.message || "Failed to close the previous browser live session.";
-                    return {
-                        ok: false,
-                        errorCode: closed.error?.code || "live_session_close_failed",
-                        message: this.error,
-                    };
-                }
-            }
 
-            this.clearSessionState();
-            this.acceptingOperations = true;
-            return { ok: true };
+                this.clearSessionState();
+                return { ok: true };
+            } finally {
+                this.acceptingOperations = true;
+            }
         })();
         this.resetOperation = operation;
         try {
@@ -520,15 +522,22 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         return result;
     }
 
+    private isLifecycleCurrent(
+        token: BrowserLiveSessionLifecycleToken,
+        requireIdentity = false,
+    ): boolean {
+        return (
+            this.acceptingOperations
+            && token.generation === this.lifecycleGeneration
+            && (!requireIdentity || (token.runtime === this.runtime && token.sessionId === this.sessionId))
+        );
+    }
+
     private assertLifecycleCurrent(
         token: BrowserLiveSessionLifecycleToken,
         requireIdentity = false,
     ): void {
-        if (
-            !this.acceptingOperations
-            || token.generation !== this.lifecycleGeneration
-            || (requireIdentity && (token.runtime !== this.runtime || token.sessionId !== this.sessionId))
-        ) {
+        if (!this.isLifecycleCurrent(token, requireIdentity)) {
             throw new BrowserLiveSessionLifecycleInterruptedError();
         }
         if (requireIdentity && token.revision !== this.revision) {
@@ -637,6 +646,18 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         this.lastSaveTarget = null;
 
         try {
+            if (this.runtime && this.sessionId) {
+                const previousRuntime = this.runtime;
+                const previousSessionId = this.sessionId;
+                const closed = await previousRuntime.closeSession({ sessionId: previousSessionId });
+                this.assertLifecycleCurrent(token);
+                if (!closed.ok && closed.error?.code !== "session_not_found") {
+                    throw new Error(closed.error?.message || "Failed to close the previous browser live session.");
+                }
+                this.runtime = null;
+                this.sessionId = "";
+                this.lockHeld = false;
+            }
             const [baseline, backendModule] = await Promise.all([
                 loadBrowserLiveSessionBaseline(),
                 importBrowserBackendBundle(),
@@ -662,7 +683,16 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                 });
 
             if (!opened.ok || !opened.data) {
+                this.assertLifecycleCurrent(token);
                 throw new Error(formatBackendOpenError(opened));
+            }
+            if (!this.isLifecycleCurrent(token)) {
+                try {
+                    await runtime.closeSession({ sessionId: opened.data.sessionId });
+                } catch {
+                    // Best-effort cleanup so an interrupted openSession does not leak its session lock.
+                }
+                throw new BrowserLiveSessionLifecycleInterruptedError();
             }
 
             this.runtime = runtime;
@@ -1414,13 +1444,11 @@ export async function loadBrowserLiveSessionBaseline(
 }
 
 async function importBrowserBackendBundle(): Promise<BrowserBackendModule> {
-    const response = await fetchFirstAvailable(
+    const bundleUrl = await probeFirstAvailableUrl(
         [BROWSER_BACKEND_BUNDLE_URL, RUNTIME_BACKEND_BUNDLE_FALLBACK_URL],
         "editor backend browser bundle",
     );
-    const bundleUrl = new URL(response.url, window.location.href).href;
-    const dynamicImport = new Function("url", "return import(url)") as DynamicImporter;
-    const backendModule = await dynamicImport(bundleUrl);
+    const backendModule = await (import(/* @vite-ignore */ bundleUrl) as Promise<BrowserBackendModule>);
 
     if (!backendModule.BackendRuntime) {
         throw new Error("Editor backend browser bundle does not export BackendRuntime.");
@@ -1429,10 +1457,30 @@ async function importBrowserBackendBundle(): Promise<BrowserBackendModule> {
     return backendModule;
 }
 
+async function probeFirstAvailableUrl(urls: string[], label: string): Promise<string> {
+    const failures: string[] = [];
+
+    for (const rawUrl of urls) {
+        const url = withRuntimeAssetVersion(rawUrl);
+        let response = await fetch(url, { method: "HEAD", cache: "no-cache" });
+        if (response.status === 405 || response.status === 501) {
+            response = await fetch(url, { method: "GET", cache: "no-cache" });
+            void response.body?.cancel?.().catch(() => {});
+        }
+        if (response.ok) {
+            return new URL(response.url || url, window.location.href).href;
+        }
+        failures.push(`${url}: ${response.status} ${response.statusText}`);
+    }
+
+    throw new Error(`Failed to load ${label}. Tried ${failures.join("; ")}.`);
+}
+
 async function fetchFirstAvailable(urls: string[], label: string): Promise<Response> {
     const failures: string[] = [];
 
-    for (const url of urls) {
+    for (const rawUrl of urls) {
+        const url = withRuntimeAssetVersion(rawUrl);
         const response = await fetch(url, { cache: "no-cache" });
         if (response.ok) return response;
         failures.push(`${url}: ${response.status} ${response.statusText}`);

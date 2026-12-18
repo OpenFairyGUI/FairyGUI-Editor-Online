@@ -1399,13 +1399,36 @@ export function parseProjectResourceUrl(
     return null;
 }
 
+const RESOURCE_URI_ID_CHAR = /[A-Za-z0-9_-]/;
+
+function countExactResourceUriOccurrences(text: string, uri: string): number {
+    if (!text || !uri) return 0;
+    let count = 0;
+    let searchFrom = 0;
+    while (searchFrom <= text.length - uri.length) {
+        const index = text.indexOf(uri, searchFrom);
+        if (index === -1) break;
+        const prevChar = index > 0 ? text[index - 1] : "";
+        const nextChar = text[index + uri.length] || "";
+        if (
+            (!prevChar || !RESOURCE_URI_ID_CHAR.test(prevChar))
+            && (!nextChar || !RESOURCE_URI_ID_CHAR.test(nextChar))
+        ) {
+            count += 1;
+        }
+        searchFrom = index + uri.length;
+    }
+    return count;
+}
+
 function countResourceReferences(
     value: unknown,
     ownerPackageId: string,
     selector: EditorResourceSelector,
 ): number {
+    if (!selector.packageId || !selector.resourceId) return 0;
     const uri = `ui://${selector.packageId}${selector.resourceId}`;
-    if (typeof value === "string") return value.split(uri).length - 1;
+    if (typeof value === "string") return countExactResourceUriOccurrences(value, uri);
     if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return 0;
     if (Array.isArray(value)) {
         return value.reduce(

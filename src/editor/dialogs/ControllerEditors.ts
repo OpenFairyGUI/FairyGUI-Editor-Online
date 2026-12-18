@@ -13,10 +13,12 @@ import {
 import type { EditorComponentSelector } from "../model/EditorCommand";
 import {
     addInspectorLine,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposePopupMenu,
     setActionEnabled,
     setOverflowButtonTitle,
     setOverflowText,
@@ -508,12 +510,15 @@ function showControllerActionEditor(
             "data-fairy-editor-controller-action-editor",
             `${controllerName}:${actionIndex === null ? "add" : actionIndex}:${actionType}`,
         );
-        dialog.dispose();
-        if (options.getAuxDialog() === dialog) options.setAuxDialog(null);
+        actionLifecycle.close();
+    });
+    const actionLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getAuxDialog,
+        setActiveDialog: options.setAuxDialog,
     });
     cancel.onClick(options.eventOwner, () => {
-        dialog.dispose();
-        if (options.getAuxDialog() === dialog) options.setAuxDialog(null);
+        actionLifecycle.close();
         options.setStatus("Controller action edit cancelled.");
     });
     dialog.contentPane = content;
@@ -588,7 +593,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         specificHomePage.title = page?.name || page?.id || "Select page";
     };
     specificHomePage.onClick(options.eventOwner, () => {
-        specificHomePageMenu?.dispose();
+        disposePopupMenu(specificHomePageMenu);
         const menu = new fgui.PopupMenu();
         specificHomePageMenu = menu;
         for (const page of model.pages) {
@@ -779,13 +784,24 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
             `${controllerName}:${model.actions.map((action) => action.actionType).join(",") || "none"}`,
         );
     };
+    const controllerLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getControllerDialog,
+        setActiveDialog: options.setControllerDialog,
+        onDispose: () => {
+            disposePopupMenu(specificHomePageMenu);
+            specificHomePageMenu = null;
+            options.getAuxDialog()?.dispose();
+        },
+    });
     const editAction = (actionIndex: number | null): void => {
-        showControllerActionEditor(options, 
+        showControllerActionEditor(options,
             selector,
             controllerName,
             model,
             actionIndex,
             (action) => {
+                if (controllerLifecycle.isDisposed()) return;
                 if (actionIndex === null) {
                     model.actions.push(action);
                     selectedActionIndex = model.actions.length - 1;
@@ -823,7 +839,10 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     moveUpActionButton.onClick(options.eventOwner, () => moveAction(-1));
     moveDownActionButton.onClick(options.eventOwner, () => moveAction(1));
 
+    let saving = false;
     content.getChild("save").asButton.onClick(options.eventOwner, () => {
+        if (saving || controllerLifecycle.isDisposed()) return;
+        saving = true;
         capturePageNames();
         model.autoRadioGroupDepth = content.getChild("autoRadioGroupDepth").asButton.selected;
         model.alias = aliasInput.text;
@@ -840,17 +859,17 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
             controllerName,
             model,
         )).then((applied) => {
-            if (!applied) return;
+            if (controllerLifecycle.isDisposed() || !applied) return;
             options.setSelectedControllerName(controllerName);
             options.setDebugAttribute("data-fairy-editor-controller-editor", "applied");
-            dialog.dispose();
-            if (options.getControllerDialog() === dialog) options.setControllerDialog(null);
+            controllerLifecycle.close();
+        }).finally(() => {
+            saving = false;
         });
     });
     content.getChild("cancel").asButton.onClick(options.eventOwner, () => {
         options.setDebugAttribute("data-fairy-editor-controller-editor", "cancelled");
-        dialog.dispose();
-        if (options.getControllerDialog() === dialog) options.setControllerDialog(null);
+        controllerLifecycle.close();
         options.setStatus("Controller edit cancelled.");
     });
     renderPages();

@@ -365,6 +365,146 @@ try {
 	assert.equal(publishBridge.getState().revision, 12);
 	assert.equal(publishBridge.getState().dirty, true);
 
+	// Regression: reset() interrupting an in-flight openSession() must close the orphaned session (releasing Web Lock)
+	// and closeSession() failure during reset() must not permanently wedge acceptingOperations.
+	const rawBaselineJson = await readFile(
+		path.join(root, 'assets/resources/editor/runtime/uam-baseline.json'),
+		'utf8',
+	);
+	const originalWindow = globalThis.window;
+	const originalFetch = globalThis.fetch;
+	let markOpenStarted;
+	const openStarted = new Promise((resolve) => {
+		markOpenStarted = resolve;
+	});
+	let releaseOpen;
+	const openGate = new Promise((resolve) => {
+		releaseOpen = resolve;
+	});
+	const interruptedClosedSessions = [];
+	globalThis.__interruptedOpenHooks = {
+		onOpenStarted: () => markOpenStarted(),
+		waitOpenGate: () => openGate,
+		onClosed: (sessionId) => interruptedClosedSessions.push(sessionId),
+	};
+	const fakeBackendSource = `
+		export const BACKEND_CONTRACT_VERSION = "1.0.0";
+		export const BACKEND_CAPABILITY_SCHEMA_VERSION = "6";
+		export function createBackendStorageFileSystem(adapter) { return adapter; }
+		export class ProjectReader {
+			async read() { return { project: true }; }
+		}
+		export function liftDocumentToUamProject() {
+			return { projectId: "interrupted-ws", packages: [] };
+		}
+		export class BackendRuntime {
+			async openSession() {
+				globalThis.__interruptedOpenHooks.onOpenStarted();
+				await globalThis.__interruptedOpenHooks.waitOpenGate();
+				return {
+					ok: true,
+					data: {
+						sessionId: "interrupted-open-session-1",
+						revision: 1,
+						dirty: false,
+						uamFidelity: "full",
+						lockHeld: true,
+					},
+				};
+			}
+			async closeSession({ sessionId }) {
+				globalThis.__interruptedOpenHooks.onClosed(sessionId);
+				return { ok: true };
+			}
+		}
+	`;
+	const fakeBackendDataUrl = `data:text/javascript;base64,${Buffer.from(fakeBackendSource).toString('base64')}`;
+	globalThis.window = { location: { href: 'http://127.0.0.1/' } };
+	globalThis.fetch = async (url) => {
+		if (String(url).includes('uam-baseline.json')) {
+			return { ok: true, status: 200, statusText: 'OK', url: String(url), json: async () => JSON.parse(rawBaselineJson) };
+		}
+		return { ok: true, status: 200, statusText: 'OK', url: fakeBackendDataUrl };
+	};
+	try {
+		const interruptedAdapter = { exists: async () => true };
+		const interruptedStorage = {
+			initialize: async () => ({ available: true, kind: 'indexeddb', workspaceName: 'interrupted-ws' }),
+			getAdapter: () => interruptedAdapter,
+			getFairyPath: () => 'Interrupted.fairy',
+		};
+		const interruptedBridge = new BrowserLiveSessionBridge(interruptedStorage);
+		const connecting = interruptedBridge.connect();
+		await openStarted;
+		const resettingInterrupted = interruptedBridge.reset();
+		releaseOpen();
+		const connectState = await connecting;
+		const resetResult = await resettingInterrupted;
+		assert.deepEqual(resetResult, { ok: true });
+		assert.equal(connectState.status, 'idle', 'Interrupted connect() must not report connected.');
+		assert.equal(interruptedBridge.getState().status, 'idle');
+		assert.deepEqual(
+			interruptedClosedSessions,
+			['interrupted-open-session-1'],
+			'Interrupted openSession() must close its session immediately so its Web Lock is not leaked.',
+		);
+
+		let closeAttempts = 0;
+		const flakyRuntime = {
+			closeSession: async () => {
+				closeAttempts += 1;
+				if (closeAttempts === 1) {
+					return { ok: false, error: { code: 'transient_close_error', message: 'Transient close failure.' } };
+				}
+				return { ok: true };
+			},
+		};
+		const recoverBridge = new BrowserLiveSessionBridge();
+		Object.assign(recoverBridge, {
+			status: 'connected',
+			runtime: flakyRuntime,
+			sessionId: 'flaky-session-1',
+			revision: 1,
+		});
+		const failedReset = await recoverBridge.reset();
+		assert.equal(failedReset.ok, false);
+		assert.equal(failedReset.errorCode, 'transient_close_error');
+		assert.equal(recoverBridge.acceptingOperations, true, 'Failed closeSession must not wedge acceptingOperations=false.');
+		const retriedReset = await recoverBridge.reset();
+		assert.deepEqual(retriedReset, { ok: true });
+		assert.equal(closeAttempts, 2);
+		assert.equal(recoverBridge.getState().status, 'idle');
+
+		let closeBeforeReconnect = 0;
+		const reconnectBridge = new BrowserLiveSessionBridge(interruptedStorage);
+		Object.assign(reconnectBridge, {
+			status: 'failed',
+			runtime: {
+				closeSession: async () => {
+					closeBeforeReconnect += 1;
+					if (closeBeforeReconnect === 1) throw new Error('first close failed');
+					return { ok: true };
+				},
+			},
+			sessionId: 'stale-session-before-reconnect',
+			revision: 2,
+		});
+		const firstFailedClose = await reconnectBridge.reset();
+		assert.equal(firstFailedClose.ok, false);
+		globalThis.__interruptedOpenHooks = {
+			onOpenStarted: () => undefined,
+			waitOpenGate: () => Promise.resolve(),
+			onClosed: () => undefined,
+		};
+		const reconnected = await reconnectBridge.connect();
+		assert.equal(closeBeforeReconnect, 2, 'connect() after failed reset must close the leftover session first.');
+		assert.equal(reconnected.status, 'connected');
+	} finally {
+		delete globalThis.__interruptedOpenHooks;
+		globalThis.window = originalWindow;
+		globalThis.fetch = originalFetch;
+	}
+
 	console.log(JSON.stringify({
 		ok: true,
 		backendVersion: baseline.source.packageVersion,
@@ -383,6 +523,8 @@ try {
 		sessionClosed: true,
 		staleSaveRejected: true,
 		stalePublishRejected: true,
+		interruptedOpenSessionClosed: true,
+		failedResetRecovered: true,
 	}));
 } finally {
 	await vite.close();

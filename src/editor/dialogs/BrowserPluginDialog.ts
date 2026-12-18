@@ -1,5 +1,10 @@
 import type { BrowserPluginSummary } from "../runtime/BrowserPluginHost";
-import { addInspectorLine, createInspectorButton, setActionEnabled } from "../ui/EditorFormControls";
+import {
+    addInspectorLine,
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    setActionEnabled,
+} from "../ui/EditorFormControls";
 
 export interface BrowserPluginDialogContext {
     list(): BrowserPluginSummary[];
@@ -33,10 +38,12 @@ export function showBrowserPluginPanel(
     const message = content.getChild("n2").asTextField;
     message.text = lines.join("\n");
     content.setSize(520, Math.max(120, 82 + lines.length * 20));
-    content.getChild("n1").asButton.onClick(context.eventOwner, () => dialog.dispose());
-    dialog.on(Laya.Event.UNDISPLAY, context.eventOwner, () => {
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
+    const panelLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: context.eventOwner,
+        getActiveDialog: context.getActiveDialog,
+        setActiveDialog: context.setActiveDialog,
     });
+    content.getChild("n1").asButton.onClick(context.eventOwner, panelLifecycle.close);
     context.setActiveDialog(dialog);
     dialog.show();
     context.setDebugAttribute("data-fairy-editor-plugin-panel", title);
@@ -123,13 +130,15 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
             plugin?.environment ? `dom:${plugin.environment.dom};opfs:${plugin.environment.opfs}` : "none",
         );
     };
-    const close = (): void => {
-        dialog.dispose();
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
-    };
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: context.eventOwner,
+        getActiveDialog: context.getActiveDialog,
+        setActiveDialog: context.setActiveDialog,
+    });
+    const close = (): void => lifecycle.close();
     const perform = async (label: string, action: (plugin: BrowserPluginSummary) => Promise<void>): Promise<void> => {
         const plugin = selected();
-        if (!plugin || busy) return;
+        if (!plugin || busy || lifecycle.isDisposed()) return;
         busy = true;
         render(plugin.id);
         try {
@@ -139,7 +148,7 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
             context.setStatus(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
             busy = false;
-            render(plugin.id);
+            if (!lifecycle.isDisposed()) render(plugin.id);
         }
     };
 
@@ -148,15 +157,15 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
         close();
         context.install();
     });
-    reload.onClick(context.eventOwner, () => void perform("插件已重新载入", (plugin) => context.reload(plugin.id)));
+    reload.onClick(context.eventOwner, () => void perform(
+        "插件已重新载入并保持停用，请复查权限后再启用",
+        (plugin) => context.reload(plugin.id),
+    ));
     toggle.onClick(context.eventOwner, () => void perform(
         selected()?.enabled ? "插件已停用" : "插件已启用",
         (plugin) => context.setEnabled(plugin.id, !plugin.enabled),
     ));
     cancel.onClick(context.eventOwner, close);
-    dialog.on(Laya.Event.UNDISPLAY, context.eventOwner, () => {
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
-    });
     context.setActiveDialog(dialog);
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);

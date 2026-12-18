@@ -7,7 +7,10 @@ const STORAGE_KEY = "fairygui-editor-browser-plugins-v1";
 const REMOVED_BUILT_IN_PLUGIN_ID = "fairygui.selection-summary";
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_ENTRY_BYTES = 256 * 1024;
+const FETCH_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 3000;
+const MAX_INSTALLED_PLUGINS = 16;
+const MAX_ERROR_MESSAGE_LENGTH = 500;
 const PERMISSIONS = ["project.read", "project.write", "ui.menu", "ui.panel"] as const;
 
 export type BrowserPluginPermission = typeof PERMISSIONS[number];
@@ -71,6 +74,21 @@ interface BrowserPluginRecord extends PersistedBrowserPlugin {
     environment: BrowserPluginSummary["environment"];
     error: string;
     sandbox: BrowserPluginSandbox | null;
+    activationGeneration: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function clampErrorMessage(value: unknown, fallback: string): string {
+    const raw = value instanceof Error
+        ? value.message
+        : typeof value === "string"
+            ? value
+            : String(value ?? "");
+    const normalized = raw.trim();
+    return (normalized || fallback).slice(0, MAX_ERROR_MESSAGE_LENGTH);
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -188,8 +206,14 @@ export class BrowserPluginHost {
     async initialize(): Promise<void> {
         this.assertActive();
         if (this.restore()) this.persist();
-        for (const plugin of this.plugins.values()) {
-            if (plugin.enabled) await this.activate(plugin);
+        for (const plugin of [...this.plugins.values()]) {
+            if (this.disposed) return;
+            if (!plugin.enabled) continue;
+            try {
+                await this.activate(plugin);
+            } catch {
+                // activate() already records plugin error state; keep initializing remaining plugins.
+            }
         }
     }
 
@@ -224,7 +248,13 @@ export class BrowserPluginHost {
         const loaded = await loadBrowserPlugin(manifestUrl);
         this.assertActive();
         const existing = this.plugins.get(loaded.manifest.id);
-        existing?.sandbox?.dispose();
+        if (!existing && this.plugins.size >= MAX_INSTALLED_PLUGINS) {
+            throw new Error(`At most ${MAX_INSTALLED_PLUGINS} browser plugins can be installed.`);
+        }
+        if (existing) {
+            existing.activationGeneration += 1;
+            existing.sandbox?.dispose();
+        }
         const plugin: BrowserPluginRecord = {
             ...loaded,
             enabled,
@@ -232,6 +262,7 @@ export class BrowserPluginHost {
             environment: null,
             error: "",
             sandbox: null,
+            activationGeneration: (existing?.activationGeneration ?? 0) + 1,
         };
         this.plugins.set(plugin.manifest.id, plugin);
         if (enabled) await this.activate(plugin);
@@ -242,19 +273,18 @@ export class BrowserPluginHost {
     async reload(pluginId: string): Promise<BrowserPluginSummary> {
         this.assertActive();
         const current = this.require(pluginId);
-        const enabled = current.enabled;
         const loaded = await loadBrowserPlugin(current.manifestUrl);
         this.assertActive();
         if (loaded.manifest.id !== pluginId) throw new Error("Reloaded plugin id does not match the installed plugin.");
+        current.activationGeneration += 1;
         current.sandbox?.dispose();
         Object.assign(current, loaded, {
-            enabled,
+            enabled: false,
             state: "disabled",
             environment: null,
             error: "",
             sandbox: null,
         });
-        if (enabled) await this.activate(current);
         this.persist();
         return this.list().find((item) => item.id === pluginId)!;
     }
@@ -262,6 +292,7 @@ export class BrowserPluginHost {
     async setEnabled(pluginId: string, enabled: boolean): Promise<BrowserPluginSummary> {
         this.assertActive();
         const plugin = this.require(pluginId);
+        plugin.activationGeneration += 1;
         plugin.enabled = enabled;
         if (enabled) await this.activate(plugin);
         else {
@@ -273,6 +304,13 @@ export class BrowserPluginHost {
         }
         this.persist();
         return this.list().find((item) => item.id === pluginId)!;
+    }
+
+    failPlugin(pluginId: string, error: unknown): void {
+        if (this.disposed) return;
+        const plugin = this.plugins.get(pluginId);
+        if (!plugin) return;
+        this.fail(plugin, error);
     }
 
     async invoke(pluginId: string, contributionId: string, context: unknown): Promise<BrowserPluginInvokeResult> {
@@ -293,6 +331,9 @@ export class BrowserPluginHost {
             if (result.commands?.length && !plugin.manifest.permissions.includes("project.write")) {
                 throw new Error("Plugin returned commands without project.write permission.");
             }
+            if (result.panel && !plugin.manifest.permissions.includes("ui.panel")) {
+                throw new Error("Plugin returned a panel without ui.panel permission.");
+            }
             return result;
         } catch (error) {
             this.fail(plugin, error);
@@ -303,36 +344,53 @@ export class BrowserPluginHost {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        for (const plugin of this.plugins.values()) plugin.sandbox?.dispose();
+        for (const plugin of this.plugins.values()) {
+            plugin.activationGeneration += 1;
+            plugin.sandbox?.dispose();
+        }
         this.plugins.clear();
     }
 
     private async activate(plugin: BrowserPluginRecord): Promise<void> {
+        const generation = ++plugin.activationGeneration;
         plugin.sandbox?.dispose();
         plugin.sandbox = null;
         plugin.error = "";
         try {
             const sandbox = await BrowserPluginSandbox.create(plugin.source, plugin.manifest);
-            if (this.disposed) {
+            if (
+                this.disposed
+                || !plugin.enabled
+                || plugin.activationGeneration !== generation
+                || this.plugins.get(plugin.manifest.id) !== plugin
+            ) {
                 sandbox.dispose();
-                throw new Error("Browser plugin host was disposed during activation.");
+                if (this.disposed) throw new Error("Browser plugin host was disposed during activation.");
+                return;
             }
             plugin.sandbox = sandbox;
             plugin.environment = sandbox.environment;
             plugin.state = "ready";
         } catch (error) {
-            this.fail(plugin, error);
+            if (
+                !this.disposed
+                && plugin.activationGeneration === generation
+                && this.plugins.get(plugin.manifest.id) === plugin
+            ) {
+                this.fail(plugin, error);
+            }
             throw error;
         }
     }
 
     private fail(plugin: BrowserPluginRecord, error: unknown): void {
+        plugin.activationGeneration += 1;
         plugin.sandbox?.dispose();
         plugin.sandbox = null;
         plugin.enabled = false;
         plugin.state = "error";
         plugin.environment = null;
-        plugin.error = error instanceof Error ? error.message : String(error);
+        plugin.error = clampErrorMessage(error, "Browser plugin failed.");
         this.persist();
     }
 
@@ -366,6 +424,7 @@ export class BrowserPluginHost {
                 const manifestUrl = browserUrl(persisted.manifestUrl, "manifestUrl");
                 const source = typeof persisted.source === "string" ? persisted.source : "";
                 if (!source || new TextEncoder().encode(source).byteLength > MAX_ENTRY_BYTES) continue;
+                if (this.plugins.size >= MAX_INSTALLED_PLUGINS) break;
                 this.plugins.set(manifest.id, {
                     manifestUrl,
                     manifest,
@@ -375,6 +434,7 @@ export class BrowserPluginHost {
                     environment: null,
                     error: "",
                     sandbox: null,
+                    activationGeneration: 0,
                 });
             } catch {
                 // Ignore invalid persisted plugin records.
@@ -384,6 +444,7 @@ export class BrowserPluginHost {
     }
 
     private persist(): void {
+        if (this.disposed) return;
         try {
             const values: PersistedBrowserPlugin[] = [...this.plugins.values()].map((plugin) => ({
                 manifestUrl: plugin.manifestUrl,
@@ -398,26 +459,114 @@ export class BrowserPluginHost {
     }
 }
 
+async function fetchPluginResource(url: string, label: string): Promise<Response> {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller
+        ? setTimeout(() => controller.abort(new Error(`${label} request timed out.`)), FETCH_TIMEOUT_MS)
+        : null;
+    try {
+        const response = await fetch(url, {
+            cache: "no-store",
+            credentials: "omit",
+            ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!response.ok) throw new Error(`${label} request failed: ${response.status}.`);
+        if (response.url) browserUrl(response.url, `${label} URL`);
+        return response;
+    } catch (error) {
+        if (controller?.signal.aborted) {
+            throw new Error(`${label} request timed out.`);
+        }
+        throw error;
+    } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+}
+
+async function readResponseTextWithLimit(
+    response: Response,
+    maxBytes: number,
+    tooLargeMessage: string,
+): Promise<string> {
+    const contentLengthHeader = response.headers?.get?.("content-length");
+    if (contentLengthHeader) {
+        const declared = Number(contentLengthHeader);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+            await response.body?.cancel?.().catch(() => undefined);
+            throw new Error(tooLargeMessage);
+        }
+    }
+    const reader = response.body?.getReader?.();
+    if (!reader) {
+        const text = await response.text();
+        if (new TextEncoder().encode(text).byteLength > maxBytes) throw new Error(tooLargeMessage);
+        return text;
+    }
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            totalBytes += value.byteLength;
+            if (totalBytes > maxBytes) {
+                await reader.cancel().catch(() => undefined);
+                throw new Error(tooLargeMessage);
+            }
+            chunks.push(value);
+        }
+    } finally {
+        reader.releaseLock?.();
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(combined);
+}
+
 async function loadBrowserPlugin(manifestUrlValue: string): Promise<PersistedBrowserPlugin> {
     const manifestUrl = browserUrl(manifestUrlValue, "manifest URL");
-    const manifestResponse = await fetch(manifestUrl, { cache: "no-store", credentials: "omit" });
-    if (!manifestResponse.ok) throw new Error(`Plugin manifest request failed: ${manifestResponse.status}.`);
-    const manifestText = await manifestResponse.text();
-    if (new TextEncoder().encode(manifestText).byteLength > MAX_MANIFEST_BYTES) throw new Error("Plugin manifest is too large.");
+    const manifestResponse = await fetchPluginResource(manifestUrl, "Plugin manifest");
+    const effectiveManifestUrl = manifestResponse.url ? browserUrl(manifestResponse.url, "manifest URL") : manifestUrl;
+    const manifestOrigin = new URL(effectiveManifestUrl).origin;
+    const manifestText = await readResponseTextWithLimit(
+        manifestResponse,
+        MAX_MANIFEST_BYTES,
+        "Plugin manifest is too large.",
+    );
     const manifest = parseBrowserPluginManifest(JSON.parse(manifestText));
-    const entryUrl = browserUrl(new URL(manifest.entry, manifestUrl).href, "entry URL");
-    const sourceResponse = await fetch(entryUrl, { cache: "no-store", credentials: "omit" });
-    if (!sourceResponse.ok) throw new Error(`Plugin entry request failed: ${sourceResponse.status}.`);
-    const source = await sourceResponse.text();
-    if (!source || new TextEncoder().encode(source).byteLength > MAX_ENTRY_BYTES) throw new Error("Plugin entry is empty or too large.");
+    const entryUrl = browserUrl(new URL(manifest.entry, effectiveManifestUrl).href, "entry URL");
+    if (new URL(entryUrl).origin !== manifestOrigin) {
+        throw new Error("Plugin entry URL must share the same origin as its manifest URL.");
+    }
+    const sourceResponse = await fetchPluginResource(entryUrl, "Plugin entry");
+    if (sourceResponse.url && new URL(browserUrl(sourceResponse.url, "entry URL")).origin !== manifestOrigin) {
+        throw new Error("Plugin entry URL must share the same origin as its manifest URL.");
+    }
+    const source = await readResponseTextWithLimit(
+        sourceResponse,
+        MAX_ENTRY_BYTES,
+        "Plugin entry is empty or too large.",
+    );
+    if (!source) throw new Error("Plugin entry is empty or too large.");
     return { manifestUrl, manifest, source, enabled: false };
+}
+
+function isLoopbackHost(hostname: string): boolean {
+    const normalized = hostname.toLowerCase();
+    return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "[::1]" || normalized === "::1";
 }
 
 function browserUrl(value: unknown, field: string): string {
     if (typeof value !== "string" || !value.trim()) throw new Error(`${field} is required.`);
     const url = new URL(value, window.location.href);
-    if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error(`${field} must use HTTP or HTTPS.`);
-    return url.href;
+    if (url.protocol === "https:") return url.href;
+    if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return url.href;
+    throw new Error(`${field} must use HTTPS (HTTP is only allowed on localhost).`);
 }
 
 class BrowserPluginSandbox {
@@ -479,16 +628,17 @@ class BrowserPluginSandbox {
 
     private onMessage(event: MessageEvent): void {
         if (event.source !== this.frame.contentWindow) return;
-        const envelope = event.data as { token?: unknown; payload?: unknown } | null;
+        const envelope = isRecord(event.data) ? event.data : null;
         if (!envelope || envelope.token !== this.token) return;
-        const payload = object(envelope.payload);
+        if (!isRecord(envelope.payload)) return;
+        const payload = envelope.payload;
         if (payload.type !== "result" || typeof payload.requestId !== "string") return;
         const pending = this.pending.get(payload.requestId);
         if (!pending) return;
         this.pending.delete(payload.requestId);
         window.clearTimeout(pending.timeout);
         if (payload.ok === true) pending.resolve(payload.result);
-        else pending.reject(new Error(typeof payload.error === "string" ? payload.error : "Plugin command failed."));
+        else pending.reject(new Error(clampErrorMessage(payload.error, "Plugin command failed.")));
     }
 }
 
@@ -509,11 +659,15 @@ function waitForSandboxReady(
         };
         const onMessage = (event: MessageEvent): void => {
             if (event.source !== frame.contentWindow) return;
-            const envelope = event.data as { token?: unknown; payload?: unknown } | null;
+            const envelope = isRecord(event.data) ? event.data : null;
             if (!envelope || envelope.token !== token) return;
-            const payload = object(envelope.payload);
+            if (!isRecord(envelope.payload)) {
+                finish(new Error("Plugin sandbox sent an invalid message."));
+                return;
+            }
+            const payload = envelope.payload;
             if (payload.type === "fatal") {
-                finish(new Error(typeof payload.error === "string" ? payload.error : "Plugin activation failed."));
+                finish(new Error(clampErrorMessage(payload.error, "Plugin activation failed.")));
                 return;
             }
             if (payload.type !== "ready") return;
@@ -525,16 +679,36 @@ function waitForSandboxReady(
                 finish(new Error("Plugin registrations do not match its manifest contributions."));
                 return;
             }
-            const environment = object(payload.environment);
-            finish(null, { dom: environment.dom === true, opfs: environment.opfs === true });
+            if (!isRecord(payload.environment)) {
+                finish(new Error("Plugin sandbox reported an invalid environment."));
+                return;
+            }
+            finish(null, { dom: payload.environment.dom === true, opfs: payload.environment.opfs === true });
         };
         window.addEventListener("message", onMessage);
     });
 }
 
+export function createPluginSandboxDocument(token: string, source: string): string {
+    return sandboxDocument(token, source);
+}
+
 function sandboxDocument(token: string, source: string): string {
     const sourceBase64 = base64(source);
+    const workerChannel = crypto.randomUUID();
+    const hostOrigin = typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
+        ? window.location.origin
+        : "*";
     const workerSource = `(async () => {
+const channel = ${JSON.stringify(workerChannel)};
+const post = self.postMessage.bind(self);
+const send = payload => post({ channel, payload });
+const dom = typeof document !== "undefined";
+let opfs = false;
+try { opfs = Boolean(await navigator.storage?.getDirectory?.()); } catch {}
+for (const key of ["postMessage", "Worker", "SharedWorker", "importScripts"]) {
+  try { Object.defineProperty(self, key, { value: undefined, writable: false, configurable: false }); } catch {}
+}
 const handlers = new Map();
 const panels = new Map();
 const moduleUrl = "data:text/javascript;base64,${sourceBase64}";
@@ -553,33 +727,37 @@ try {
   const plugin = await import(moduleUrl);
   if (typeof plugin.activate !== "function") throw new Error("Plugin entry must export activate(api).");
   await plugin.activate(api);
-  let opfs = false;
-  try { opfs = Boolean(await navigator.storage?.getDirectory?.()); } catch {}
-  self.postMessage({ type: "ready", commands: [...handlers.keys()], panels: [...panels.keys()], environment: { dom: typeof document !== "undefined", opfs } });
+  send({ type: "ready", commands: [...handlers.keys()], panels: [...panels.keys()], environment: { dom, opfs } });
 } catch (error) {
-  self.postMessage({ type: "fatal", error: error instanceof Error ? error.message : String(error) });
+  send({ type: "fatal", error: error instanceof Error ? error.message : String(error) });
 }
-self.onmessage = async event => {
-  const message = event.data || {};
+self.addEventListener("message", async event => {
+  const message = event.data && typeof event.data === "object" ? event.data : {};
   if (message.type !== "invoke" || typeof message.requestId !== "string") return;
   try {
     const handler = handlers.get(message.contributionId) || panels.get(message.contributionId);
     if (!handler) throw new Error("Plugin contribution is not registered.");
     const result = await handler(message.context);
-    self.postMessage({ type: "result", requestId: message.requestId, ok: true, result });
+    send({ type: "result", requestId: message.requestId, ok: true, result });
   } catch (error) {
-    self.postMessage({ type: "result", requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+    send({ type: "result", requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
   }
-};
+});
 })();`;
     const workerBase64 = base64(workerSource);
     return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'">
 <script>
 const token = ${JSON.stringify(token)};
+const workerChannel = ${JSON.stringify(workerChannel)};
+const hostOrigin = ${JSON.stringify(hostOrigin)};
 const workerSource = new TextDecoder().decode(Uint8Array.from(atob(${JSON.stringify(workerBase64)}), character => character.charCodeAt(0)));
-const worker = new Worker(URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" })));
-worker.onmessage = event => parent.postMessage({ token, payload: event.data }, "*");
-worker.onerror = event => parent.postMessage({ token, payload: { type: "fatal", error: event.message || "Plugin worker failed." } }, "*");
+const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+const worker = new Worker(workerUrl);
+URL.revokeObjectURL(workerUrl);
+worker.onmessage = event => {
+  if (event.data && event.data.channel === workerChannel) parent.postMessage({ token, payload: event.data.payload }, hostOrigin);
+};
+worker.onerror = event => parent.postMessage({ token, payload: { type: "fatal", error: event.message || "Plugin worker failed." } }, hostOrigin);
 addEventListener("message", event => {
   if (event.source === parent && event.data?.token === token) worker.postMessage(event.data.payload);
 });

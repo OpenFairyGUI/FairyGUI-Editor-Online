@@ -66,7 +66,7 @@ import {
     pickBrowserFiles,
 } from "../services/BrowserProjectImport";
 import type { AuthoringDialogController } from "./AuthoringDialogController";
-import { setActionEnabled } from "./EditorFormControls";
+import { bindModalDialogLifecycle, setActionEnabled } from "./EditorFormControls";
 import type { LibraryResourceFolderSelector } from "./LibraryController";
 import type { LibraryItemData } from "./ProjectTreeInteractionController";
 import type { EditorActionId } from "../EditorShellConfig";
@@ -437,17 +437,23 @@ export class ResourceAuthoringController {
         };
         enabled.onClick(this, syncEnabled);
         syncEnabled();
+        const folderLifecycle = bindModalDialogLifecycle(dialog, { eventOwner: this });
+        let folderBusy = false;
         content.getChild("ok").asButton.onClick(this, () => {
+            if (folderBusy || folderLifecycle.isDisposed()) return;
+            folderBusy = true;
             const value = enabled.selected ? atlasValues[atlas.selectedIndex] || "0" : "";
             void this.applyAuthoringPreparation(prepareSetResourceFolderAtlas(
                 this.liveSessionBridge.getWorkingProject(),
                 selector,
                 value,
             )).then((applied) => {
-                if (applied) dialog.dispose();
+                if (!folderLifecycle.isDisposed() && applied) folderLifecycle.close();
+            }).finally(() => {
+                folderBusy = false;
             });
         });
-        content.getChild("cancel").asButton.onClick(this, () => dialog.dispose());
+        content.getChild("cancel").asButton.onClick(this, () => folderLifecycle.close());
         dialog.contentPane = content;
         dialog.show();
         this.setDebugAttribute("data-fairy-editor-resource-folder-atlas-dialog", `${selector.packageId}:${selector.branch || ""}:${selector.path}`);
@@ -488,7 +494,10 @@ export class ResourceAuthoringController {
         atlas.values = atlasValues;
         atlas.selectedIndex = Math.max(0, atlasValues.indexOf(first.textureSetMode));
         for (const name of ["cb0", "cb1", "cb2", "cb3", "cb4"]) content.getChild(name).asButton.selected = false;
+        const multiLifecycle = bindModalDialogLifecycle(dialog, { eventOwner: this });
+        let multiBusy = false;
         content.getChild("n21").asButton.onClick(this, () => {
+            if (multiBusy || multiLifecycle.isDisposed()) return;
             const quality = Number(content.getChild("quality").asLabel.title);
             if (content.getChild("cb2").asButton.selected && (!Number.isInteger(quality) || quality < 0 || quality > 100)) {
                 this.setStatus("Image quality must be an integer from 0 to 100.");
@@ -529,9 +538,10 @@ export class ResourceAuthoringController {
             }
             if (!transactions.length) {
                 this.setStatus("Batch image properties are unchanged.");
-                dialog.dispose();
+                multiLifecycle.close();
                 return;
             }
+            multiBusy = true;
             const operations = transactions.flatMap((item) => item.operations || [item.operation]);
             const inverseOperations = transactions.slice().reverse().flatMap((item) => item.inverseOperations || [item.inverseOperation]);
             void this.applyAuthoringPreparation({
@@ -544,10 +554,12 @@ export class ResourceAuthoringController {
                     inverseOperations,
                 },
             }).then((applied) => {
-                if (applied) dialog.dispose();
+                if (!multiLifecycle.isDisposed() && applied) multiLifecycle.close();
+            }).finally(() => {
+                multiBusy = false;
             });
         });
-        content.getChild("n23").asButton.onClick(this, () => dialog.dispose());
+        content.getChild("n23").asButton.onClick(this, () => multiLifecycle.close());
         dialog.contentPane = content;
         dialog.show();
         dialog.centerOn(fgui.GRoot.inst, true);
@@ -913,7 +925,10 @@ export class ResourceAuthoringController {
             : null;
         let path = normalizeCreatedResourcePath(selectedFolder?.path || "/") || "/";
         let branch = selectedFolder?.branch || "";
+        const createLifecycle = bindModalDialogLifecycle(dialog, { eventOwner: this });
+        let createBusy = false;
         const renderPath = (): void => {
+            if (createLifecycle.isDisposed()) return;
             content.getChild("n9").asLabel.title = `/${selectedPackage.name}${path}`;
         };
         renderPath();
@@ -928,6 +943,7 @@ export class ResourceAuthoringController {
                     ? null
                     : "路径必须位于当前资源包内，且不能包含 . 或 ..。",
             ).then((answer) => {
+                if (createLifecycle.isDisposed()) return;
                 const normalized = answer === null ? null : normalizeCreatedResourcePath(answer);
                 if (!normalized) return;
                 path = normalized;
@@ -935,13 +951,15 @@ export class ResourceAuthoringController {
                 renderPath();
             });
         });
-        content.getChild("btnCancel").asButton.onClick(this, () => dialog.dispose());
+        content.getChild("btnCancel").asButton.onClick(this, () => createLifecycle.close());
         content.getChild("btnCreate").asButton.onClick(this, () => {
+            if (createBusy || createLifecycle.isDisposed()) return;
             const resourceName = name.title.trim();
             if (!resourceName || /[\\/:\0]/.test(resourceName)) {
                 this.setStatus("Resource name cannot be empty or contain path separators.");
                 return;
             }
+            createBusy = true;
             const png = decodeBase64Bytes(TRANSPARENT_PIXEL_PNG);
             const preparation = kind === "font"
                 ? prepareImportBitmapFontResources(
@@ -982,7 +1000,7 @@ export class ResourceAuthoringController {
                 }
             }
             void this.applyAuthoringPreparation(preparation).then((applied) => {
-                if (!applied || !preparation.ok) return;
+                if (createLifecycle.isDisposed() || !applied || !preparation.ok) return;
                 const resource = (preparation.transaction.operations || [preparation.transaction.operation])
                     .filter((operation) => operation.kind === "addResource")
                     .map((operation) => operation.resource as { id?: string; kind?: string })
@@ -990,9 +1008,11 @@ export class ResourceAuthoringController {
                 if (!resource?.id) return;
                 this.applyLibrarySelection({ kind: "resource", packageId: selectedPackage.id, resourceId: resource.id });
                 this.setDebugAttribute(`data-fairy-editor-${kind === "font" ? "bitmap-font" : "movieclip"}-create`, resource.id);
-                dialog.dispose();
+                createLifecycle.close();
                 if (kind === "font") this.authoringDialogs.showFontEditor();
                 else this.authoringDialogs.showMovieClipEditor();
+            }).finally(() => {
+                createBusy = false;
             });
         });
         dialog.contentPane = content;

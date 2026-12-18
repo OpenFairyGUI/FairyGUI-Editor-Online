@@ -32,6 +32,13 @@ import {
     WORKSPACE_LIFECYCLE_SERVICE,
 } from "./WorkspaceLifecycleModule";
 
+const OWNED_IMPORT_DIALOG_NAMES = new Set([
+    "desktopImportFairyPackageDialog",
+    "desktopImportFairyPackageResourcesTargetDialog",
+    "desktopImportFairyPackageResourcesFolderDialog",
+    "desktopPasteOptionDialog",
+]);
+
 class FairyPackageImport {
     private pending: Promise<void> = Promise.resolve();
     private disposed = false;
@@ -55,9 +62,21 @@ class FairyPackageImport {
 
     async dispose(): Promise<void> {
         this.disposed = true;
+        this.closeOwnedDialogs();
         this.clearRetries();
         await this.pending;
+        this.closeOwnedDialogs();
         this.clearRetries();
+    }
+
+    private closeOwnedDialogs(): void {
+        const dialog = this.dialogs.controller.getActiveDialog();
+        if (!dialog || !OWNED_IMPORT_DIALOG_NAMES.has(dialog.name)) return;
+        dialog.hide();
+        dialog.dispose();
+        if (this.dialogs.controller.getActiveDialog() === dialog) {
+            this.dialogs.controller.setActiveDialog(null);
+        }
     }
 
     private enqueue(task: () => Promise<void>): Promise<void> {
@@ -98,6 +117,7 @@ class FairyPackageImport {
     }
 
     private ensureCurrent(identity: BrowserLiveSessionIdentity, label: string): boolean {
+        if (this.disposed) return false;
         if (this.session.liveSessionBridge.isSessionIdentityCurrent(identity)) return true;
         this.chrome.setDebugAttribute("data-fairy-editor-package-interaction", `cancelled:${label}:session-changed`);
         this.chrome.setStatus(`FairyGUI ${label} cancelled because the live session changed.`);
@@ -105,6 +125,7 @@ class FairyPackageImport {
     }
 
     private async importPackageNow(retryFile?: File): Promise<void> {
+        if (this.disposed) return;
         const bridge = this.session.liveSessionBridge;
         const interactionIdentity = bridge.captureSessionIdentity();
         const backend = bridge.getFairyPackageBackend();
@@ -156,6 +177,7 @@ class FairyPackageImport {
             this.chrome.setStatus(`FairyGUI package imported: ${importedPackage.name || importedPackage.id}.`);
             this.resourceAuthoring.controller.recordImport("fairyPackage", [file], importedPackage.id);
         } catch (error) {
+            if (this.disposed) return;
             const message = error instanceof Error ? error.message : String(error);
             this.chrome.setDebugAttribute("data-fairy-editor-package-import", `error:${message}`);
             this.chrome.setStatus(`FairyGUI package import failed: ${message}`, "error");
@@ -172,6 +194,7 @@ class FairyPackageImport {
     }
 
     private async importResourcesNow(retryFile?: File): Promise<void> {
+        if (this.disposed) return;
         const bridge = this.session.liveSessionBridge;
         const interactionIdentity = bridge.captureSessionIdentity();
         const backend = bridge.getFairyPackageBackend();
@@ -291,6 +314,7 @@ class FairyPackageImport {
             );
             this.resourceAuthoring.controller.recordImport("fairyPackageResources", [file], targetPackage.id);
         } catch (error) {
+            if (this.disposed) return;
             const message = error instanceof Error ? error.message : String(error);
             this.chrome.setDebugAttribute("data-fairy-editor-package-resource-import", `error:${message}`);
             this.chrome.setStatus(`FairyGUI resource import failed: ${message}`, "error");
@@ -610,7 +634,7 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                     try {
                         const result = await session.liveSessionBridge.publishRuntimeBundle(snapshot, {
                             packageIds,
-                            branch: chrome.toolbar.getChild("tbBranch").asComboBox.value,
+                            branch: chrome.toolbar.getChild("branches").asComboBox.value,
                         });
                         if (!result.success) {
                             chrome.setStatus("Browser runtime publish failed.");

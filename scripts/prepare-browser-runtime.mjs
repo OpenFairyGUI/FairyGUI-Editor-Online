@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { Buffer } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
 	resolveAuthoringProjectPath,
 	resolveOpenFairyGuiModuleRoot,
@@ -77,13 +76,6 @@ function encodeUamProjectBinaryData(project) {
 
 function relativePath(filePath) {
 	return path.relative(root, filePath).replaceAll(path.sep, '/');
-}
-
-function ensureLayaMeta(filePath) {
-	const metaPath = `${filePath}.meta`;
-	if (existsSync(metaPath)) return;
-
-	writeFileSync(metaPath, `${JSON.stringify({ uuid: randomUUID() }, null, 2)}\n`, 'utf8');
 }
 
 function findBrowserRuntimeTarget(project) {
@@ -163,7 +155,46 @@ function summarizeApplyResult(result) {
 	};
 }
 
-function runEsbuild() {
+async function loadRolldown() {
+	const workspaceRequire = createRequire(import.meta.url);
+	const vitePackagePath = workspaceRequire.resolve('vite/package.json');
+	const viteRequire = createRequire(vitePackagePath);
+	const rolldownEntryPath = viteRequire.resolve('rolldown');
+	const rolldownPackageJson = readJson(viteRequire.resolve('rolldown/package.json'));
+	const rolldownModule = await import(pathToFileURL(rolldownEntryPath).href);
+	return {
+		rolldown: rolldownModule.rolldown,
+		version: rolldownPackageJson.version ?? 'unknown',
+	};
+}
+
+async function bundleWithRolldown(rolldown, entryPath, outputPath) {
+	const bundle = await rolldown({
+		input: entryPath,
+		platform: 'browser',
+		resolve: {
+			conditionNames: ['browser', 'module', 'import', 'default'],
+			mainFields: ['browser', 'module', 'main'],
+		},
+	});
+	try {
+		const { output } = await bundle.generate({
+			format: 'es',
+			minify: true,
+			codeSplitting: false,
+		});
+		const chunk = output.find((item) => item.type === 'chunk');
+		if (!chunk?.code) {
+			throw new Error(`Rolldown bundle produced no output chunk for ${entryPath}.`);
+		}
+		writeFileSync(outputPath, chunk.code, 'utf8');
+	} finally {
+		await bundle.close();
+	}
+}
+
+async function runBrowserBundleBuild() {
+	const { rolldown, version: rolldownVersion } = await loadRolldown();
 	mkdirSync(path.dirname(bundleEntryPath), { recursive: true });
 	writeFileSync(
 		bundleEntryPath,
@@ -183,69 +214,53 @@ function runEsbuild() {
 		].join('\n'),
 		'utf8',
 	);
+	const tempBundleOutputPath = path.join(outputDir, 'openfairygui-backend-browser.tmp.js');
+	const tempWorkerOutputPath = path.join(outputDir, 'image-validation-worker.tmp.js');
 	try {
-		rmSync(bundleOutputPath, { force: true });
-		rmSync(workerOutputPath, { force: true });
+		rmSync(tempBundleOutputPath, { force: true });
+		rmSync(tempWorkerOutputPath, { force: true });
 
-		const npx = process.platform === 'win32' ? 'npx.exe' : 'npx';
-		const run = (entryPath, outputPath, extraArgs = []) => spawnSync(
-			npx,
-			[
-				'-y',
-				'-p',
-				'esbuild@0.25.5',
-				'esbuild',
-				entryPath,
-				'--bundle',
-				'--format=esm',
-				'--platform=browser',
-				'--target=es2020',
-				'--main-fields=module,main',
-				`--outfile=${outputPath}`,
-				'--log-level=warning',
-				...extraArgs,
-			],
-			{
-				cwd: root,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'pipe'],
-			},
-		);
-		const result = run(bundleEntryPath, bundleOutputPath);
-		const workerResult = run(workerEntryPath, workerOutputPath);
+		await bundleWithRolldown(rolldown, bundleEntryPath, tempBundleOutputPath);
+		await bundleWithRolldown(rolldown, workerEntryPath, tempWorkerOutputPath);
 
-		for (const [label, buildResult] of [['backend', result], ['image worker', workerResult]]) {
-			if (buildResult.status === 0) continue;
-			throw new Error(
-				`${label} esbuild failed with exit ${buildResult.status}${buildResult.error ? ` (${buildResult.error.message})` : ''}.\nSTDOUT:\n${buildResult.stdout}\nSTDERR:\n${buildResult.stderr}`,
-			);
-		}
-
-		for (const outputPath of [bundleOutputPath, workerOutputPath]) {
+		for (const outputPath of [tempBundleOutputPath, tempWorkerOutputPath]) {
 			const source = readFileSync(outputPath, 'utf8');
 			const normalizedSource = source
 				.replace(/^\/\/ .*?(?:\.tmp\/|node_modules\/|FairyGUI-Editor-Online).*?\r?\n/gm, '')
 				.replace(/[ \t]+(?=\r?\n)/g, '');
 			if (normalizedSource !== source) writeFileSync(outputPath, normalizedSource, 'utf8');
 		}
+		const tempBundleSource = readFileSync(tempBundleOutputPath, 'utf8');
+		const tempWorkerSource = readFileSync(tempWorkerOutputPath, 'utf8');
 		assert(
-			statSync(workerOutputPath).size > 1_000,
+			tempBundleSource.includes('./image-validation-worker.js'),
+			'Phase 7A backend bundle must preserve relative ./image-validation-worker.js URL.',
+		);
+		assert(
+			!tempBundleSource.includes('/assets/image-validation-worker-'),
+			'Phase 7A backend bundle must not rewrite worker URL to a nonexistent /assets/ path.',
+		);
+		assert(
+			statSync(tempWorkerOutputPath).size > 1_000,
 			'Phase 7A image validation worker bundle is unexpectedly empty.',
 		);
 		assert(
-			!/^\s*import\s/m.test(readFileSync(workerOutputPath, 'utf8')),
+			!/^\s*import\s/m.test(tempWorkerSource),
 			'Phase 7A image validation worker must be bundled without external imports.',
 		);
 
+		renameSync(tempBundleOutputPath, bundleOutputPath);
+		renameSync(tempWorkerOutputPath, workerOutputPath);
+
 		return {
-			command: [npx, '-y', '-p', 'esbuild@0.25.5', 'esbuild', relativePath(bundleEntryPath)],
-			workerCommand: [npx, '-y', '-p', 'esbuild@0.25.5', 'esbuild', relativePath(workerEntryPath)],
-			stdout: result.stdout.trim(),
-			stderr: result.stderr.trim(),
-			workerStdout: workerResult.stdout.trim(),
-			workerStderr: workerResult.stderr.trim(),
+			bundler: `rolldown@${rolldownVersion}`,
+			minified: true,
+			entry: relativePath(bundleEntryPath),
+			workerEntry: relativePath(workerEntryPath),
 		};
 	} finally {
+		rmSync(tempBundleOutputPath, { force: true });
+		rmSync(tempWorkerOutputPath, { force: true });
 		if (removeBundleEntryAfterBuild) rmSync(bundleEntryPath, { force: true });
 	}
 }
@@ -320,7 +335,7 @@ async function main() {
 	};
 
 	mkdirSync(outputDir, { recursive: true });
-	const esbuild = runEsbuild();
+	const bundlerInfo = await runBrowserBundleBuild();
 	const backendBundle = await importFile(bundleOutputPath);
 	assert(
 		typeof backendBundle.applyUamTransaction === 'function',
@@ -406,10 +421,7 @@ async function main() {
 		target,
 		uamProject: encodeUamProjectBinaryData(project),
 	};
-	writeFileSync(baselineOutputPath, `${JSON.stringify(baseline, null, 2)}\n`, 'utf8');
-	ensureLayaMeta(baselineOutputPath);
-	ensureLayaMeta(bundleOutputPath);
-	ensureLayaMeta(workerOutputPath);
+	writeFileSync(baselineOutputPath, JSON.stringify(baseline), 'utf8');
 
 	const report = {
 		schemaVersion: 1,
@@ -426,15 +438,7 @@ async function main() {
 			baselinePath: relativePath(baselineOutputPath),
 			backendContractVersion: backendBundle.BACKEND_CONTRACT_VERSION,
 			capabilitySchemaVersion: backendBundle.BACKEND_CAPABILITY_SCHEMA_VERSION,
-			esbuild: {
-				version: '0.25.5',
-				command: esbuild.command,
-				stdout: esbuild.stdout,
-				stderr: esbuild.stderr,
-				workerCommand: esbuild.workerCommand,
-				workerStdout: esbuild.workerStdout,
-				workerStderr: esbuild.workerStderr,
-			},
+			bundler: bundlerInfo,
 		},
 		project: baseline.project,
 		target,

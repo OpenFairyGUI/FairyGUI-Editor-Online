@@ -15,7 +15,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "publish:editor-ui": "node scripts/publish-editor-ui.mjs",
     "generate": "node scripts/generate-project-snapshot.mjs && node scripts/internal/verify-phase5-save-publish.mjs && node scripts/prepare-runtime-preview.mjs && node scripts/prepare-browser-runtime.mjs",
-    "verify": "node scripts/internal/verify-all.mjs"
+    "verify": "node scripts/internal/verify-all.mjs",
+    "verify:fast": "node scripts/internal/verify-fast.mjs"
   },
   "devDependencies": {
     "@openfairygui/backend": "0.2.4",

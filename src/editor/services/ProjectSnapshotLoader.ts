@@ -1,5 +1,6 @@
 import type { EditorProjectSnapshot } from "../model/ProjectSnapshot";
 import { readTextProperties } from "../commands/DisplayListReaders";
+import { withRuntimeAssetVersion } from "./RuntimeAssetUrls";
 
 export const PROJECT_SNAPSHOT_URL = "resources/editor/project-snapshot.json";
 const PROJECT_SNAPSHOT_FALLBACK_URL = "assets/resources/editor/project-snapshot.json";
@@ -51,7 +52,8 @@ export function normalizeProjectSnapshot(snapshot: EditorProjectSnapshot): Edito
 async function fetchFirstAvailable(urls: string[], label: string): Promise<Response> {
     const failures: string[] = [];
 
-    for (const url of urls) {
+    for (const rawUrl of urls) {
+        const url = withRuntimeAssetVersion(rawUrl);
         const response = await fetch(url, { cache: "no-cache" });
         if (response.ok) return response;
         failures.push(`${url}: ${response.status} ${response.statusText}`);

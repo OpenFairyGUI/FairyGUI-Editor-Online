@@ -110,6 +110,152 @@ assert.equal(raced.sourceRevision, "workspace:race-b");
 assert.equal(packages.length, 1, "A source change during load must retry with the latest revision.");
 loader.reset();
 
+// Regression 1: Partial failure in attachWorkspaceAssets must revoke already-created Blob URLs.
+{
+    const createdBlobUrls = [];
+    const revokedBlobUrls = [];
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    let blobSeq = 0;
+    URL.createObjectURL = () => {
+        const url = `blob:test-${++blobSeq}`;
+        createdBlobUrls.push(url);
+        return url;
+    };
+    URL.revokeObjectURL = (url) => {
+        revokedBlobUrls.push(url);
+    };
+    globalThis.fgui.PackageItemType = { Atlas: 1, Sound: 2 };
+    globalThis.fgui.AssetProxy = { inst: { load: async () => undefined } };
+    globalThis.Laya = { Loader: { IMAGE: "image", SOUND: "sound" } };
+
+    const originalAddPackage = globalThis.fgui.UIPackage.addPackage;
+    try {
+        globalThis.fgui.UIPackage.addPackage = () => {
+            added += 1;
+            const pkg = {
+                name: "Bag",
+                customId: "",
+                items: [
+                    { file: "Bag_atlas0.png", type: 1 },
+                    { file: "Bag_atlas_missing.png", type: 1 },
+                ],
+                unloadAssets() { unloaded += 1; },
+            };
+            packages.push(pkg);
+            return pkg;
+        };
+        const partialAdapter = {
+            async exists(filePath) {
+                return filePath === AUTHORING_RUNTIME_WORKSPACE_MANIFEST_PATH
+                    || filePath === ".fairygui-runtime/Bag_atlas0.png";
+            },
+            async readFile() { return manifest; },
+            async readFileRaw(filePath) {
+                if (filePath.endsWith(".fui") || filePath.endsWith("Bag_atlas0.png")) {
+                    return new Uint8Array([1, 2, 3]);
+                }
+                throw new Error(`Missing ${filePath}`);
+            },
+            join: (...parts) => parts.join("/"),
+        };
+        const partialLoader = new AuthoringRuntimePackageLoader(() => ({ adapter: partialAdapter, revision: "partial-1" }));
+        const partialResult = await partialLoader.ensureLoaded("project", "Bag");
+        assert.equal(partialResult.ok, false);
+        assert.equal(createdBlobUrls.length, 1);
+        assert.deepEqual(
+            revokedBlobUrls,
+            createdBlobUrls,
+            "All Blob URLs created before a mid-load asset failure must be revoked.",
+        );
+        assert.equal(packages.length, 0);
+
+        // Regression 2: reset() during in-flight attachWorkspaceAssets must remove the globally registered package
+        // so a subsequent ensureLoaded() does not hit an external package conflict.
+        let markAssetReadStarted;
+        const assetReadStarted = new Promise((resolve) => { markAssetReadStarted = resolve; });
+        let releaseAssetRead;
+        const assetReadGate = new Promise((resolve) => { releaseAssetRead = resolve; });
+        let blockNextAssetRead = true;
+        globalThis.fgui.UIPackage.addPackage = () => {
+            added += 1;
+            const pkg = {
+                name: "Bag",
+                customId: "",
+                items: [{ file: "Bag_atlas0.png", type: 1 }],
+                unloadAssets() { unloaded += 1; },
+            };
+            packages.push(pkg);
+            return pkg;
+        };
+        const raceAdapter = {
+            async exists(filePath) {
+                return filePath === AUTHORING_RUNTIME_WORKSPACE_MANIFEST_PATH
+                    || filePath === ".fairygui-runtime/Bag_atlas0.png";
+            },
+            async readFile() { return manifest; },
+            async readFileRaw(filePath) {
+                if (filePath.endsWith("Bag_atlas0.png") && blockNextAssetRead) {
+                    blockNextAssetRead = false;
+                    markAssetReadStarted();
+                    await assetReadGate;
+                }
+                return new Uint8Array([9, 8, 7]);
+            },
+            join: (...parts) => parts.join("/"),
+        };
+        const raceLoader = new AuthoringRuntimePackageLoader(() => ({ adapter: raceAdapter, revision: "inflight-1" }));
+        const inFlightLoad = raceLoader.ensureLoaded("project", "Bag");
+        await assetReadStarted;
+        assert.equal(packages.length, 1, "Package is globally registered while attachWorkspaceAssets is in flight.");
+        raceLoader.reset();
+        assert.equal(packages.length, 0, "reset() must remove in-flight globally registered packages immediately.");
+        const afterReset = await raceLoader.ensureLoaded("project", "Bag");
+        assert.equal(afterReset.ok, true, `Next load after reset must succeed, got: ${afterReset.message}`);
+        releaseAssetRead();
+        const staleResult = await inFlightLoad;
+        assert.equal(staleResult.ok, false);
+        raceLoader.reset();
+
+        // Regression 3: A transient failure fetching the static manifest must not permanently poison staticManifestPromise.
+        const originalFetch = globalThis.fetch;
+        let fetchAttempts = 0;
+        globalThis.fetch = async (url) => {
+            fetchAttempts += 1;
+            if (fetchAttempts <= 2) {
+                return { ok: false, status: 503, statusText: "Service Unavailable" };
+            }
+            if (String(url).endsWith("manifest.json")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => JSON.parse(manifest),
+                };
+            }
+            return { ok: true, status: 200, statusText: "OK" };
+        };
+        globalThis.fgui.UIPackage.loadPackage = (_key, callback) => {
+            globalThis.fgui.UIPackage.addPackage();
+            callback();
+        };
+        try {
+            const staticLoader = new AuthoringRuntimePackageLoader(() => null);
+            const firstStatic = await staticLoader.ensureLoaded("project", "Bag");
+            assert.equal(firstStatic.ok, false);
+            const secondStatic = await staticLoader.ensureLoaded("project", "Bag");
+            assert.equal(secondStatic.ok, true, `Static manifest must retry after prior failure, got: ${secondStatic.message}`);
+            staticLoader.reset();
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    } finally {
+        globalThis.fgui.UIPackage.addPackage = originalAddPackage;
+        URL.createObjectURL = originalCreateObjectURL;
+        URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+}
+
 const controllerSource = readFileSync("src/editor/runtime/RuntimePreviewController.ts", "utf8");
 assert(!controllerSource.includes("BrowserProjectStorage"));
 assert(controllerSource.includes("this.previewSourceRevision === sourceRevision"));

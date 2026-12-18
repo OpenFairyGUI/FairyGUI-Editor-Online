@@ -9,6 +9,8 @@ import {
     createInspectorButton,
     createInspectorNumericInput,
     createTimelineComboBox,
+    disposePopupMenu,
+    openBrowserColorPicker,
     setActionEnabled,
     setOverflowButtonTitle,
 } from "./EditorFormControls";
@@ -170,7 +172,7 @@ function configurePanelButton(
 
 export class InspectorCommandPanel {
     fields = createFields();
-    private textColorPicker: HTMLInputElement | null = null;
+    private disposeTextColorPicker: (() => void) | null = null;
     private textFontMenu: fgui.PopupMenu | null = null;
     private readonly sectionPanels = new Set<fgui.GComponent>();
 
@@ -181,9 +183,9 @@ export class InspectorCommandPanel {
     ) {}
 
     clear(): void {
-        this.textColorPicker?.remove();
-        this.textColorPicker = null;
-        this.textFontMenu?.dispose();
+        this.disposeTextColorPicker?.();
+        this.disposeTextColorPicker = null;
+        disposePopupMenu(this.textFontMenu);
         this.textFontMenu = null;
         for (const panel of this.sectionPanels) {
             if (!panel.parent) panel.dispose();
@@ -680,32 +682,28 @@ export class InspectorCommandPanel {
         this.bindStateCommit(textEditor.verticalAlign);
 
         colorButton.onClick(this, () => {
-            this.textColorPicker?.remove();
-            const input = document.createElement("input");
-            input.type = "color";
-            input.value = textEditor.color;
-            input.setAttribute("aria-label", "Text color");
-            input.setAttribute("data-fairy-editor-text-color", selectedNode.id);
-            input.style.position = "fixed";
-            input.style.left = "-100px";
-            input.style.top = "-100px";
-            input.addEventListener("input", () => {
-                textEditor.color = input.value;
-                colorSwatch.fillColor = input.value;
-                colorButton.tooltips = `文本颜色：${input.value}`;
+            this.disposeTextColorPicker?.();
+            const dispose = openBrowserColorPicker({
+                initialColor: textEditor.color,
+                ariaLabel: "Text color",
+                dataAttributes: { "data-fairy-editor-text-color": selectedNode.id },
+                onInput: (nextColor) => {
+                    textEditor.color = nextColor;
+                    colorSwatch.fillColor = nextColor;
+                    colorButton.tooltips = `文本颜色：${nextColor}`;
+                },
+                onChange: () => {
+                    this.emit("command:apply");
+                },
+                onClose: () => {
+                    if (this.disposeTextColorPicker === dispose) this.disposeTextColorPicker = null;
+                },
             });
-            input.addEventListener("change", () => {
-                this.emit("command:apply");
-                input.remove();
-                if (this.textColorPicker === input) this.textColorPicker = null;
-            }, { once: true });
-            document.body.appendChild(input);
-            this.textColorPicker = input;
-            input.click();
+            this.disposeTextColorPicker = dispose;
         });
         const fontControl = panel.getChild("font").asCom;
         const showFontMenu = (anchor: fgui.GObject): void => {
-            this.textFontMenu?.dispose();
+            disposePopupMenu(this.textFontMenu);
             const menu = new fgui.PopupMenu();
             this.textFontMenu = menu;
             const manual = menu.addItem("系统 / 自定义（手动输入）", () => undefined);

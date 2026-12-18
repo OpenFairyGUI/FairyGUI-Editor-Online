@@ -191,6 +191,71 @@ for (const [resourceId, expectedKind] of [["rpmb1", "image"], ["hixt1v", "movieC
             .map((resource) => resource.id),
     );
 }
+{
+    const branchedProject = structuredClone(sourceProject);
+    const sourcePkg = branchedProject.packages.find((pkg) => pkg.id === "9leh0eyf");
+    const targetPkg = branchedProject.packages.find((pkg) => pkg.id === component.packageId);
+    branchedProject.branches = [...new Set([...(branchedProject.branches || []), "en"])];
+    sourcePkg.branchNames = [...new Set([...(sourcePkg.branchNames || []), "en"])];
+    targetPkg.branchNames = [...new Set([...(targetPkg.branchNames || []), "en"])];
+    const baseImage = sourcePkg.resources.find((resource) => resource.id === "rpmb1");
+    assert(baseImage, "Expected source image rpmb1 for branched cross-package placement verification.");
+    const branchImage = structuredClone(baseImage);
+    branchImage.id = "rpmb1_branch_en";
+    branchImage.name = "rpmb1_branch_en.png";
+    branchImage.fileName = "rpmb1_branch_en.png";
+    branchImage.branch = "en";
+    branchImage.branchItemIds = [];
+    baseImage.branchItemIds = [branchImage.id];
+    sourcePkg.resources.push(branchImage);
+
+    const branchedPlacement = preparePlaceResourceDisplayNode(
+        branchedProject,
+        component,
+        { packageId: "9leh0eyf", resourceId: baseImage.id },
+        { x: 40, y: 50 },
+    );
+    assert.equal(branchedPlacement.ok, true, JSON.stringify(branchedPlacement));
+    assert.deepEqual(
+        branchedPlacement.transaction.operations.map((operation) => operation.kind),
+        ["addResource", "addResource", "attachDisplayNode"],
+    );
+    assert.deepEqual(
+        branchedPlacement.transaction.inverseOperations.map((operation) => operation.kind),
+        ["detachDisplayNode", "removeResource", "removeResource"],
+    );
+    const copiedBranchOp = branchedPlacement.transaction.operations[0];
+    const copiedMainOp = branchedPlacement.transaction.operations[1];
+    const attachBranchedOp = branchedPlacement.transaction.operations[2];
+    assert.equal(attachBranchedOp.node.resource.resourceId, copiedMainOp.resource.id);
+    assert.notEqual(attachBranchedOp.node.resource.resourceId, copiedBranchOp.resource.id);
+    assert.deepEqual(copiedMainOp.resource.branchItemIds, [copiedBranchOp.resource.id]);
+    assert.deepEqual(
+        branchedPlacement.transaction.inverseOperations.slice(1).map((op) => op.selector.resourceId),
+        [copiedMainOp.resource.id, copiedBranchOp.resource.id],
+    );
+
+    const appliedBranched = applyUamTransaction(
+        structuredClone(branchedProject),
+        branchedPlacement.transaction.operations,
+    );
+    const targetResourcesAfter = appliedBranched.packages
+        .find((pkg) => pkg.id === component.packageId).resources;
+    assert(targetResourcesAfter.some((r) => r.id === copiedBranchOp.resource.id));
+    assert(targetResourcesAfter.some((r) => r.id === copiedMainOp.resource.id));
+    const restoredBranched = applyUamTransaction(
+        appliedBranched,
+        branchedPlacement.transaction.inverseOperations,
+    );
+    assert.deepEqual(
+        restoredBranched.packages
+            .find((pkg) => pkg.id === component.packageId).resources
+            .map((resource) => resource.id),
+        branchedProject.packages
+            .find((pkg) => pkg.id === component.packageId).resources
+            .map((resource) => resource.id),
+    );
+}
 const persisted = preparePlaceResourceDisplayNode(
     sourceProject,
     component,

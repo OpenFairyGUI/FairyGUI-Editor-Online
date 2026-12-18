@@ -229,3 +229,118 @@ export function createTimelineComboBox(
     parent.addChild(combo);
     return combo;
 }
+
+export function disposePopupMenu(menu: fgui.PopupMenu | null | undefined): void {
+    if (!menu) return;
+    if (menu.contentPane) {
+        fgui.GRoot.inst?.hidePopup(menu.contentPane);
+    }
+    menu.dispose();
+}
+
+export interface BrowserColorPickerOptions {
+    initialColor: string;
+    ariaLabel: string;
+    dataAttributes?: Record<string, string>;
+    onInput: (color: string) => void;
+    onChange?: (color: string) => void;
+    onClose?: () => void;
+}
+
+export function openBrowserColorPicker(options: BrowserColorPickerOptions): () => void {
+    const input = document.createElement("input");
+    input.type = "color";
+    input.value = /^#[0-9a-f]{6}$/i.test(options.initialColor) ? options.initialColor : "#000000";
+    input.setAttribute("aria-label", options.ariaLabel);
+    for (const [attribute, value] of Object.entries(options.dataAttributes || {})) {
+        input.setAttribute(attribute, value);
+    }
+    input.style.position = "fixed";
+    input.style.left = "-100px";
+    input.style.top = "-100px";
+
+    let disposed = false;
+    const cleanup = (): void => {
+        if (disposed) return;
+        disposed = true;
+        input.removeEventListener("input", onInput);
+        input.removeEventListener("change", onChange);
+        input.removeEventListener("cancel", onCancel);
+        input.remove();
+        options.onClose?.();
+    };
+    const onInput = (): void => {
+        if (disposed) return;
+        options.onInput(input.value);
+    };
+    const onChange = (): void => {
+        if (disposed) return;
+        const color = input.value;
+        cleanup();
+        options.onChange?.(color);
+    };
+    const onCancel = (): void => {
+        cleanup();
+    };
+    input.addEventListener("input", onInput);
+    input.addEventListener("change", onChange);
+    input.addEventListener("cancel", onCancel);
+    document.body.appendChild(input);
+    input.click();
+    return cleanup;
+}
+
+export interface ModalDialogLifecycleOptions {
+    eventOwner: object;
+    getActiveDialog?: () => fgui.Window | null;
+    setActiveDialog?: (dialog: fgui.Window | null) => void;
+    onDispose?: () => void;
+}
+
+export interface ModalDialogLifecycle {
+    isDisposed(): boolean;
+    close(): void;
+}
+
+function isObjectDisposed(target: fgui.GObject): boolean {
+    return target.isDisposed === true
+        || (target as unknown as { disposed?: boolean }).disposed === true;
+}
+
+export function bindModalDialogLifecycle(
+    dialog: fgui.Window,
+    options: ModalDialogLifecycleOptions,
+): ModalDialogLifecycle {
+    let closed = false;
+    const runCleanup = (): void => {
+        if (options.getActiveDialog?.() === dialog) {
+            options.setActiveDialog?.(null);
+        }
+        options.onDispose?.();
+    };
+    const close = (): void => {
+        if (closed) return;
+        closed = true;
+        try {
+            runCleanup();
+        } finally {
+            if (!isObjectDisposed(dialog)) dialog.dispose();
+        }
+    };
+    const onUndisplay = (): void => {
+        if (closed) return;
+        closed = true;
+        try {
+            runCleanup();
+        } finally {
+            queueMicrotask(() => {
+                if (!isObjectDisposed(dialog)) dialog.dispose();
+            });
+        }
+    };
+    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    return {
+        isDisposed: () => closed || isObjectDisposed(dialog),
+        close,
+    };
+}

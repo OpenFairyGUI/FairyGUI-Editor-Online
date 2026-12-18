@@ -163,7 +163,7 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                     );
                     ui.setStatus(`浏览器插件已完成：${contribution.title}。`);
                 } catch (error) {
-                    await pluginHost.setEnabled(contribution.pluginId, false).catch(() => undefined);
+                    pluginHost.failPlugin(contribution.pluginId, error);
                     if (!active) return;
                     refreshDebugState();
                     ui.setDebugAttribute(

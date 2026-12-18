@@ -15,8 +15,11 @@ import type {
 } from "../model/EditorCommand";
 import {
     addDialogBackground,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
+    disposePopupMenu,
+    openBrowserColorPicker,
 } from "../ui/EditorFormControls";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
@@ -27,33 +30,28 @@ function bindColorPicker(
     ariaLabel: string,
 ): { read: () => string; dispose: () => void } {
     let value = /^#[0-9a-f]{6}$/i.test(initial) ? initial : "#FFFFFF";
-    let input: HTMLInputElement | null = null;
+    let closePicker: (() => void) | null = null;
     const swatch = button.getChild("n1").asGraph;
     const sync = (): void => {
         swatch.fillColor = value;
         button.tooltips = `${ariaLabel}: ${value}`;
     };
     const dispose = (): void => {
-        input?.remove();
-        input = null;
+        closePicker?.();
+        closePicker = null;
     };
     sync();
     button.onClick(owner, () => {
         dispose();
-        input = document.createElement("input");
-        input.type = "color";
-        input.value = value;
-        input.setAttribute("aria-label", ariaLabel);
-        input.style.position = "fixed";
-        input.style.left = "-100px";
-        input.style.top = "-100px";
-        input.addEventListener("input", () => {
-            value = input!.value;
-            sync();
+        closePicker = openBrowserColorPicker({
+            initialColor: value,
+            ariaLabel,
+            onInput: (nextColor) => {
+                value = nextColor;
+                sync();
+            },
+            onClose: () => { closePicker = null; },
         });
-        input.addEventListener("change", dispose, { once: true });
-        document.body.appendChild(input);
-        input.click();
     });
     return { read: () => value, dispose };
 }
@@ -125,9 +123,15 @@ export function showImagePropertiesEditor(options: PropertyEditorContext): void 
             options.setStatus("Image fill amount must be between 0 and 100.");
             return;
         }
-        if (JSON.stringify(readImageProperties(findLiveNode()!)) === JSON.stringify(updated)) {
+        const live = findLiveNode();
+        if (!live || live.kind !== "image") {
+            options.setStatus("Image properties unavailable: the image node no longer exists.");
+            lifecycle.close();
+            return;
+        }
+        if (JSON.stringify(readImageProperties(live)) === JSON.stringify(updated)) {
             options.setStatus("Image properties are unchanged.");
-            if (close) dialog.dispose();
+            if (close) lifecycle.close();
             return;
         }
         busy = true;
@@ -137,18 +141,20 @@ export function showImagePropertiesEditor(options: PropertyEditorContext): void 
                 selector,
                 props: { imageProperties: updated },
             }, `image properties ${selector.displayNodeId}`);
-            if (applied && close) dialog.dispose();
+            if (!lifecycle.isDisposed() && applied && close) lifecycle.close();
         } finally {
             busy = false;
         }
     };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        color.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => color.dispose(),
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
-    closeButton.onClick(options.eventOwner, () => dialog.dispose());
+    closeButton.onClick(options.eventOwner, () => lifecycle.close());
     dialog.contentPane = content;
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
@@ -207,9 +213,15 @@ export function showMovieClipPropertiesEditor(options: PropertyEditorContext): v
             options.setStatus("MovieClip frame must be a non-negative integer.");
             return;
         }
-        if (JSON.stringify(readMovieClipProperties(findLiveNode()!)) === JSON.stringify(updated)) {
+        const live = findLiveNode();
+        if (!live || live.kind !== "movieClip") {
+            options.setStatus("MovieClip properties unavailable: the MovieClip node no longer exists.");
+            lifecycle.close();
+            return;
+        }
+        if (JSON.stringify(readMovieClipProperties(live)) === JSON.stringify(updated)) {
             options.setStatus("MovieClip properties are unchanged.");
-            if (close) dialog.dispose();
+            if (close) lifecycle.close();
             return;
         }
         busy = true;
@@ -219,18 +231,20 @@ export function showMovieClipPropertiesEditor(options: PropertyEditorContext): v
                 selector,
                 props: { movieClipProperties: updated },
             }, `movie clip properties ${selector.displayNodeId}`);
-            if (applied && close) dialog.dispose();
+            if (!lifecycle.isDisposed() && applied && close) lifecycle.close();
         } finally {
             busy = false;
         }
     };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        color.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => color.dispose(),
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
-    closeButton.onClick(options.eventOwner, () => dialog.dispose());
+    closeButton.onClick(options.eventOwner, () => lifecycle.close());
     dialog.contentPane = content;
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
@@ -304,30 +318,24 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
         : "#000000";
     colorSwatch.fillColor = textColor;
     color.tooltips = `文本颜色：${textColor}`;
-    let colorPicker: HTMLInputElement | null = null;
+    let disposeColorPicker: (() => void) | null = null;
     const removeColorPicker = (): void => {
-        colorPicker?.remove();
-        colorPicker = null;
+        disposeColorPicker?.();
+        disposeColorPicker = null;
     };
     color.onClick(options.eventOwner, () => {
         removeColorPicker();
-        const input = document.createElement("input");
-        input.type = "color";
-        input.value = textColor;
-        input.setAttribute("aria-label", "Text color");
-        input.setAttribute("data-fairy-editor-text-color", selector.displayNodeId);
-        input.style.position = "fixed";
-        input.style.left = "-100px";
-        input.style.top = "-100px";
-        input.addEventListener("input", () => {
-            textColor = input.value;
-            colorSwatch.fillColor = textColor;
-            color.tooltips = `文本颜色：${textColor}`;
+        disposeColorPicker = openBrowserColorPicker({
+            initialColor: textColor,
+            ariaLabel: "Text color",
+            dataAttributes: { "data-fairy-editor-text-color": selector.displayNodeId },
+            onInput: (nextColor) => {
+                textColor = nextColor;
+                colorSwatch.fillColor = textColor;
+                color.tooltips = `文本颜色：${textColor}`;
+            },
+            onClose: () => { disposeColorPicker = null; },
         });
-        input.addEventListener("change", removeColorPicker, { once: true });
-        document.body.appendChild(input);
-        colorPicker = input;
-        input.click();
     });
     const clearOnPublish = check("clearOnPublish");
     clearOnPublish.selected = currentProperties.autoClearText;
@@ -340,7 +348,7 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     const fontControl = panel.getChild("font").asCom;
     let fontMenu: fgui.PopupMenu | null = null;
     const showFontMenu = (anchor: fgui.GObject): void => {
-        fontMenu?.dispose();
+        disposePopupMenu(fontMenu);
         const menu = new fgui.PopupMenu();
         fontMenu = menu;
         const systemItem = menu.addItem("系统 / 自定义（手动输入）", () => undefined);
@@ -374,7 +382,11 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     effectPanel.getChild("shadowX").asLabel.title = String(currentProperties.shadowOffset.x);
     effectPanel.getChild("shadowY").asLabel.title = String(currentProperties.shadowOffset.y);
     effectPanel.getChild("underlaySoftness").asLabel.title = String(currentProperties.underlaySoftness);
-    const effectPickers: HTMLInputElement[] = [];
+    const effectPickerDisposers = new Map<string, () => void>();
+    const disposeEffectPickers = (): void => {
+        for (const dispose of effectPickerDisposers.values()) dispose();
+        effectPickerDisposers.clear();
+    };
     const bindEffectColor = (name: "strokeColor" | "shadowColor", initial: string | null): (() => string) => {
         const button = effectPanel.getChild(name).asButton;
         const swatch = button.getChild("n1").asGraph;
@@ -382,22 +394,20 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
         swatch.fillColor = value;
         button.tooltips = `${name === "strokeColor" ? "描边" : "阴影"}颜色：${value}`;
         button.onClick(options.eventOwner, () => {
-            const input = document.createElement("input");
-            input.type = "color";
-            input.value = value;
-            input.setAttribute("aria-label", name === "strokeColor" ? "Stroke color" : "Shadow color");
-            input.style.position = "fixed";
-            input.style.left = "-100px";
-            input.style.top = "-100px";
-            input.addEventListener("input", () => {
-                value = input.value;
-                swatch.fillColor = value;
-                button.tooltips = `${name === "strokeColor" ? "描边" : "阴影"}颜色：${value}`;
+            effectPickerDisposers.get(name)?.();
+            const dispose = openBrowserColorPicker({
+                initialColor: value,
+                ariaLabel: name === "strokeColor" ? "Stroke color" : "Shadow color",
+                onInput: (nextColor) => {
+                    value = nextColor;
+                    swatch.fillColor = value;
+                    button.tooltips = `${name === "strokeColor" ? "描边" : "阴影"}颜色：${value}`;
+                },
+                onClose: () => {
+                    if (effectPickerDisposers.get(name) === dispose) effectPickerDisposers.delete(name);
+                },
             });
-            input.addEventListener("change", () => input.remove(), { once: true });
-            document.body.appendChild(input);
-            effectPickers.push(input);
-            input.click();
+            effectPickerDisposers.set(name, dispose);
         });
         return () => value;
     };
@@ -542,29 +552,32 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
                     ...(updated.inputProperties ? { textInputProperties: updated.inputProperties } : {}),
                 },
             }, `text properties ${selector.displayNodeId}`);
-            if (!applied) return;
+            if (textLifecycle.isDisposed() || !applied) return;
             options.setDebugAttribute(
                 "data-fairy-editor-text-properties",
                 `${selector.displayNodeId}:${updated.properties.align}:${updated.properties.vAlign}:${updated.properties.autoSize}:${updated.properties.bold}:${updated.properties.ubbEnabled}`,
             );
-            if (close) dialog.dispose();
+            if (close) textLifecycle.close();
         } finally {
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        removeColorPicker();
-        for (const input of effectPickers) input.remove();
-        fontMenu?.dispose();
-        fontMenu = null;
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const textLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            removeColorPicker();
+            disposeEffectPickers();
+            disposePopupMenu(fontMenu);
+            fontMenu = null;
+        },
+    });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
         options.setStatus("Text properties edit cancelled.");
-        dialog.dispose();
+        textLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
@@ -797,25 +810,26 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
                 selector,
                 props: { graphProperties: updated },
             }, `graph properties ${selector.displayNodeId}`);
-            if (!applied) return;
+            if (graphLifecycle.isDisposed() || !applied) return;
             options.setDebugAttribute(
                 "data-fairy-editor-graph-properties",
                 `${selector.displayNodeId}:${updated.graphType}:${updated.lineSize}:${updated.sides}`,
             );
-            if (close) dialog.dispose();
+            if (close) graphLifecycle.close();
         } finally {
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const graphLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+    });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
         options.setStatus("Graph properties edit cancelled.");
-        dialog.dispose();
+        graphLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
