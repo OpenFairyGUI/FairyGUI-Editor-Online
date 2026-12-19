@@ -38,6 +38,7 @@ export interface EditorGearSelector extends EditorDisplayNodeSelector {
 }
 
 export interface DisplayNodeEditableProps {
+    name?: string;
     position?: {
         x: number;
         y: number;
@@ -161,6 +162,14 @@ export interface ComponentInstanceComboItem {
     icon: string | null;
 }
 
+export interface LabelInputSettings {
+    promptText: string | null;
+    restrict: string | null;
+    maxLength: number;
+    keyboardType: number;
+    password: boolean;
+}
+
 export type ComponentInstanceEditableProperties =
     | {
         extensionType: "Button";
@@ -182,7 +191,7 @@ export type ComponentInstanceEditableProperties =
         icon: string;
         titleColor: string;
         titleFontSize: number;
-        promptText: string;
+        inputSettings: LabelInputSettings | null;
         sound: string;
         soundVolumeScale: number;
     }
@@ -235,6 +244,7 @@ export interface LoaderEditableProperties {
     shrinkOnly: boolean;
     autoSize: boolean;
     useResize: boolean;
+    showErrorSign: boolean;
     align: number;
     vAlign: number;
     frame: number;
@@ -457,6 +467,7 @@ export interface ImageResourceEditableProps {
     quality: number;
     smoothing: boolean;
     duplicatePadding: boolean;
+    disableTrim?: boolean;
     scaleOption: 0 | 1 | 2;
     scale9Grid: [number, number, number, number] | null;
     tileGridIndice: number;
@@ -494,6 +505,7 @@ export interface ComponentEditableProperties {
     idNum: number;
     initName: string;
     remark: string;
+    customExtensionId: string;
     extensionType: string;
     opaque: boolean;
     buttonMode: number;

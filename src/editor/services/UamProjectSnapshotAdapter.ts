@@ -148,6 +148,7 @@ interface UamDisplayNodeLike {
     shrinkOnly?: boolean;
     autoSize?: boolean;
     useResize?: boolean;
+    showErrorSign?: boolean;
     align?: number;
     vAlign?: number;
     frame?: number;
@@ -342,6 +343,7 @@ function mapDisplayNode(
             shrinkOnly: node.shrinkOnly === true,
             autoSize: node.autoSize === true,
             useResize: node.useResize === true,
+            showErrorSign: node.showErrorSign === true,
             align: toNumber(node.align, 0),
             vAlign: toNumber(node.vAlign, 0),
             frame: toNumber(node.frame, 0),
@@ -350,7 +352,7 @@ function mapDisplayNode(
             fillMethod: toNumber(node.fillMethod, 0),
             fillOrigin: toNumber(node.fillOrigin, 0),
             fillClockwise: node.fillClockwise !== false,
-            fillAmount: toNumber(node.fillAmount, 100),
+            fillAmount: toNumber(node.fillAmount, 1),
             clearOnPublish: node.clearOnPublish === true,
         }
         : undefined;
@@ -491,17 +493,29 @@ function mapComponentInstanceProperties(
                 sound: String(source.sound || ""),
                 soundVolumeScale: toNumber(source.soundVolumeScale, 1),
             };
-        case "Label":
+        case "Label": {
+            const rawInput = source.inputSettings && typeof source.inputSettings === "object"
+                ? source.inputSettings as Record<string, unknown>
+                : null;
             return {
                 extensionType,
                 title: String(source.title || ""),
                 icon: String(source.icon || ""),
                 titleColor: String(source.titleColor || ""),
                 titleFontSize: toNumber(source.titleFontSize, 0),
-                promptText: String(source.promptText || ""),
+                inputSettings: rawInput
+                    ? {
+                        promptText: rawInput.promptText == null ? null : String(rawInput.promptText),
+                        restrict: rawInput.restrict == null ? null : String(rawInput.restrict),
+                        maxLength: toNumber(rawInput.maxLength, 0),
+                        keyboardType: toNumber(rawInput.keyboardType, 0),
+                        password: rawInput.password === true,
+                    }
+                    : null,
                 sound: String(source.sound || ""),
                 soundVolumeScale: toNumber(source.soundVolumeScale, 1),
             };
+        }
         case "ComboBox":
             return {
                 extensionType,

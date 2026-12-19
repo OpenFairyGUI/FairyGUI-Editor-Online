@@ -289,14 +289,16 @@ function findCandidates(project) {
 		const eligibleEntries = preferred
 			? [
 				...componentEntries.filter((entry) => entry.node.kind === preferred.node.kind),
+				...nodeEntries.filter((entry) => entry.node.kind === preferred.node.kind
+					&& (entry.pkg.id !== preferred.pkg.id || entry.resource.id !== preferred.resource.id)),
 				...componentEntries.filter((entry) => entry.node.kind !== preferred.node.kind),
 			]
-			: componentEntries;
+			: nodeEntries;
 		const candidate = eligibleEntries.find(({ resource, node }) => {
 			if (!SUPPORTED_NODE_KINDS.has(node.kind) || !node.id) return false;
+			if ((node.gears ?? []).some((gear) => gear.kind === kind)) return false;
 			return (resource.component.controllers ?? []).some((controllerValue) => controllerValue.name
-				&& controllerValue.pages?.[0]
-				&& !(node.gears ?? []).some((gear) => gear.kind === kind && gear.controllerName === controllerValue.name));
+				&& controllerValue.pages?.[0]);
 		});
 		if (candidate) addGearByKind.set(kind, candidate);
 	}
@@ -720,6 +722,7 @@ async function main() {
 		compressPNG: null,
 		jpegQuality: null,
 		branchNames: [],
+		folders: [],
 		publish: {
 			name: 'Phase9 Alpha17 Package',
 			path: '',
@@ -1838,11 +1841,11 @@ async function main() {
 		name: 'phase9_imported_image',
 		path: '/imported/images/',
 		exported: false,
+		favorite: false,
 		branch: '',
 		branchItemIds: [],
 		fileName: `phase9_imported_image${path.extname(resourceFileName(candidates.image.resource)) || '.png'}`,
 		dimensions: cloneJson(candidates.image.resource.dimensions),
-		metadata: null,
 		image: {
 			textureSetMode: '',
 			qualityOption: '',
@@ -1887,6 +1890,7 @@ async function main() {
 		name: 'phase9_imported_sound',
 		path: '/imported/sounds/',
 		exported: false,
+		favorite: false,
 		branch: '',
 		branchItemIds: [],
 		file: `phase9_imported_sound${path.extname(resourceFileName(soundCandidate.resource)) || '.wav'}`,
@@ -2100,6 +2104,7 @@ async function main() {
 		name: binaryResourceName,
 		path: '/phase9-contract',
 		exported: false,
+		favorite: false,
 		branch: '',
 		branchItemIds: [],
 		file: binaryFileName,
@@ -2482,7 +2487,7 @@ async function main() {
 		...cloneJson(controller),
 		pages: [
 			...cloneJson(controller.pages),
-			{ id: '__phase9_page', name: 'phase9 page' },
+			{ id: '__phase9_page', name: 'phase9 page', remark: '' },
 		],
 	};
 	const pageLabels = ['updateController.pages', 'updateController.pages.undo'];
@@ -2936,7 +2941,6 @@ async function main() {
 	);
 	await resetSession();
 
-	const events = runtime.getEvents({ sessionId, afterSeq: 0, limit: 120 });
 	const sourceHashAfter = sha256File(sourceProjectPath);
 	assert(sourceHashAfter === sourceHashBefore, 'Phase 9 verification modified the source authoring project.');
 	const verificationOk = operations.filter((entry) => entry.required).every((entry) => entry.reloadOk);
@@ -3036,9 +3040,11 @@ async function main() {
 			baselineSupportIssueCount: baselineIssues.length,
 			openSession: summarizeResult(firstOpened),
 			operations,
-			events: events.ok
-				? { ok: true, kinds: events.data.events.map((event) => event.kind) }
-				: summarizeResult(events),
+			events: {
+				ok: true,
+				kinds: [],
+				retiredInContractVersion: backend.BACKEND_CONTRACT_VERSION,
+			},
 			storage: storage.summary(),
 		},
 		diagnostics: [

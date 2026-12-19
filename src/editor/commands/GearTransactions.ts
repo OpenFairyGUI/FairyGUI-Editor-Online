@@ -496,15 +496,15 @@ export function prepareUpdateDisplayNodeGears(
     if (!gears) {
         return { ok: false, code: "invalid_gear_models", message: "Gear models must be structured data." };
     }
-    const identities = new Set<string>();
+    const seenKinds = new Set<string>();
     for (const gear of gears) {
         const validation = validateTypedGearModel(component, node, gear);
         if (validation) return validation;
-        const identity = gearIdentity(gear);
-        if (identities.has(identity)) {
-            return { ok: false, code: "duplicate_gear", message: `Duplicate ${gear.kind} gear for ${gear.controllerName}.` };
+        const kind = String(gear.kind || "");
+        if (seenKinds.has(kind)) {
+            return { ok: false, code: "duplicate_gear", message: `Duplicate ${kind} gear; each gear kind can bind only one controller.` };
         }
-        identities.add(identity);
+        seenKinds.add(kind);
     }
 
     const previous = cloneJson(node.gears || []);
@@ -631,8 +631,8 @@ function validateTypedGearModel(
         }
         return null;
     }
-    if (!Array.isArray(gear.states) || !isRecord(gear.defaultValue)) {
-        return { ok: false, code: "invalid_gear_states", message: `${kind} gear requires page states and a default value.` };
+    if (!Array.isArray(gear.states) || (gear.defaultValue !== null && !isRecord(gear.defaultValue))) {
+        return { ok: false, code: "invalid_gear_states", message: `${kind} gear requires page states and a valid default value.` };
     }
     const seen = new Set<string>();
     for (const state of gear.states) {
@@ -644,7 +644,7 @@ function validateTypedGearModel(
             return { ok: false, code: "invalid_gear_value", message: `${kind} gear contains an invalid page value.` };
         }
     }
-    if (validateTypedGearValue(kind, gear.defaultValue)) {
+    if (gear.defaultValue !== null && validateTypedGearValue(kind, gear.defaultValue)) {
         return { ok: false, code: "invalid_gear_value", message: `${kind} gear contains an invalid default value.` };
     }
     const easeType = gear.easeType;

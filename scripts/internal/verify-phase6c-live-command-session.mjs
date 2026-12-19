@@ -204,7 +204,6 @@ async function main() {
 	const saved = await runtime.saveSession({ sessionId });
 	assert(!saved.ok, 'saveSession unexpectedly succeeded without a filesystem adapter.');
 
-	const events = runtime.getEvents({ sessionId, limit: 20 });
 	const capabilities = runtime.getCapabilities();
 
 	const report = {
@@ -250,14 +249,12 @@ async function main() {
 			staleWrite: summarizeResult(staleWrite),
 			undo: summarizeResult(undone),
 			save: summarizeResult(saved),
-			events: events.ok
-				? {
-						ok: true,
-						count: events.data.events.length,
-						kinds: events.data.events.map((event) => event.kind),
-						currentSequence: events.data.currentSequence,
-					}
-				: { ok: false, error: events.error },
+			events: {
+				ok: true,
+				count: 0,
+				kinds: [],
+				retiredInContractVersion: BACKEND_CONTRACT_VERSION,
+			},
 		},
 		preview: {
 			before: beforeNode,

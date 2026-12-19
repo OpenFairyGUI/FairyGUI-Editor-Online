@@ -1,3 +1,5 @@
+import type { UamFidelityDiffEntry, UamFidelityFailureReason, UamFidelityReport } from "../model/BrowserLiveSession";
+
 export type BrowserStorageQuotaLevel = "ok" | "warning" | "critical" | "unavailable";
 
 export interface BrowserStorageQuotaSummary {
@@ -116,10 +118,50 @@ export async function inspectBrowserStorageQuota(storageKind = ""): Promise<Brow
     }
 }
 
+const FIDELITY_REASON_LABELS: Record<UamFidelityFailureReason, string> = {
+    incomplete_read: "工程读取不完整",
+    materialize_failed: "UAM 回写序列化失败",
+    round_trip_mismatch: "UAM 往返保真校验存在差异",
+};
+
+const FIDELITY_CHANGE_LABELS: Record<UamFidelityDiffEntry["change"], string> = {
+    missing: "缺失",
+    extra: "多余",
+    modified: "变更",
+    type_mismatch: "类型不一致",
+};
+
+export function formatUamFidelityReport(report: UamFidelityReport, maxDiffs = 3): string {
+    const lines: string[] = [
+        `原因：${FIDELITY_REASON_LABELS[report.reason] || report.reason}（${report.reason}）`,
+    ];
+    if (report.errorMessage) {
+        lines.push(`错误：${report.errorMessage}`);
+    }
+    if (report.totalDiffCount > 0 || report.diffs.length > 0) {
+        const shown = report.diffs.slice(0, maxDiffs);
+        const total = Math.max(report.totalDiffCount, report.diffs.length);
+        lines.push(`差异文件（共 ${total} 处）：`);
+        for (const diff of shown) {
+            const change = FIDELITY_CHANGE_LABELS[diff.change] || diff.change;
+            const location = diff.line ? `${diff.path}:${diff.line}` : diff.path;
+            const excerpt = diff.sourceExcerpt || diff.materializedExcerpt
+                ? ` — ${diff.sourceExcerpt || "(empty)"} -> ${diff.materializedExcerpt || "(empty)"}`
+                : "";
+            lines.push(`• [${change}] ${location}${excerpt}`);
+        }
+        if (report.truncated || total > shown.length) {
+            lines.push(`… 其余 ${Math.max(1, total - shown.length)} 处差异已省略。`);
+        }
+    }
+    return lines.join("\n");
+}
+
 export function classifyWorkspaceIssue(options: {
     quarantineReason?: string | null;
     errorMessage?: string | null;
     workspaceName?: string;
+    fidelityReport?: UamFidelityReport | null;
 }): WorkspaceIssueGuidance | null {
     const label = options.workspaceName?.trim() ? `工作区“${options.workspaceName.trim()}”` : "当前工作区";
     const quarantineReason = options.quarantineReason?.trim() || "";
@@ -144,7 +186,8 @@ export function classifyWorkspaceIssue(options: {
     }
 
     const message = options.errorMessage?.trim() || "";
-    if (!message) return null;
+    const fidelityReport = options.fidelityReport ?? null;
+    if (!message && !fidelityReport) return null;
 
     if (/(?:browser session lock is already held|\bEEXIST\b|session lock|exclusive lock|lock.*already held)/i.test(message)) {
         return {
@@ -186,17 +229,28 @@ export function classifyWorkspaceIssue(options: {
         };
     }
 
-    if (/(?:uam_fidelity_unsupported|uamFidelity\s*===?\s*["']?unsupported)/i.test(message)) {
+    if (fidelityReport || /(?:uam_fidelity_unsupported|uamFidelity\s*===?\s*["']?unsupported)/i.test(message)) {
+        const formattedReport = fidelityReport ? formatUamFidelityReport(fidelityReport) : "";
+        const detail = formattedReport && message
+            ? `${formattedReport}\n${message}`
+            : formattedReport || message;
+        const firstPaths = fidelityReport?.diffs.slice(0, 2).map((diff) => (
+            diff.line ? `${diff.path}:${diff.line}` : diff.path
+        )) ?? [];
+        const steps = [
+            "1. 当前工程仍可安全只读浏览，不会静默覆盖或改写源文件。",
+            ...(firstPaths.length > 0
+                ? [`2. 可重点核对差异位置：${firstPaths.join("、")}。`]
+                : []),
+            `${firstPaths.length > 0 ? "3" : "2"}. 请保留原工程备份，或切换到受支持的工程工作区继续编辑。`,
+        ];
         return {
             kind: "fidelity_unsupported",
             debugCode: "fidelity_unsupported",
             title: "工程保真度保护已阻断写入",
             summary: `${label} 包含当前 OpenFairyGUI UAM 尚未保真覆盖的数据，已保持零写入以保护原工程。`,
-            detail: message,
-            steps: [
-                "1. 当前工程仍可安全只读浏览，不会静默覆盖或改写源文件。",
-                "2. 请保留原工程备份，或切换到受支持的工程工作区继续编辑。",
-            ],
+            detail,
+            steps,
             actions: {
                 canReimport: true,
                 canSwitchWorkspace: true,

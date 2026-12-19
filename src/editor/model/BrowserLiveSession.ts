@@ -4,6 +4,24 @@ import type { EditorProjectSnapshot } from "./ProjectSnapshot";
 export type BrowserLiveSessionStatus = "idle" | "loading" | "connected" | "failed";
 export type BrowserLiveProjectSource = "uam_baseline" | "browser_workspace";
 export type BrowserWorkspaceRestoreStatus = "unavailable" | "unsupported" | "missing" | "restored" | "failed";
+export type UamFidelityFailureReason = "incomplete_read" | "materialize_failed" | "round_trip_mismatch";
+
+export interface UamFidelityDiffEntry {
+    path: string;
+    kind: "file" | "directory";
+    change: "missing" | "extra" | "modified" | "type_mismatch";
+    line?: number;
+    sourceExcerpt?: string;
+    materializedExcerpt?: string;
+}
+
+export interface UamFidelityReport {
+    reason: UamFidelityFailureReason;
+    errorMessage?: string;
+    totalDiffCount: number;
+    diffs: UamFidelityDiffEntry[];
+    truncated: boolean;
+}
 
 export interface BrowserLiveSessionBaseline {
     schemaVersion: 1 | 2;
@@ -48,6 +66,7 @@ export interface BrowserLiveSessionState {
     revision: number;
     dirty: boolean;
     uamFidelity?: "full" | "unsupported";
+    uamFidelityReport?: UamFidelityReport;
     lockHeld?: boolean;
     projectSource: BrowserLiveProjectSource;
     workspaceRestoreStatus: BrowserWorkspaceRestoreStatus;

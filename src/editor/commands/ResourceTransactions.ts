@@ -642,7 +642,6 @@ export function prepareImportImageResource(
         branchItemIds: [],
         fileName: identity.fileName,
         dimensions: { width: dimensions.width, height: dimensions.height },
-        metadata: null,
         image: {
             textureSetMode: "",
             qualityOption: "",
@@ -681,6 +680,7 @@ export function readImageResourceProps(resource: UamResourceLike): ImageResource
         quality: resource.image?.quality ?? 80,
         smoothing: resource.image?.smoothing ?? true,
         duplicatePadding: resource.image?.duplicatePadding ?? false,
+        ...(resource.image?.disableTrim === true ? { disableTrim: true } : {}),
         scaleOption: resource.image?.scaleOption ?? 0,
         scale9Grid: resource.image?.scale9Grid ? [...resource.image.scale9Grid] : null,
         tileGridIndice: resource.image?.tileGridIndice ?? 0,
@@ -708,6 +708,7 @@ export function prepareSetImageResourceProps(
         || props.quality > 100
         || typeof props.smoothing !== "boolean"
         || typeof props.duplicatePadding !== "boolean"
+        || (props.disableTrim !== undefined && typeof props.disableTrim !== "boolean")
         || !Number.isInteger(props.tileGridIndice)
         || props.tileGridIndice < 0
         || props.tileGridIndice > 31
@@ -725,8 +726,19 @@ export function prepareSetImageResourceProps(
     ) {
         return { ok: false, code: "invalid_image_properties", message: "Image scale, 9-grid, tile, smoothing, quality, or atlas values are invalid." };
     }
+    const normalizedProps: ImageResourceEditableProps = {
+        textureSetMode: props.textureSetMode,
+        qualityOption: props.qualityOption,
+        quality: props.quality,
+        smoothing: props.smoothing,
+        duplicatePadding: props.duplicatePadding,
+        ...(props.disableTrim === true ? { disableTrim: true } : {}),
+        scaleOption: props.scaleOption,
+        scale9Grid: props.scaleOption === 1 && grid ? [...grid] as [number, number, number, number] : null,
+        tileGridIndice: props.tileGridIndice,
+    };
     const current = readImageResourceProps(resource);
-    if (JSON.stringify(current) === JSON.stringify(props)) {
+    if (JSON.stringify(current) === JSON.stringify(normalizedProps)) {
         return { ok: false, code: "image_properties_unchanged", message: "Image properties are unchanged." };
     }
     return {
@@ -737,7 +749,7 @@ export function prepareSetImageResourceProps(
                 opId: createOpId("set-image-resource-props"),
                 kind: "setImageResourceProps",
                 selector,
-                props,
+                props: normalizedProps,
             },
             inverseOperation: {
                 opId: createOpId("set-image-resource-props-undo"),

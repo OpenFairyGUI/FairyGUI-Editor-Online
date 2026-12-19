@@ -91,6 +91,17 @@ assert.equal(prepareUpdateDisplayNodeGears(baseline, selector, badPage).code, "i
 const badNumber = structuredClone(model.gears);
 badNumber.find((gear) => gear.kind === "xy").defaultValue.x = "1";
 assert.equal(prepareUpdateDisplayNodeGears(baseline, selector, badNumber).code, "invalid_gear_value");
+const nullDefaultDraft = structuredClone(model.gears);
+const nullDefaultXy = nullDefaultDraft.find((gear) => gear.kind === "xy");
+nullDefaultXy.defaultValue = null;
+const nullDefaultPrepared = prepareUpdateDisplayNodeGears(baseline, selector, nullDefaultDraft);
+assert.equal(nullDefaultPrepared.ok, true, JSON.stringify(nullDefaultPrepared));
+const nullDefaultApplied = applyUamTransaction(structuredClone(baseline), nullDefaultPrepared.transaction.operations);
+const nullDefaultNode = nullDefaultApplied.packages
+    .find((pkg) => pkg.id === selector.packageId).resources
+    .find((resource) => resource.id === selector.componentResourceId).component.displayList
+    .find((node) => node.id === selector.displayNodeId);
+assert.equal(nullDefaultNode.gears.find((gear) => gear.kind === "xy")?.defaultValue, null);
 const badCondition = structuredClone(model.gears);
 const display2 = badCondition.find((gear) => gear.kind === "display2");
 if (display2) {

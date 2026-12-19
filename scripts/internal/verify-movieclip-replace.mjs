@@ -19,7 +19,7 @@ const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 assert.equal(
     JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version,
-    "0.2.4",
+    "0.10.0",
 );
 const [core, projectIo, backend, movieClipTransactions] = await Promise.all([
     import(pathToFileURL(path.join(moduleRoot, "core/dist/index.js")).href),
@@ -46,7 +46,8 @@ assert.ok(resourceEditorSource.includes('content.getChild("btnImport").asButton.
 assert.ok(resourceEditorSource.includes('content.getChild("btnImport2").asButton.onClick'));
 assert.ok(resourceEditorSource.includes('content.getChild("btnExport").visible = true'));
 assert.ok(resourceEditorSource.includes('content.getChild("n88").visible = true'));
-assert.ok(resourceEditorSource.includes("window.confirm("));
+assert.ok(resourceEditorSource.includes("requestNestedEditorConfirm("));
+assert.ok(!resourceEditorSource.includes("window.confirm("));
 assert.ok(resourceEditorSource.includes("showMovieClipEditor(options);"));
 assert.ok(resourceEditorSource.includes("let replacementBusy = false;"));
 assert.ok(resourceEditorSource.includes('".png,.jpg,.jpeg,image/png,image/jpeg"'));
@@ -441,7 +442,7 @@ assert.deepEqual(storedRestoredResource.sourceBytes, originalPersistedBytes);
 
 console.log(JSON.stringify({
     ok: true,
-    backendVersion: "0.2.4",
+    backendVersion: "0.10.0",
     sequence: { frames: sequenceJta.frames.length, delays: sequenceJta.frames.map((frame) => frame.delay) },
     spriteSheet: { frames: spriteJta.frames.length, delays: spriteJta.frames.map((frame) => frame.delay) },
     timing: { fps: spriteJta.fps, speed: spriteJta.speed, repeatDelay: spriteJta.repeatDelay, swing: spriteJta.swing },

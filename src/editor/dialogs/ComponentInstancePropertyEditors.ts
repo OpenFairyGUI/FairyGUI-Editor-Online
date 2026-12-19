@@ -9,6 +9,7 @@ import {
     addInspectorLine,
     createInspectorButton,
     createInspectorTextInput,
+    openBrowserColorPicker,
 } from "../ui/EditorFormControls";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
@@ -202,6 +203,49 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         label(name).title = String(value);
     };
     let promptInput: fgui.GTextInput | null = null;
+    let titleColorInput: fgui.GTextInput | null = null;
+    let closeColorPicker: (() => void) | null = null;
+    const bindTitleColor = (initialColor: string, inputX: number, inputY: number, inputWidth: number): void => {
+        const swatchControl = panel.getChild("titleColor");
+        const swatchGraph = swatchControl?.asCom?.getChild("n1")?.asGraph || null;
+        const normalizedInitial = /^#[0-9a-f]{6}$/i.test(initialColor) ? initialColor : "#FFFFFF";
+        if (swatchGraph) swatchGraph.color = normalizedInitial;
+        titleColorInput = createInspectorTextInput(
+            panel,
+            "componentInstanceTitleColorInput",
+            inputX,
+            inputY,
+            inputWidth,
+            initialColor || "#FFFFFF",
+            true,
+        );
+        titleColorInput.on(Laya.Event.INPUT, options.eventOwner, () => {
+            const value = titleColorInput?.text.trim() || "";
+            if (/^#[0-9a-f]{6}$/i.test(value)) {
+                if (swatchGraph) swatchGraph.color = value;
+                panel.getChild("titleColorSet").asButton.selected = true;
+            }
+        });
+        if (swatchControl) {
+            swatchControl.tooltips = "点击选择标题颜色，或在右侧输入十六进制色值";
+            swatchControl.onClick(options.eventOwner, () => {
+                closeColorPicker?.();
+                const current = titleColorInput?.text.trim() || normalizedInitial;
+                const applyPickedColor = (color: string): void => {
+                    if (titleColorInput) titleColorInput.text = color;
+                    if (swatchGraph) swatchGraph.color = color;
+                    panel.getChild("titleColorSet").asButton.selected = true;
+                };
+                closeColorPicker = openBrowserColorPicker({
+                    initialColor: /^#[0-9a-f]{6}$/i.test(current) ? current : "#FFFFFF",
+                    ariaLabel: "Component title color",
+                    onInput: applyPickedColor,
+                    onChange: applyPickedColor,
+                    onClose: () => { closeColorPicker = null; },
+                });
+            });
+        }
+    };
 
     switch (initial.extensionType) {
         case "Button":
@@ -209,7 +253,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             setLabel("title", initial.title);
             setLabel("selectedTitle", initial.selectedTitle);
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
-            setLabel("titleColor", initial.titleColor || "#FFFFFF");
+            bindTitleColor(initial.titleColor || "", 168, 100, 96);
             panel.getChild("titleFontSizeSet").asButton.selected = initial.titleFontSize > 0;
             setLabel("titleFontSize", initial.titleFontSize || 12);
             setLabel("icon", initial.icon);
@@ -223,7 +267,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         case "Label":
             setLabel("title", initial.title);
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
-            setLabel("titleColor", initial.titleColor || "#FFFFFF");
+            bindTitleColor(initial.titleColor || "", 166, 50, 98);
             panel.getChild("titleFontSizeSet").asButton.selected = initial.titleFontSize > 0;
             setLabel("titleFontSize", initial.titleFontSize || 12);
             setLabel("icon", initial.icon);
@@ -237,7 +281,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                 78,
                 panel.y + panel.height,
                 206,
-                initial.promptText,
+                initial.inputSettings?.promptText || "",
                 true,
             );
             break;
@@ -245,7 +289,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             setLabel("title", initial.title);
             setLabel("icon", initial.icon);
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
-            setLabel("titleColor", initial.titleColor || "#FFFFFF");
+            bindTitleColor(initial.titleColor || "", 196, 48, 68);
             const direction = panel.getChild("direction").asComboBox;
             direction.items = ["Auto", "Down", "Up"];
             direction.values = ["0", "1", "2"];
@@ -320,7 +364,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                     icon: label("icon").title.trim(),
                     selectedIcon: label("selectedIcon").title.trim(),
                     titleColor: panel.getChild("titleColorSet").asButton.selected
-                        ? label("titleColor").title.trim()
+                        ? (titleColorInput?.text.trim() || "")
                         : "",
                     titleFontSize,
                     controller: label("controller").title.trim(),
@@ -347,15 +391,35 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                     options.setStatus("Label font size or sound volume is invalid.");
                     return null;
                 }
+                const promptText = promptInput?.text || "";
+                const existingInput = initial.inputSettings;
+                const hasOtherInputSettings = Boolean(
+                    existingInput
+                    && (
+                        existingInput.restrict !== null
+                        || existingInput.maxLength !== 0
+                        || existingInput.keyboardType !== 0
+                        || existingInput.password
+                    ),
+                );
+                const inputSettings = promptText.length > 0 || hasOtherInputSettings
+                    ? {
+                        restrict: existingInput?.restrict ?? null,
+                        maxLength: existingInput?.maxLength ?? 0,
+                        keyboardType: existingInput?.keyboardType ?? 0,
+                        password: existingInput?.password ?? false,
+                        promptText,
+                    }
+                    : null;
                 return {
                     extensionType: "Label",
                     title: label("title").title,
                     icon: label("icon").title.trim(),
                     titleColor: panel.getChild("titleColorSet").asButton.selected
-                        ? label("titleColor").title.trim()
+                        ? (titleColorInput?.text.trim() || "")
                         : "",
                     titleFontSize,
-                    promptText: promptInput?.text || "",
+                    inputSettings,
                     sound: label("sound").title.trim(),
                     soundVolumeScale,
                 };
@@ -381,7 +445,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                     title: label("title").title,
                     icon: label("icon").title.trim(),
                     titleColor: panel.getChild("titleColorSet").asButton.selected
-                        ? label("titleColor").title.trim()
+                        ? (titleColorInput?.text.trim() || "")
                         : "",
                     popupDirection,
                     sound: label("sound").title.trim(),
@@ -456,6 +520,8 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         }
     };
     dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+        closeColorPicker?.();
+        closeColorPicker = null;
         if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));

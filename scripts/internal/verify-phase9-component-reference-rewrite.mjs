@@ -33,15 +33,52 @@ const node = (id, kind, resource) => ({
     kind,
     position: { x: 0, y: 0 },
     size: { width: 0, height: 0 },
+    locked: false,
+    aspect: false,
+    minSize: { width: 0, height: 0 },
+    maxSize: { width: 0, height: 0 },
+    pivot: { x: 0, y: 0 },
+    pivotAsAnchor: false,
+    scale: { x: 1, y: 1 },
+    skew: { x: 0, y: 0 },
     visible: true,
     touchable: true,
     grayed: false,
     alpha: 1,
     rotation: 0,
+    tooltips: "",
+    blendMode: "normal",
+    filter: "",
+    filterData: "",
     customData: "",
     group: "",
     relations: [],
     gears: [],
+    ...(kind === "image"
+        ? {
+            color: "#FFFFFF",
+            flip: 0,
+            fillMethod: 0,
+            fillOrigin: 0,
+            fillClockwise: true,
+            fillAmount: 1,
+        }
+        : {}),
+    ...(kind === "button"
+        ? {
+            title: "",
+            icon: "",
+            titleColor: "#000000",
+            titleFontSize: 0,
+            sound: "",
+            soundVolumeScale: 1,
+            selectedTitle: "",
+            selectedIcon: "",
+            mode: 0,
+            downEffect: 0,
+            downEffectValue: 0.8,
+        }
+        : {}),
     ...(kind === "text"
         ? {
             text: "",
@@ -214,6 +251,10 @@ const dependencyProject = {
     packages: [{
         id: "source",
         name: "Source",
+        compressPNG: null,
+        jpegQuality: null,
+        branchNames: [],
+        folders: [],
         publish: null,
         resources: [{
             kind: "component",
@@ -227,6 +268,7 @@ const dependencyProject = {
             component: {
                 size: { width: 10, height: 10 },
                 properties: componentProperties({ sound: "ui://sourcesource-sound" }),
+                customData: "",
                 displayList: [
                     node("image-a", "image", { resourceId: "source-image" }),
                     node("image-b", "image", { packageId: "", resourceId: "source-image" }),
@@ -268,9 +310,26 @@ const dependencyProject = {
                 transitions: [{
                     name: "sound",
                     autoPlay: false,
+                    autoPlayTimes: 1,
+                    autoPlayDelay: 0,
+                    options: 0,
+                    fps: 24,
                     items: [{
+                        name: "",
+                        time: 0,
                         actionType: 9,
+                        targetNodeId: "",
+                        tween: false,
+                        duration: 0,
                         startValue: ["ui://sourcesource-sound"],
+                        endValue: [],
+                        easeType: 5,
+                        repeat: 0,
+                        yoyo: false,
+                        label: "",
+                        endLabel: "",
+                        path: "",
+                        customEasePath: "",
                     }],
                 }],
             },
@@ -286,6 +345,7 @@ const dependencyProject = {
             component: {
                 size: { width: 8, height: 8 },
                 properties: componentProperties({ sound: "ui://sourcesource-sound" }),
+                customData: "",
                 displayList: [
                     node("nested-image", "image", { resourceId: "source-image" }),
                     node("deep-component", "component", { resourceId: "source-deep" }),
@@ -294,9 +354,26 @@ const dependencyProject = {
                 transitions: [{
                     name: "nested-sound",
                     autoPlay: false,
+                    autoPlayTimes: 1,
+                    autoPlayDelay: 0,
+                    options: 0,
+                    fps: 24,
                     items: [{
+                        name: "",
+                        time: 0,
                         actionType: 9,
+                        targetNodeId: "",
+                        tween: false,
+                        duration: 0,
                         startValue: ["ui://sourcesource-sound"],
+                        endValue: [],
+                        easeType: 5,
+                        repeat: 0,
+                        yoyo: false,
+                        label: "",
+                        endLabel: "",
+                        path: "",
+                        customEasePath: "",
                     }],
                 }],
             },
@@ -312,6 +389,7 @@ const dependencyProject = {
             component: {
                 size: { width: 4, height: 4 },
                 properties: componentProperties(),
+                customData: "",
                 displayList: [{
                     ...node("deep-movie", "movieClip", { resourceId: "source-movie" }),
                     name: "deep-movie",
@@ -348,7 +426,6 @@ const dependencyProject = {
             branchItemIds: [],
             fileName: "source.png",
             dimensions: { width: 2, height: 3 },
-            metadata: { scaleMode: "default" },
             image: imageProperties,
             sourceBytes: new Uint8Array([1, 2, 3]),
         }, {
@@ -387,7 +464,6 @@ const dependencyProject = {
             branchItemIds: [],
             fileName: "source-font-texture.png",
             dimensions: { width: 4, height: 4 },
-            metadata: { scaleMode: "default" },
             image: imageProperties,
             sourceBytes: new Uint8Array([6, 7, 8]),
         }, {
@@ -406,6 +482,10 @@ const dependencyProject = {
     }, {
         id: "destination",
         name: "Destination",
+        compressPNG: null,
+        jpegQuality: null,
+        branchNames: [],
+        folders: [],
         publish: null,
         resources: [],
     }],
@@ -698,6 +778,7 @@ for (const syntheticPackage of packageRemovalProject.packages) {
     syntheticPackage.compressPNG = null;
     syntheticPackage.jpegQuality = null;
     syntheticPackage.branchNames = [];
+    syntheticPackage.folders = [];
     syntheticPackage.publish = {
         name: syntheticPackage.id,
         path: "",
@@ -723,7 +804,6 @@ packageRemovalProject.packages[0].resources.push({
     name: "SourceImage",
     path: "/",
     fileName: "source-image.png",
-    file: "source-image.png",
     exported: false,
     favorite: false,
     branch: "",

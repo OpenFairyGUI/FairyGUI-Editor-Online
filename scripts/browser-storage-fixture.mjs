@@ -78,7 +78,8 @@ export class MemoryBrowserStorage {
 
 	async readdir(dirPath) {
 		const normalized = normalizeStoragePath(dirPath);
-		if (!this.dirs.has(normalized)) throw createPathError('ENOTDIR', `Directory not found: ${normalized}`);
+		if (this.files.has(normalized)) throw createPathError('ENOTDIR', `Not a directory: ${normalized}`);
+		if (!this.dirs.has(normalized)) throw createPathError('ENOENT', `Directory not found: ${normalized}`);
 		const prefix = normalized === '.' ? '' : `${normalized}/`;
 		const names = new Set();
 		for (const dir of this.dirs) {

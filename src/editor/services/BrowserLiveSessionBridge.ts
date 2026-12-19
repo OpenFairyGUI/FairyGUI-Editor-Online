@@ -14,6 +14,7 @@ import type {
     BrowserLiveSessionState,
     BrowserLiveTransactionResult,
     BrowserWorkspaceRestoreStatus,
+    UamFidelityReport,
 } from "../model/BrowserLiveSession";
 import type { EditorProjectSnapshot } from "../model/ProjectSnapshot";
 import { BrowserProjectStorage, type BrowserProjectStorageAdapter } from "./BrowserProjectStorage";
@@ -96,11 +97,6 @@ interface BrowserBackendRuntime {
         mode?: "fullProject";
         reason?: string;
     }): Promise<BrowserBackendSaveSessionResult>;
-    getEvents(input: {
-        sessionId: string;
-        afterSeq: number;
-        limit: number;
-    }): BrowserBackendEventsResult;
     closeSession(input: {
         sessionId: string;
     }): Promise<{
@@ -116,6 +112,7 @@ interface BrowserBackendOpenProjectResult {
         revision: number;
         dirty: boolean;
         uamFidelity?: "full" | "unsupported";
+        uamFidelityReport?: UamFidelityReport;
         lockHeld?: boolean;
     };
     error?: BrowserBackendError;
@@ -161,6 +158,7 @@ interface BrowserBackendSaveSessionResult {
         capability?: string;
         requiredAdapter?: string;
         lastSavedRevision?: number;
+        fidelityReport?: UamFidelityReport;
     };
     meta?: {
         diagnostics?: EditorCommandDiagnostic[];
@@ -170,20 +168,16 @@ interface BrowserBackendSaveSessionResult {
         revision?: number;
         dirty?: boolean;
         lastSavedRevision?: number;
+        uamFidelity?: "full" | "unsupported";
+        uamFidelityReport?: UamFidelityReport;
     };
     snapshot?: {
         revision?: number;
         dirty?: boolean;
         lastSavedRevision?: number;
+        uamFidelity?: "full" | "unsupported";
+        uamFidelityReport?: UamFidelityReport;
     };
-}
-
-interface BrowserBackendEventsResult {
-    ok: boolean;
-    data?: {
-        events: Array<{ kind: string }>;
-    };
-    error?: BrowserBackendError;
 }
 
 interface BrowserBackendError {
@@ -236,6 +230,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     private revision = 0;
     private dirty = false;
     private uamFidelity: "full" | "unsupported" | undefined;
+    private uamFidelityReport: UamFidelityReport | undefined;
     private lockHeld: boolean | undefined;
     private backendPackageVersion = "";
     private backendBuildSource: "npm_package" | "workspace_source" = "npm_package";
@@ -265,6 +260,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             revision: this.revision,
             dirty: this.dirty,
             uamFidelity: this.uamFidelity,
+            uamFidelityReport: this.uamFidelityReport ? cloneJson(this.uamFidelityReport) : undefined,
             lockHeld: this.lockHeld,
             projectSource: this.projectSource,
             workspaceRestoreStatus: this.workspaceRestoreStatus,
@@ -489,6 +485,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         this.revision = 0;
         this.dirty = false;
         this.uamFidelity = undefined;
+        this.uamFidelityReport = undefined;
         this.lockHeld = undefined;
         this.backendPackageVersion = "";
         this.backendBuildSource = "npm_package";
@@ -701,6 +698,9 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             this.revision = opened.data.revision;
             this.dirty = opened.data.dirty;
             this.uamFidelity = opened.data.uamFidelity;
+            this.uamFidelityReport = opened.data.uamFidelityReport
+                ? cloneJson(opened.data.uamFidelityReport)
+                : undefined;
             this.lockHeld = opened.data.lockHeld;
             this.backendPackageVersion = baseline.source.packageVersion;
             this.backendBuildSource = baseline.source.sourceKind ?? "npm_package";
@@ -719,6 +719,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             this.fileSystem = null;
             this.sessionId = "";
             this.uamFidelity = undefined;
+            this.uamFidelityReport = undefined;
             this.lockHeld = undefined;
             this.projectSource = "uam_baseline";
             this.workspaceRestoreStatus = "failed";
@@ -837,6 +838,11 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             if (materialized.ok && materialized.data) {
                 this.revision = materialized.data.revision;
                 this.dirty = materialized.data.dirty;
+            } else {
+                const report = materialized.error?.fidelityReport
+                    ?? materialized.session?.uamFidelityReport
+                    ?? materialized.snapshot?.uamFidelityReport;
+                if (report) this.uamFidelityReport = cloneJson(report);
             }
 
             const save = summarizeSaveResult(materialized);
@@ -1183,6 +1189,11 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         if (saved.ok && saved.data) {
             this.revision = saved.data.revision;
             this.dirty = saved.data.dirty;
+        } else {
+            const report = saved.error?.fidelityReport
+                ?? saved.session?.uamFidelityReport
+                ?? saved.snapshot?.uamFidelityReport;
+            if (report) this.uamFidelityReport = cloneJson(report);
         }
 
         const save = summarizeSaveResult(saved);
@@ -1407,22 +1418,10 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             };
         }
 
-        const events = this.runtime.getEvents({
-            sessionId: this.sessionId,
-            afterSeq: 0,
-            limit: 30,
-        });
-        if (!events.ok || !events.data) {
-            return {
-                ok: false,
-                kinds: [],
-                message: events.error?.message || "Failed to read OpenFairyGUI backend events.",
-            };
-        }
-
         return {
             ok: true,
-            kinds: events.data.events.map((event) => event.kind),
+            kinds: [],
+            message: "OpenFairyGUI Backend contract 4.0.0 retired EventService.",
         };
     }
 }
@@ -1543,6 +1542,9 @@ function summarizeSaveResult(result: BrowserBackendSaveSessionResult): BrowserSa
         };
     }
 
+    const fidelityReport = result.error?.fidelityReport
+        ?? result.session?.uamFidelityReport
+        ?? result.snapshot?.uamFidelityReport;
     return {
         ok: false,
         revision: result.session?.revision ?? result.snapshot?.revision,
@@ -1550,6 +1552,7 @@ function summarizeSaveResult(result: BrowserBackendSaveSessionResult): BrowserSa
         lastSavedRevision: result.session?.lastSavedRevision ?? result.snapshot?.lastSavedRevision ?? result.error?.lastSavedRevision,
         errorCode: result.error?.code || "workspace_save_failed",
         message: result.error?.message || "OpenFairyGUI saveSession failed.",
+        ...(fidelityReport ? { fidelityReport: cloneJson(fidelityReport) } : {}),
     };
 }
 

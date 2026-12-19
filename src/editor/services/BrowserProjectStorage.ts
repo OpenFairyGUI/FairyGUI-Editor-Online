@@ -483,7 +483,8 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     async readdir(dirPath: string): Promise<string[]> {
         const path = normalizeStoragePath(dirPath);
-        if (!(await this.exists(path))) throw createPathError("ENOENT", `Directory not found: ${path}`);
+        if (await this.getRecord("files", path)) throw createPathError("ENOTDIR", `Not a directory: ${path}`);
+        if (!(await this.getRecord("directories", path))) throw createPathError("ENOENT", `Directory not found: ${path}`);
         const prefix = path === "." ? "" : `${path}/`;
         const names = new Set<string>();
         const directories = await this.getAllRecords<IndexedDbDirectoryRecord>("directories");

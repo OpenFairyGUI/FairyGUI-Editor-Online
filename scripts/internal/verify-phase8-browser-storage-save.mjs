@@ -364,6 +364,7 @@ async function main() {
 		name: binaryResourceName,
 		path: '/phase8-contract',
 		exported: false,
+		favorite: false,
 		branch: '',
 		branchItemIds: [],
 		file: binaryResourceName,
@@ -801,12 +802,6 @@ async function main() {
 	assert(resourceCleanupOk, 'Binary resource lifecycle cleanup did not persist through browser storage save/reload.');
 	const commonPropsFixSource = isWorkspaceSource ? 'source' : 'npm';
 
-	const events = runtime.getEvents({
-		sessionId: opened.data.sessionId,
-		afterSeq: 0,
-		limit: 20,
-	});
-
 	const report = {
 		schemaVersion: 1,
 		generatedAt: new Date().toISOString(),
@@ -904,12 +899,11 @@ async function main() {
 				inverseSave: summarizeBackendResult(recipesRestoreSaved),
 				inverseReload: { ok: true },
 			},
-			events: events.ok
-				? {
-					ok: true,
-					kinds: events.data.events.map((event) => event.kind),
-				}
-				: summarizeBackendResult(events),
+			events: {
+				ok: true,
+				kinds: [],
+				retiredInContractVersion: backend.BACKEND_CONTRACT_VERSION,
+			},
 		},
 		gap: commonPropsPersisted
 			? {

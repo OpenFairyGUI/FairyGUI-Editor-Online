@@ -5,12 +5,14 @@ import {
 	cpSync,
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
 	resolveAuthoringProjectPath,
@@ -23,7 +25,11 @@ const openfairyguiModuleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const reportPath = path.resolve(
 	process.argv[3] ?? 'verification/reports/phase7c-save-bridge-report.json',
 );
-const workspaceDir = path.resolve(process.argv[4] ?? '.tmp/phase7c-node-bridge-save');
+const explicitWorkspaceArg = process.argv[4];
+const ephemeralWorkspace = !explicitWorkspaceArg;
+const workspaceDir = explicitWorkspaceArg
+	? path.resolve(explicitWorkspaceArg)
+	: mkdtempSync(path.join(os.tmpdir(), 'fairygui-phase7c-'));
 const sourceProjectPath = resolveAuthoringProjectPath(process.argv[5]);
 const sourceProjectDir = path.dirname(sourceProjectPath);
 const copiedProjectDir = path.join(workspaceDir, 'EditableProject');
@@ -39,6 +45,12 @@ const backendNodeEntry = path.join(backendPackageDir, 'dist', 'node.mjs');
 const cliEntry = path.join(cliPackageDir, 'bin', 'cli.cjs');
 
 function relativePath(filePath) {
+	if (ephemeralWorkspace) {
+		const workspaceRelative = path.relative(workspaceDir, filePath);
+		if (workspaceRelative === '' || (!workspaceRelative.startsWith('..') && !path.isAbsolute(workspaceRelative))) {
+			return workspaceRelative ? `<tmpdir>/${workspaceRelative.replaceAll(path.sep, '/')}` : '<tmpdir>';
+		}
+	}
 	return path.relative(root, filePath).replaceAll(path.sep, '/');
 }
 
@@ -53,9 +65,11 @@ function assertInsideWorkspaceTmp(dirPath, label) {
 }
 
 function resetWorkspace() {
-	assertInsideWorkspaceTmp(workspaceDir, 'Phase 7C workspace');
-	if (existsSync(workspaceDir)) {
-		rmSync(workspaceDir, { recursive: true, force: true });
+	if (!ephemeralWorkspace) {
+		assertInsideWorkspaceTmp(workspaceDir, 'Phase 7C workspace');
+		if (existsSync(workspaceDir)) {
+			rmSync(workspaceDir, { recursive: true, force: true });
+		}
 	}
 	mkdirSync(workspaceDir, { recursive: true });
 	cpSync(sourceProjectDir, copiedProjectDir, {
@@ -343,7 +357,6 @@ async function main() {
 		sessionId: opened.data.sessionId,
 		expectedRevision: applied.data.revision,
 	});
-	const events = runtime.getEvents({ sessionId: opened.data.sessionId, limit: 40 });
 	const closed = await runtime.closeSession({ sessionId: opened.data.sessionId });
 
 	let reload = {
@@ -460,13 +473,11 @@ async function main() {
 			close: summarizeResult(closed),
 			reload,
 			publish,
-			events: events.ok
-				? {
-					ok: true,
-					kinds: events.data.events.map((event) => event.kind),
-					lastSequence: events.data.lastSequence,
-				}
-				: summarizeResult(events),
+			events: {
+				ok: true,
+				kinds: [],
+				retiredInContractVersion: '4.0.0',
+			},
 		},
 		gap: persistentLoopOk
 			? null
@@ -558,20 +569,26 @@ async function main() {
 	}
 }
 
-main().catch((error) => {
-	console.error(
-		JSON.stringify(
-			{
-				ok: false,
-				error: error instanceof Error ? error.message : String(error),
-				openfairyguiModuleRoot,
-				sourceProjectPath,
-				workspaceDir,
-				reportPath,
-			},
-			null,
-			2,
-		),
-	);
-	process.exit(1);
-});
+main()
+	.catch((error) => {
+		console.error(
+			JSON.stringify(
+				{
+					ok: false,
+					error: error instanceof Error ? error.message : String(error),
+					openfairyguiModuleRoot,
+					sourceProjectPath,
+					workspaceDir,
+					reportPath,
+				},
+				null,
+				2,
+			),
+		);
+		process.exitCode = 1;
+	})
+	.finally(() => {
+		if (ephemeralWorkspace && existsSync(workspaceDir)) {
+			rmSync(workspaceDir, { recursive: true, force: true });
+		}
+	});

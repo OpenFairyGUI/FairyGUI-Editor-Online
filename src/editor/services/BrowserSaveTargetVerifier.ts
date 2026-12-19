@@ -714,6 +714,7 @@ function summarizeNode(node: unknown): EditorCommandNodeState {
         shrinkOnly?: boolean;
         autoSize?: boolean;
         useResize?: boolean;
+        showErrorSign?: boolean;
         align?: number;
         vAlign?: number;
         frame?: number;
@@ -813,6 +814,7 @@ function summarizeNode(node: unknown): EditorCommandNodeState {
                     shrinkOnly: value.shrinkOnly === true,
                     autoSize: value.autoSize === true,
                     useResize: value.useResize === true,
+                    showErrorSign: value.showErrorSign === true,
                     align: Number(value.align ?? 0),
                     vAlign: Number(value.vAlign ?? 0),
                     frame: Number(value.frame ?? 0),
@@ -821,7 +823,7 @@ function summarizeNode(node: unknown): EditorCommandNodeState {
                     fillMethod: Number(value.fillMethod ?? 0),
                     fillOrigin: Number(value.fillOrigin ?? 0),
                     fillClockwise: value.fillClockwise !== false,
-                    fillAmount: Number(value.fillAmount ?? 100),
+                    fillAmount: Number(value.fillAmount ?? 1),
                     clearOnPublish: value.clearOnPublish === true,
                 } as EditorCommandNodeState["loaderProperties"],
             }

@@ -125,6 +125,13 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
         };
     }
 
+    if (command.props.name !== undefined && (typeof command.props.name !== "string" || !command.props.name.trim())) {
+        return {
+            code: "invalid_name",
+            field: "name",
+            message: "Display node name must be a non-empty string.",
+        };
+    }
     const position = command.props.position;
     if (position && (!Number.isFinite(position.x) || !Number.isFinite(position.y))) {
         return {
@@ -313,7 +320,7 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
     if (command.props.imageProperties !== undefined) {
         const properties = command.props.imageProperties;
         const validFillAmount = properties.fillMethod === 0
-            ? properties.fillOrigin === 0 && properties.fillClockwise && properties.fillAmount === 100
+            ? properties.fillOrigin === 0 && properties.fillClockwise && properties.fillAmount === 1
             : Number.isFinite(properties.fillAmount) && properties.fillAmount >= 0 && properties.fillAmount <= 1;
         if (
             !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(properties.color)
@@ -442,6 +449,7 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
             !Number.isInteger(properties.fill)
             || properties.fill < 0
             || properties.fill > 5
+            || typeof properties.showErrorSign !== "boolean"
             || !Number.isInteger(properties.align)
             || properties.align < 0
             || properties.align > 2
@@ -457,9 +465,11 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
             || !Number.isInteger(properties.fillOrigin)
             || properties.fillOrigin < 0
             || properties.fillOrigin > 3
-            || !Number.isFinite(properties.fillAmount)
-            || properties.fillAmount < 0
-            || properties.fillAmount > 100
+            || !(
+                properties.fillMethod === 0
+                    ? properties.fillOrigin === 0 && properties.fillClockwise && properties.fillAmount === 1
+                    : Number.isFinite(properties.fillAmount) && properties.fillAmount >= 0 && properties.fillAmount <= 1
+            )
         ) {
             return {
                 code: "invalid_loader_properties",
@@ -604,18 +614,31 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
                         && typeof properties.checked === "boolean"
                         && finite(properties.soundVolumeScale)
                         && properties.soundVolumeScale >= 0;
-                case "Label":
+                case "Label": {
+                    const inputSettings = properties.inputSettings;
+                    const validInputSettings = inputSettings === null
+                        || (
+                            typeof inputSettings === "object"
+                            && (inputSettings.promptText === null || typeof inputSettings.promptText === "string")
+                            && (inputSettings.restrict === null || typeof inputSettings.restrict === "string")
+                            && nonNegativeInteger(inputSettings.maxLength)
+                            && inputSettings.maxLength <= 2147483647
+                            && nonNegativeInteger(inputSettings.keyboardType)
+                            && inputSettings.keyboardType <= 2147483647
+                            && typeof inputSettings.password === "boolean"
+                        );
                     return strings([
                         properties.title,
                         properties.icon,
                         properties.titleColor,
-                        properties.promptText,
                         properties.sound,
                     ])
+                        && validInputSettings
                         && nonNegativeInteger(properties.titleFontSize)
                         && finite(properties.soundVolumeScale)
                         && properties.soundVolumeScale >= 0
                         && properties.soundVolumeScale <= 1;
+                }
                 case "ComboBox":
                     return strings([
                         properties.title,
@@ -829,6 +852,7 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
 }
 
 export function applyDisplayNodeProps(node: ProjectSnapshotDisplayNode, props: DisplayNodeEditableProps): void {
+    if (props.name !== undefined) node.name = props.name;
     if (props.position) {
         node.x = props.position.x;
         node.y = props.position.y;
@@ -902,7 +926,7 @@ export function applyDisplayNodeProps(node: ProjectSnapshotDisplayNode, props: D
                     icon: "",
                     titleColor: "",
                     titleFontSize: 0,
-                    promptText: "",
+                    inputSettings: null,
                     sound: "",
                     soundVolumeScale: 1,
                 };
@@ -969,6 +993,7 @@ export function createInverseDisplayNodeProps(
     edited: DisplayNodeEditableProps,
 ): DisplayNodeEditableProps {
     const inverse: DisplayNodeEditableProps = {};
+    if (edited.name !== undefined) inverse.name = before.name;
     if (edited.position) inverse.position = { x: before.x, y: before.y };
     if (edited.size) inverse.size = { width: before.width, height: before.height };
     if (edited.locked !== undefined) inverse.locked = before.locked;

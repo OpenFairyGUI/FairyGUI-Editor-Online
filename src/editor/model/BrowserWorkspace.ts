@@ -4,6 +4,7 @@ import type {
     EditorCommandOperation,
     EditorDisplayNodeSelector,
 } from "./EditorCommand";
+import type { UamFidelityReport } from "./BrowserLiveSession";
 
 export type BrowserProjectStorageKind = "indexeddb" | "opfs" | "memory";
 export type BrowserProjectStorageStatus = "idle" | "initializing" | "ready" | "failed" | "unsupported";
@@ -158,6 +159,7 @@ export interface BrowserSaveStepResult {
     lastSavedRevision?: number;
     errorCode?: string;
     message?: string;
+    fidelityReport?: UamFidelityReport;
 }
 
 export interface BrowserReloadStepResult {

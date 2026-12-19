@@ -162,6 +162,7 @@ function summarizeLoaderProperties(node) {
 		shrinkOnly: node.shrinkOnly === true,
 		autoSize: node.autoSize === true,
 		useResize: node.useResize === true,
+		showErrorSign: node.showErrorSign === true,
 		align: Number(node.align ?? 0),
 		vAlign: Number(node.vAlign ?? 0),
 		frame: Number(node.frame ?? 0),
@@ -170,7 +171,7 @@ function summarizeLoaderProperties(node) {
 		fillMethod: Number(node.fillMethod ?? 0),
 		fillOrigin: Number(node.fillOrigin ?? 0),
 		fillClockwise: node.fillClockwise !== false,
-		fillAmount: Number(node.fillAmount ?? 100),
+		fillAmount: Number(node.fillAmount ?? 1),
 		clearOnPublish: node.clearOnPublish === true,
 	};
 }
@@ -373,6 +374,7 @@ async function main() {
 		fill: loaderBefore.fill === 4 ? 1 : 4,
 		shrinkOnly: !loaderBefore.shrinkOnly,
 		useResize: !loaderBefore.useResize,
+		showErrorSign: !loaderBefore.showErrorSign,
 		align: (loaderBefore.align + 1) % 3,
 		vAlign: (loaderBefore.vAlign + 2) % 3,
 		frame: loaderBefore.frame + 2,
@@ -381,7 +383,7 @@ async function main() {
 		fillMethod: 3,
 		fillOrigin: 2,
 		fillClockwise: !loaderBefore.fillClockwise,
-		fillAmount: loaderBefore.fillAmount === 42.5 ? 65 : 42.5,
+		fillAmount: loaderBefore.fillAmount === 0.425 ? 0.65 : 0.425,
 		clearOnPublish: !loaderBefore.clearOnPublish,
 	};
 	const openFairyGui023Targets = [
@@ -394,7 +396,7 @@ async function main() {
 				fillMethod: Number(node.fillMethod ?? 0),
 				fillOrigin: Number(node.fillOrigin ?? 0),
 				fillClockwise: node.fillClockwise !== false,
-				fillAmount: Number(node.fillAmount ?? 100),
+				fillAmount: Number(node.fillAmount ?? 1),
 			}),
 			change: (before) => ({ ...before, color: '#A1B2C3', flip: 3, fillMethod: 3, fillOrigin: 1, fillClockwise: false, fillAmount: 0.42 }),
 		},
@@ -684,7 +686,7 @@ async function main() {
 		expectedRevision: loaderUndone.data.revision,
 		operations: openFairyGui023Operations,
 	});
-	assert(openFairyGui023Applied.ok, `Phase 7B OpenFairyGUI 0.2.4 transaction failed: ${JSON.stringify(openFairyGui023Applied)}`);
+	assert(openFairyGui023Applied.ok, `Phase 7B OpenFairyGUI 0.10.0 transaction failed: ${JSON.stringify(openFairyGui023Applied)}`);
 	const openFairyGui023InverseOperations = openFairyGui023Targets.map(({ kind, propertyName, target, before }) => ({
 		opId: `phase7b-023-${kind}-properties-command-undo`,
 		kind: 'setDisplayNodeProps',
@@ -700,7 +702,7 @@ async function main() {
 		expectedRevision: openFairyGui023Applied.data.revision,
 		operations: openFairyGui023InverseOperations,
 	});
-	assert(openFairyGui023Undone.ok, `Phase 7B OpenFairyGUI 0.2.4 inverse transaction failed: ${JSON.stringify(openFairyGui023Undone)}`);
+	assert(openFairyGui023Undone.ok, `Phase 7B OpenFairyGUI 0.10.0 inverse transaction failed: ${JSON.stringify(openFairyGui023Undone)}`);
 
 	const listOperations = listTargets.map(({ kind, target, after }) => ({
 		opId: `phase7b-${kind}-properties-command`,
@@ -864,7 +866,7 @@ async function main() {
 				severity: 'info',
 				code: 'PHASE7B_DISPLAY_PROPS_COMMAND_VERIFIED',
 				message:
-					'OpenFairyGUI browser backend memory session accepted common display-object, group, geometry, pivot/anchor, customData, visibility, text, graph, loader, list/tree scrolling, and 0.2.4 component instance properties through setDisplayNodeProps transactions.',
+					'OpenFairyGUI browser backend memory session accepted common display-object, group, geometry, pivot/anchor, customData, visibility, text, graph, loader, list/tree scrolling, and 0.10.0 component instance properties through setDisplayNodeProps transactions.',
 			},
 			{
 				severity: 'info',

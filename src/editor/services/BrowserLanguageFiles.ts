@@ -148,7 +148,9 @@ export function collectBrowserLanguageAuditEntries(
                 if (node.kind === "component" && extensionType) {
                     appendAuditEntry(entries, location, "", "title", instance.title);
                     if (extensionType === "Button") appendAuditEntry(entries, location, "0", "selectedTitle", instance.selectedTitle);
-                    if (extensionType === "Label") appendAuditEntry(entries, location, "prompt", "promptText", instance.promptText);
+                    if (extensionType === "Label") {
+                        appendAuditEntry(entries, location, "prompt", "promptText", object(instance.inputSettings).promptText);
+                    }
                     if (extensionType === "ComboBox") {
                         values(instance.items).forEach((itemValue, index) => {
                             appendAuditEntry(entries, location, String(index), `item[${index}].title`, object(itemValue).title);
@@ -449,7 +451,33 @@ export function createBrowserLanguageCommands(
                     };
                     set("title", "");
                     if (extensionType === "Button") set("selectedTitle", "0");
-                    if (extensionType === "Label") set("promptText", "prompt");
+                    if (extensionType === "Label") {
+                        const promptValue = imported("prompt");
+                        if (promptValue !== undefined) {
+                            const existing = instance.inputSettings && typeof instance.inputSettings === "object"
+                                ? object(instance.inputSettings)
+                                : null;
+                            const hasOtherInput = Boolean(
+                                existing
+                                && (
+                                    (typeof existing.restrict === "string" && existing.restrict !== null)
+                                    || (typeof existing.maxLength === "number" && existing.maxLength !== 0)
+                                    || (typeof existing.keyboardType === "number" && existing.keyboardType !== 0)
+                                    || existing.password === true
+                                ),
+                            );
+                            next.inputSettings = promptValue.length > 0 || hasOtherInput
+                                ? {
+                                    restrict: typeof existing?.restrict === "string" ? existing.restrict : null,
+                                    maxLength: typeof existing?.maxLength === "number" ? existing.maxLength : 0,
+                                    keyboardType: typeof existing?.keyboardType === "number" ? existing.keyboardType : 0,
+                                    password: existing?.password === true,
+                                    promptText: promptValue,
+                                }
+                                : null;
+                            changed = true;
+                        }
+                    }
                     if (extensionType === "ComboBox" && Array.isArray(next.items)) {
                         next.items = next.items.map((itemValue, index) => {
                             const title = imported(String(index));

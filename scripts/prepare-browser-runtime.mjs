@@ -421,7 +421,21 @@ async function main() {
 		target,
 		uamProject: encodeUamProjectBinaryData(project),
 	};
-	writeFileSync(baselineOutputPath, JSON.stringify(baseline), 'utf8');
+	const serializedBaseline = JSON.stringify(baseline);
+	const tempBaselinePath = path.join(outputDir, 'uam-baseline.tmp.json');
+	writeFileSync(tempBaselinePath, serializedBaseline, 'utf8');
+	for (let attempt = 0; ; attempt += 1) {
+		try {
+			renameSync(tempBaselinePath, baselineOutputPath);
+			break;
+		} catch (error) {
+			if (attempt >= 5) {
+				rmSync(tempBaselinePath, { force: true });
+				throw error;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+		}
+	}
 
 	const report = {
 		schemaVersion: 1,

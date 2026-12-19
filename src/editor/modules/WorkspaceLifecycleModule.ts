@@ -234,6 +234,8 @@ export class EditorWorkspaceLifecycle {
             const guidance = classifyWorkspaceIssue({
                 errorMessage: failure,
                 workspaceName: this.activeWorkspaceName(),
+                fidelityReport: result.results.save.fidelityReport
+                    ?? this.session.liveSessionBridge.getState().uamFidelityReport,
             });
             if (guidance) {
                 this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", guidance.debugCode);
@@ -245,6 +247,7 @@ export class EditorWorkspaceLifecycle {
             const guidance = classifyWorkspaceIssue({
                 errorMessage: message,
                 workspaceName: this.activeWorkspaceName(),
+                fidelityReport: this.session.liveSessionBridge.getState().uamFidelityReport,
             });
             if (guidance) {
                 this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", guidance.debugCode);
@@ -501,6 +504,7 @@ export class EditorWorkspaceLifecycle {
         const guidance = classifyWorkspaceIssue({
             errorMessage: state.error,
             workspaceName: this.activeWorkspaceName(),
+            fidelityReport: state.uamFidelityReport,
         });
         if (guidance) {
             if (guidance.kind === "lock_conflict") {
@@ -550,6 +554,14 @@ export class EditorWorkspaceLifecycle {
         this.chrome.setDebugAttribute("data-fairy-editor-session-source", state.projectSource);
         this.chrome.setDebugAttribute("data-fairy-editor-session-backend", state.backendPackageVersion || "");
         this.chrome.setDebugAttribute("data-fairy-editor-session-model-fidelity", state.uamFidelity || "");
+        this.chrome.setDebugAttribute(
+            "data-fairy-editor-session-fidelity-reason",
+            state.uamFidelityReport?.reason || "",
+        );
+        this.chrome.setDebugAttribute(
+            "data-fairy-editor-session-fidelity-diffs",
+            state.uamFidelityReport ? String(state.uamFidelityReport.totalDiffCount) : "",
+        );
         this.chrome.setDebugAttribute("data-fairy-editor-session-lock-held", String(state.lockHeld ?? false));
         this.chrome.setDebugAttribute("data-fairy-editor-session-error", state.error || "");
     }

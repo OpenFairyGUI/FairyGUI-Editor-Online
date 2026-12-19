@@ -69,7 +69,7 @@ export function readImageProperties(node: UamDisplayNodeLike): ImageEditableProp
         fillMethod: Number(node.fillMethod || 0),
         fillOrigin: Number(node.fillOrigin || 0),
         fillClockwise: node.fillClockwise !== false,
-        fillAmount: Number(node.fillAmount ?? 100),
+        fillAmount: Number(node.fillAmount ?? 1),
     };
 }
 
@@ -112,6 +112,7 @@ export function readLoaderProperties(node: UamDisplayNodeLike): LoaderEditablePr
         shrinkOnly: Boolean(node.shrinkOnly),
         autoSize: Boolean(node.autoSize),
         useResize: Boolean(node.useResize),
+        showErrorSign: Boolean(node.showErrorSign),
         align: Number(node.align || 0),
         vAlign: Number(node.vAlign || 0),
         frame: Number(node.frame || 0),
@@ -120,7 +121,7 @@ export function readLoaderProperties(node: UamDisplayNodeLike): LoaderEditablePr
         fillMethod: Number(node.fillMethod || 0),
         fillOrigin: Number(node.fillOrigin || 0),
         fillClockwise: node.fillClockwise !== false,
-        fillAmount: Number(node.fillAmount ?? 100),
+        fillAmount: Number(node.fillAmount ?? 1),
         clearOnPublish: Boolean(node.clearOnPublish),
     };
 }

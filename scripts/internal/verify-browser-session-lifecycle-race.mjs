@@ -25,6 +25,10 @@ const backend = await import(pathToFileURL(
 const fidelityStorage = new MemoryBrowserStorage();
 const fidelityProjectPath = resolveAuthoringProjectPath();
 fidelityStorage.importDirectory(path.dirname(fidelityProjectPath));
+fidelityStorage.files.set(
+	'settings/Adaptation.json',
+	new TextEncoder().encode('{broken adaptation json'),
+);
 const fidelityFileSystem = backend.createBackendStorageFileSystem(fidelityStorage);
 const fidelityDocument = await new backend.ProjectReader(fidelityFileSystem).read(path.basename(fidelityProjectPath), {
 	hydrateResourceBytes: true,
@@ -45,6 +49,11 @@ const fidelityRuntime = new backend.BackendRuntime({ fileSystem: fidelityFileSys
 const fidelityOpened = await fidelityRuntime.openSession({ projectPath: '.' });
 assert.equal(fidelityOpened.ok, true, JSON.stringify(fidelityOpened));
 assert.equal(fidelityOpened.data.uamFidelity, 'unsupported');
+assert.equal(fidelityOpened.data.uamFidelityReport?.reason, 'incomplete_read');
+assert(
+	String(fidelityOpened.data.uamFidelityReport?.errorMessage || '').includes('Adaptation.json'),
+	`Expected uamFidelityReport errorMessage to mention Adaptation.json: ${JSON.stringify(fidelityOpened.data.uamFidelityReport)}`,
+);
 const fidelityApplied = await fidelityRuntime.applyTransaction({
 	sessionId: fidelityOpened.data.sessionId,
 	expectedRevision: fidelityOpened.data.revision,
@@ -71,6 +80,7 @@ const fidelitySave = await fidelityRuntime.saveSession({
 });
 assert.equal(fidelitySave.ok, false);
 assert.equal(fidelitySave.error.code, 'uam_fidelity_unsupported');
+assert.equal(fidelitySave.error.fidelityReport?.reason, 'incomplete_read');
 assert.deepEqual(fidelitySave.error.committedPaths ?? [], []);
 assert.deepEqual(fidelityStorage.snapshot(), fidelityBeforeWrites);
 const fidelityMaterialize = await fidelityRuntime.materializeSession({
@@ -81,6 +91,7 @@ const fidelityMaterialize = await fidelityRuntime.materializeSession({
 });
 assert.equal(fidelityMaterialize.ok, false);
 assert.equal(fidelityMaterialize.error.code, 'uam_fidelity_unsupported');
+assert.equal(fidelityMaterialize.error.fidelityReport?.reason, 'incomplete_read');
 assert.deepEqual(fidelityMaterialize.error.committedPaths ?? [], []);
 assert.deepEqual(fidelityStorage.snapshot(), fidelityBeforeWrites);
 await fidelityRuntime.closeSession({ sessionId: fidelityOpened.data.sessionId });
@@ -142,6 +153,39 @@ await fullRuntime.closeSession({ sessionId: fullOpened.data.sessionId });
 const vite = await createServer({ root, appType: 'custom', server: { middlewareMode: true } });
 try {
 	const { BrowserLiveSessionBridge } = await vite.ssrLoadModule('/src/editor/services/BrowserLiveSessionBridge.ts');
+	const { classifyWorkspaceIssue } = await vite.ssrLoadModule('/src/editor/services/BrowserWorkspaceDiagnostics.ts');
+	const fidelityGuidance = classifyWorkspaceIssue({
+		errorMessage: fidelitySave.error.message,
+		workspaceName: 'FidelityFixture',
+		fidelityReport: fidelitySave.error.fidelityReport,
+	});
+	assert.equal(fidelityGuidance?.kind, 'fidelity_unsupported');
+	assert(
+		fidelityGuidance.detail.includes('Adaptation.json'),
+		`Expected fidelity guidance detail to include Adaptation.json: ${fidelityGuidance.detail}`,
+	);
+	const diffGuidance = classifyWorkspaceIssue({
+		workspaceName: 'RoundTripFixture',
+		fidelityReport: {
+			reason: 'round_trip_mismatch',
+			totalDiffCount: 1,
+			diffs: [{
+				path: 'assets/Bag/BagWin.xml',
+				kind: 'file',
+				change: 'modified',
+				line: 12,
+				sourceExcerpt: '<text custom="1"/>',
+				materializedExcerpt: '<text/>',
+			}],
+			truncated: false,
+		},
+	});
+	assert.equal(diffGuidance?.kind, 'fidelity_unsupported');
+	assert(
+		diffGuidance.detail.includes('assets/Bag/BagWin.xml:12')
+			&& diffGuidance.steps.some((step) => step.includes('assets/Bag/BagWin.xml:12')),
+		`Expected round-trip fidelity guidance to surface diff path/line: ${JSON.stringify(diffGuidance)}`,
+	);
 	const unreadableWorkspaceBridge = new BrowserLiveSessionBridge({
 		getAdapter: () => ({ exists: async () => true }),
 		getFairyPath: () => 'UnreadableProject.fairy',
@@ -287,7 +331,6 @@ try {
 			await saveGate;
 			return { ok: true, data: { revision: 7, dirty: false } };
 		},
-		getEvents: () => ({ ok: true, data: { events: [] } }),
 	};
 	const saveBridge = new BrowserLiveSessionBridge();
 	Object.assign(saveBridge, {

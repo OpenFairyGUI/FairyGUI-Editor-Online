@@ -129,6 +129,7 @@ async function main() {
 
 	if (uamProject) {
 		const runtime = new BackendRuntime();
+		const capabilities = runtime.getCapabilities();
 		const opened = runtime.openProjectSession({
 			project: uamProject,
 			canonicalProjectPath: 'memory://fairygui-editor-online-authoring-sample',
@@ -139,7 +140,7 @@ async function main() {
 					ok: true,
 					revision: opened.data.revision,
 					dirty: opened.data.dirty,
-					browserSafe: opened.data.capabilities.manifest.browserSafe,
+					browserSafe: capabilities.ok && capabilities.data.manifest.browserSafe,
 				}
 			: {
 					ok: false,

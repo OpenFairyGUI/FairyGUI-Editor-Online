@@ -157,9 +157,10 @@ const opened = runtime.openProjectSession({
 	canonicalProjectPath: 'memory://verify-openfairygui-backend-browser',
 });
 
+const capabilities = runtime.getCapabilities();
 assert(opened.ok, `openProjectSession failed: ${JSON.stringify(opened)}`);
 assert(
-	opened.data.capabilities.manifest.browserSafe === true,
+	capabilities.ok && capabilities.data.manifest.browserSafe === true,
 	'BackendRuntime did not declare browserSafe capability.',
 );
 
@@ -169,7 +170,11 @@ const applied = await runtime.applyTransaction({
 	operations: [
 		{
 			kind: 'setDisplayNodeProps',
-			selector: baseline.target,
+			selector: {
+				packageId: baseline.target.packageId,
+				componentResourceId: baseline.target.componentResourceId,
+				displayNodeId: baseline.target.displayNodeId,
+			},
 			props: {
 				position: {
 					x: Number(targetNode.position?.x || 0) + 1,

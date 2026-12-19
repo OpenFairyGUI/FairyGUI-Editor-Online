@@ -48,8 +48,12 @@ export function showWorkspaceIssueGuidanceDialog(
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "browserWorkspaceGuidanceDialog";
+    const expandedDetail = guidance.detail.includes("\n") || guidance.detail.length > 110;
+    const detailHeight = expandedDetail ? 104 : 46;
+    const contentHeight = expandedDetail ? 394 : 336;
+    const buttonY = contentHeight - 46;
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(580, 336);
+    content.setSize(580, contentHeight);
     dialog.contentPane = content;
     content.getChild("frame").asLabel.title = guidance.title;
     content.getChild("n1").visible = false;
@@ -89,7 +93,7 @@ export function showWorkspaceIssueGuidanceDialog(
         "#999999",
     );
     detail.singleLine = false;
-    detail.setSize(548, 46);
+    detail.setSize(548, detailHeight);
     detail.tooltips = guidance.detail;
 
     const lifecycle = bindModalDialogLifecycle(dialog, {
@@ -100,7 +104,7 @@ export function showWorkspaceIssueGuidanceDialog(
 
     let actionX = 14;
     if (guidance.actions.canReimport && context.importProject) {
-        const reimport = createInspectorButton(content, "workspaceGuidanceReimport", "重新导入项目…", actionX, 290, 124);
+        const reimport = createInspectorButton(content, "workspaceGuidanceReimport", "重新导入项目…", actionX, buttonY, 124);
         reimport.onClick(context.eventOwner, () => {
             lifecycle.close();
             context.importProject?.();
@@ -108,7 +112,7 @@ export function showWorkspaceIssueGuidanceDialog(
         actionX += 132;
     }
     if (guidance.actions.canRetryConnect && context.retryConnect) {
-        const retry = createInspectorButton(content, "workspaceGuidanceRetry", "重试连接", actionX, 290, 96);
+        const retry = createInspectorButton(content, "workspaceGuidanceRetry", "重试连接", actionX, buttonY, 96);
         retry.onClick(context.eventOwner, () => {
             lifecycle.close();
             context.retryConnect?.();
@@ -116,13 +120,13 @@ export function showWorkspaceIssueGuidanceDialog(
         actionX += 104;
     }
     if (guidance.actions.canSwitchWorkspace && context.openWorkspaces) {
-        const switchWorkspace = createInspectorButton(content, "workspaceGuidanceSwitch", "切换工作区…", actionX, 290, 112);
+        const switchWorkspace = createInspectorButton(content, "workspaceGuidanceSwitch", "切换工作区…", actionX, buttonY, 112);
         switchWorkspace.onClick(context.eventOwner, () => {
             lifecycle.close();
             context.openWorkspaces?.();
         });
     }
-    const closeButton = createInspectorButton(content, "workspaceGuidanceClose", "关闭", 482, 290, 84);
+    const closeButton = createInspectorButton(content, "workspaceGuidanceClose", "关闭", 482, buttonY, 84);
     closeButton.onClick(context.eventOwner, lifecycle.close);
 
     context.setActiveDialog(dialog);

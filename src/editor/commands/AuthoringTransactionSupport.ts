@@ -215,6 +215,7 @@ export interface UamDisplayNodeLike {
     shrinkOnly?: boolean;
     autoSize?: boolean | number;
     useResize?: boolean;
+    showErrorSign?: boolean;
     align?: number;
     vAlign?: number;
     fillMethod?: number;
@@ -281,7 +282,7 @@ export interface UamControllerLike {
     exported?: boolean;
     homePageType?: "default" | "specific" | "branch" | "variable";
     homePage?: string;
-    pages?: Array<{ id?: string; name?: string }>;
+    pages?: Array<{ id?: string; name?: string; remark?: string }>;
     actions?: Array<{
         name?: string;
         actionType?: number;
@@ -300,6 +301,10 @@ export interface UamControllerLike {
 export interface UamTransitionLike {
     name?: string;
     autoPlay?: boolean;
+    autoPlayTimes?: number;
+    autoPlayDelay?: number;
+    options?: number;
+    fps?: number;
     items?: UamTransitionItemLike[];
 }
 
@@ -856,7 +861,12 @@ export function createGearForController(template: UamGearLike, controller: UamCo
         gear.visibleOnPageIds = page?.id ? [page.id] : [];
         return gear;
     }
-    gear.states = page?.id ? [{ pageId: page.id, value: cloneJson(state?.value ?? gear.defaultValue) }] : [];
+    const nextValue = state?.value !== undefined
+        ? cloneJson(state.value)
+        : gear.defaultValue !== undefined
+            ? cloneJson(gear.defaultValue)
+            : null;
+    gear.states = page?.id ? [{ pageId: page.id, value: nextValue }] : [];
     return gear;
 }
 
