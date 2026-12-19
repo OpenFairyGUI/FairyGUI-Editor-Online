@@ -9,10 +9,14 @@ import {
     hasDesktopCanvasDragMoved,
     inferDesktopCanvasColumnCount,
     inferDesktopCanvasSpacing,
+    insertDesktopCanvasPolygonPoint,
+    removeDesktopCanvasPolygonPoint,
+    resolveDesktopCanvasDirectionalResize,
     resolveDesktopCanvasDragPosition,
     resolveDesktopCanvasAlignment,
     resolveDesktopCanvasCustomArrange,
     resolveDesktopCanvasGraphPoint,
+    resolveDesktopCanvasGroupBoundsResize,
     resolveDesktopCanvasRegularPolygonDistance,
     resolveDesktopCanvasGroupRotation,
     resolveDesktopCanvasGroupResize,
@@ -48,6 +52,16 @@ assert.equal(
     resolveDesktopCanvasRegularPolygonDistance({ x: 100, y: 50 }, 100, 100),
     1,
     "Regular-polygon handles must expose a normalized radius from the graph center.",
+);
+assert.equal(
+    resolveDesktopCanvasRegularPolygonDistance({ x: 50, y: 50 }, 200, 100),
+    0,
+    "Non-square regular polygons must use (min(w,h)/2, min(w,h)/2) as center to match FairyGUI GGraph.",
+);
+assert.equal(
+    resolveDesktopCanvasRegularPolygonDistance({ x: 100, y: 50 }, 200, 100),
+    1,
+    "Non-square regular polygons must measure full radius from (radius, radius).",
 );
 assert.deepEqual(
     createDesktopCanvasTransformCommands(commandContext, [
@@ -329,6 +343,129 @@ assert.deepEqual(
         { id: "b", y: 33 },
         { id: "c", y: 46 },
     ],
+);
+
+// Pillar A: 8-way directional resize, Shift/aspect lock, Shift axis lock, single-select & pivotAsAnchor alignment, polygon vertex insert/remove
+assert.deepEqual(
+    resolveDesktopCanvasDragPosition({ x: 40, y: 25 }, { x: 100, y: 80 }, { x: 130, y: 88 }, true),
+    { x: 70, y: 25 },
+    "Shift-locked drag must constrain movement to the dominant horizontal axis.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasDragPosition({ x: 40, y: 25 }, { x: 100, y: 80 }, { x: 106, y: 120 }, true),
+    { x: 40, y: 65 },
+    "Shift-locked drag must constrain movement to the dominant vertical axis.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasDirectionalResize(
+        { x: 100, y: 50, width: 80, height: 40 },
+        "nw",
+        { x: 100, y: 50 },
+        { x: 80, y: 40 },
+    ),
+    { x: 80, y: 40, width: 100, height: 50 },
+    "NW resize handle must shift x/y and expand width/height from the anchored SE corner.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasDirectionalResize(
+        { x: 100, y: 50, width: 80, height: 40 },
+        "n",
+        { x: 140, y: 50 },
+        { x: 165, y: 30 },
+    ),
+    { x: 100, y: 30, width: 80, height: 60 },
+    "Top edge midpoint handle must only resize vertically from the bottom edge.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasDirectionalResize(
+        { x: 100, y: 50, width: 80, height: 40 },
+        "w",
+        { x: 100, y: 70 },
+        { x: 60, y: 95 },
+    ),
+    { x: 60, y: 50, width: 120, height: 40 },
+    "West edge midpoint handle must only resize horizontally from the right edge.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasDirectionalResize(
+        { x: 100, y: 50, width: 100, height: 50 },
+        "se",
+        { x: 200, y: 100 },
+        { x: 240, y: 105 },
+        { keepAspect: true },
+    ),
+    { x: 100, y: 50, width: 140, height: 70 },
+    "Aspect-locked SE resize must preserve original width:height ratio.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasDirectionalResize(
+        { x: 100, y: 50, width: 100, height: 50 },
+        "nw",
+        { x: 100, y: 50 },
+        { x: 60, y: 45 },
+        { keepAspect: true },
+    ),
+    { x: 60, y: 30, width: 140, height: 70 },
+    "Aspect-locked NW resize must keep the SE corner anchored.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasGroupBoundsResize(
+        [{ id: "anchored", x: 150, y: 75, width: 100, height: 50, pivotX: 0.5, pivotY: 0.5, pivotAsAnchor: true }],
+        { x: 100, y: 50, width: 100, height: 50 },
+        { x: 100, y: 50, width: 140, height: 50 },
+    ).map(({ id, x, y, width, height }) => ({ id, x, y, width, height })),
+    [{ id: "anchored", x: 170, y: 75, width: 140, height: 50 }],
+    "Resizing a pivotAsAnchor node from the east edge must shift authoring x to keep the west visual edge pinned.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasAlignment(
+        [{ id: "solo", x: 30, y: 40, width: 100, height: 50 }],
+        "centerX",
+        "solo",
+        { width: 400, height: 300 },
+    ).map(({ id, x, y }) => ({ id, x, y })),
+    [{ id: "solo", x: 150, y: 40 }],
+    "Single-selection alignment must align against the active component canvas bounds.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasAlignment(
+        [{ id: "solo", x: 30, y: 40, width: 100, height: 50 }],
+        "sameWidth",
+        "solo",
+        { width: 400, height: 300 },
+    ).map(({ id, width, height }) => ({ id, width, height })),
+    [{ id: "solo", width: 400, height: 50 }],
+    "Single-selection sameWidth must stretch to the active component canvas width.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasAlignment(
+        [
+            { id: "normal", x: 100, y: 20, width: 40, height: 20 },
+            { id: "anchored", x: 200, y: 60, width: 60, height: 40, pivotX: 0.5, pivotY: 0.5, pivotAsAnchor: true },
+        ],
+        "left",
+        "normal",
+    ).map(({ id, x }) => ({ id, x })),
+    [
+        { id: "normal", x: 100 },
+        { id: "anchored", x: 130 },
+    ],
+    "Alignment with pivotAsAnchor must align visual left edges (100) and convert back to authoring anchor x (130).",
+);
+assert.deepEqual(
+    insertDesktopCanvasPolygonPoint([0, 0, 100, 0, 100, 100], 0),
+    [0, 0, 50, 0, 100, 0, 100, 100],
+    "Inserting a polygon vertex must place the edge midpoint after the selected vertex.",
+);
+assert.deepEqual(
+    removeDesktopCanvasPolygonPoint([0, 0, 50, 0, 100, 0, 100, 100], 1),
+    [0, 0, 100, 0, 100, 100],
+    "Removing a polygon vertex must delete that vertex when more than 3 vertices exist.",
+);
+assert.equal(
+    removeDesktopCanvasPolygonPoint([0, 0, 100, 0, 100, 100], 1),
+    null,
+    "Removing a vertex from a 3-vertex polygon must be rejected.",
 );
 
 console.log(JSON.stringify({

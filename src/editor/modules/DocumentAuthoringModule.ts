@@ -53,6 +53,8 @@ export type DocumentAuthoringEvents = {
     createNode(point: { x: number; y: number }): Promise<boolean>;
     openNode(nodeId: string): void;
     showCanvasContextMenu(): void;
+    emptyDoubleClick(): void;
+    showGraphPointContextMenu(nodeId: string, pointIndex: number, anchor: fgui.GObject): void;
     refreshPreview(): void;
 };
 
@@ -114,6 +116,11 @@ export class EditorDocumentAuthoring {
             createNode: (point) => this.events?.createNode(point) ?? Promise.resolve(false),
             openNode: (nodeId) => this.events?.openNode(nodeId),
             showContextMenu: () => this.events?.showCanvasContextMenu(),
+            emptyDoubleClick: () => this.events?.emptyDoubleClick(),
+            showGraphPointContextMenu: (nodeId, pointIndex, anchor) => (
+                this.events?.showGraphPointContextMenu(nodeId, pointIndex, anchor)
+            ),
+            commitInlineText: (nodeId, text) => this.commitInlineText(nodeId, text),
         });
     }
 
@@ -224,6 +231,10 @@ export class EditorDocumentAuthoring {
             if (!this.sameSelection(selectedIds)) return false;
             const selectedNodes = this.getSelectedNodes();
             if (selectedNodes.length !== selectedIds.length) return false;
+            if (selectedNodes.some((node) => node.locked)) {
+                this.chrome.setStatus("Cannot nudge locked display nodes.");
+                return false;
+            }
             return this.applyPositions(
                 selectedNodes.map((node) => ({ nodeId: node.id, x: node.x + dx, y: node.y + dy })),
                 "keyboard nudge",
@@ -400,7 +411,6 @@ export class EditorDocumentAuthoring {
         if (graph.graphType === 3 && (
             !graph.points
             || !polygonPoints
-            || polygonPoints.length !== graph.points.length
             || polygonPoints.length < 6
             || polygonPoints.length % 2 !== 0
             || polygonPoints.some((value) => !Number.isFinite(value))
@@ -414,7 +424,7 @@ export class EditorDocumentAuthoring {
             ? graph.points!
             : Array.from({ length: graph.sides }, (_, index) => graph.distances?.[index] ?? 1);
         const after = graph.graphType === 3 ? polygonPoints! : regularDistances!;
-        if (after.every((value, index) => value === before[index])) return true;
+        if (before.length === after.length && after.every((value, index) => value === before[index])) return true;
         const command: SetDisplayNodePropsCommand = {
             kind: "setDisplayNodeProps",
             selector: {
@@ -434,7 +444,12 @@ export class EditorDocumentAuthoring {
             `canvas ${graph.graphType === 3 ? "polygon point" : "regular polygon radius"} ${selectedNode.name || selectedNode.id}`,
         )) return false;
         const changedIndex = after.findIndex((value, index) => value !== before[index]);
-        const pointIndex = graph.graphType === 3 ? Math.max(0, Math.floor(changedIndex / 2)) : Math.max(0, changedIndex);
+        const rawPointIndex = graph.graphType === 3
+            ? Math.max(0, Math.floor((changedIndex >= 0 ? changedIndex : after.length - 2) / 2))
+            : Math.max(0, changedIndex);
+        const pointIndex = graph.graphType === 3
+            ? Math.min(polygonPoints!.length / 2 - 1, rawPointIndex)
+            : Math.min(regularDistances!.length - 1, rawPointIndex);
         this.chrome.setDebugAttribute("data-fairy-editor-canvas-interaction", "graph-point");
         this.chrome.setDebugAttribute(
             "data-fairy-editor-canvas-graph-point",
@@ -443,6 +458,42 @@ export class EditorDocumentAuthoring {
                 : `${selectedNode.id}:${pointIndex}:distance=${regularDistances![pointIndex]}`,
         );
         return true;
+    }
+
+    async applyInlineText(nodeId: string, text: string): Promise<boolean> {
+        const selectedPackage = this.getSelectedPackage();
+        const selectedComponent = this.getSelectedComponent();
+        const selectedNode = selectedComponent?.children.find((node) => node.id === nodeId) || null;
+        if (
+            !selectedPackage
+            || !selectedComponent
+            || !selectedNode
+            || selectedNode.locked
+            || (selectedNode.type !== "GTextField"
+                && selectedNode.type !== "GRichTextField"
+                && selectedNode.type !== "GTextInput")
+        ) return false;
+        if (selectedNode.text === text) return true;
+        const command: SetDisplayNodePropsCommand = {
+            kind: "setDisplayNodeProps",
+            selector: {
+                packageId: selectedPackage.id,
+                componentResourceId: selectedComponent.id,
+                displayNodeId: selectedNode.id,
+            },
+            props: { text },
+        };
+        if (!await this.applyCommands(
+            [command],
+            `canvas inline text ${selectedNode.name || selectedNode.id}`,
+        )) return false;
+        this.chrome.setDebugAttribute("data-fairy-editor-canvas-interaction", "inline-text");
+        this.chrome.setDebugAttribute("data-fairy-editor-canvas-inline-text", `${selectedNode.id}:${text}`);
+        return true;
+    }
+
+    private commitInlineText(nodeId: string, text: string): Promise<boolean> {
+        return this.commitSingle(nodeId, () => this.applyInlineText(nodeId, text));
     }
 
     private commitPositions(positions: RuntimePreviewNodePosition[]): Promise<boolean> {

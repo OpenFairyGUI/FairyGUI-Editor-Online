@@ -22,7 +22,11 @@ import {
 import { readBrowserWorkspaceQuarantine } from "./runtime/BrowserWorkspaceRegistry";
 import { inspectBrowserStorageQuota } from "./services/BrowserWorkspaceDiagnostics";
 import type { ExportedControllerDefinition } from "./dialogs/ComponentInstancePropertyEditors";
-import { showPreferencesDialog as openPreferencesDialog } from "./dialogs/PreferencesDialog";
+import {
+    showHotKeyDefineDialog,
+    showPreferencesDialog as openPreferencesDialog,
+} from "./dialogs/PreferencesDialog";
+import type { ProjectSettingsTabId } from "./runtime/ProjectSettingsQuickPresets";
 import {
     showProjectSettingsEditor as openProjectSettingsEditor,
     showStringsFunctionDialog as openStringsFunctionDialog,
@@ -57,6 +61,8 @@ import {
 } from "./runtime/BrowserWorkspaceRegistry";
 import {
     getDesktopCanvasNudge,
+    insertDesktopCanvasPolygonPoint,
+    removeDesktopCanvasPolygonPoint,
 } from "./runtime/DesktopCanvasInteraction";
 import {
     appendDesktopConsoleEntry,
@@ -96,9 +102,13 @@ import {
     openBrowserColorPicker,
     setActionEnabled as setEditorFormActionEnabled,
 } from "./ui/EditorFormControls";
-import {
+import type {
     EditorConsoleItem,
 } from "./ui/EditorUiExtensions";
+import {
+    findEditorResourceDropTarget,
+    setEditorResourceUrlResolver,
+} from "./runtime/EditorResourceInputBridge";
 import {
     EditorMenuController,
     type EditorMenuCommand,
@@ -173,6 +183,7 @@ export class EditorShell {
     private readonly unbindDisplayListAuthoring: () => void;
     private readonly editorMenus: EditorMenuController;
     private hierarchyKeyboardActive = false;
+    private libraryKeyboardActive = false;
     private readonly treeInteraction: EditorProjectExplorer["treeInteraction"];
     private desktopSnapEnabled = false;
     private canvasSettings: RuntimePreviewCanvasSettings = {
@@ -257,10 +268,12 @@ export class EditorShell {
             runtimePackageLoaded: (result) => this.onRuntimePreviewPackageLoad(result),
             previewViewChanged: (zoom, panX, panY) => this.onPreviewViewChanged(zoom, panX, panY),
             createNode: (point) => this.placeDesktopPrimitive(point),
-            openNode: (nodeId) => {
-                this.openSelectedGroup(nodeId) || this.openReferencedComponent(nodeId);
-            },
+            openNode: (nodeId) => this.openCanvasNode(nodeId),
             showCanvasContextMenu: () => this.editorMenus.showCanvasContextMenu(),
+            emptyDoubleClick: () => this.onCanvasEmptyDoubleClick(),
+            showGraphPointContextMenu: (nodeId, pointIndex, anchor) => (
+                this.showGraphPointContextMenu(nodeId, pointIndex, anchor)
+            ),
             refreshPreview: () => this.populatePreviewFromSnapshot(),
         });
         this.holder = chrome.holder;
@@ -285,6 +298,25 @@ export class EditorShell {
             showLibraryContextMenu: (cell, data) => this.showLibraryContextMenu(cell, data),
             showHierarchyContextMenu: (cell, data) => this.showHierarchyContextMenu(cell, data),
             openLibraryItem: (data) => this.openLibraryItem(data),
+            openHierarchyNode: (data) => {
+                this.openSelectedGroup(data.nodeId) || this.openReferencedComponent(data.nodeId);
+            },
+            applyLibraryFolderMove: async (selectors, toPath) => {
+                await this.resourceAuthoring.moveResourcesToPath(selectors, toPath);
+            },
+            resolveExternalLibraryDropTarget: (stageX, stageY, data) => {
+                const hit = findEditorResourceDropTarget(stageX, stageY);
+                if (!hit) return null;
+                const resourceId = data.kind === "component" ? data.componentId : data.resourceId;
+                const url = getProjectResourceUrl({ packageId: data.packageId, resourceId });
+                return {
+                    bounds: hit.bounds,
+                    apply: () => {
+                        hit.target.applyDroppedResourceUrl(url);
+                        this.setStatus(`已将资源 URL 填入输入框：${url}`);
+                    },
+                };
+            },
             getComponentPreviewEnabled: () => this.editorPreferences.componentPreviewEnabled,
             setComponentPreviewEnabled: (enabled) => this.updateEditorPreferences({
                 ...this.editorPreferences,
@@ -463,7 +495,9 @@ export class EditorShell {
                 setActiveDialog: (dialog) => { this.authoringJsonDialog = dialog; },
                 setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
                 setStatus: (message) => this.setStatus(message),
-                importProject: () => this.runEditorAction("workspace:importProject"),
+                importProject: this.chrome.hasAction("workspace:importProject")
+                    ? () => this.runEditorAction("workspace:importProject")
+                    : undefined,
                 openWorkspaces: () => this.showBrowserWorkspaceSelector(),
                 retryConnect: () => void this.workspaceLifecycle.initialize(),
                 eventOwner: this,
@@ -477,6 +511,7 @@ export class EditorShell {
         this.registerEditorActions();
         this.bindActions();
         this.configureToolbarCapabilities();
+        setEditorResourceUrlResolver((url) => this.describeResourceUrl(url));
         this.layout();
         void this.workspaceLifecycle.initialize();
 
@@ -506,6 +541,7 @@ export class EditorShell {
         this.unbindTimeline();
         this.unbindAuthoringDialogs();
         this.unbindActions();
+        setEditorResourceUrlResolver(null);
         disposePopupMenu(this.actionMenu);
         this.actionMenu = null;
         this.publishedTest.dispose();
@@ -620,6 +656,7 @@ export class EditorShell {
     }
 
     private updateEditorPreferences(preferences: EditorPreferences): void {
+        const previewChanged = this.editorPreferences.componentPreviewEnabled !== preferences.componentPreviewEnabled;
         this.editorPreferences = preferences;
         try {
             localStorage.setItem(EDITOR_PREFERENCES_STORAGE_KEY, JSON.stringify(preferences));
@@ -627,6 +664,7 @@ export class EditorShell {
             // Preferences persistence is optional and must not block authoring.
         }
         this.applyEditorPreferences();
+        if (previewChanged) this.projectExplorer.resourcePreview.refreshComponentPreview();
         this.layout();
         this.setStatus("Editor preferences saved in this browser.");
     }
@@ -663,9 +701,10 @@ export class EditorShell {
         this.startScene.getChild("n5").asRichTextField.text = "[url=open_folder]从文件夹导入...[/url]";
 
         const viewScale = this.toolbar.getChild("viewScale").asComboBox;
-        viewScale.items = ["50%", "75%", "100%", "125%", "150%", "200%"];
-        viewScale.values = ["0.5", "0.75", "1", "1.25", "1.5", "2"];
-        viewScale.selectedIndex = 2;
+        viewScale.items = ["25%", "33%", "50%", "75%", "100%", "125%", "150%", "200%", "300%", "400%", "800%"];
+        viewScale.values = ["0.25", "0.33", "0.5", "0.75", "1", "1.25", "1.5", "2", "3", "4", "8"];
+        viewScale.selectedIndex = 4;
+        viewScale.tooltips = "画布缩放 (Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+1)";
 
         this.refreshToolbarSettingsSelectors();
         this.toolbar.getController("test").selectedIndex = 0;
@@ -692,7 +731,7 @@ export class EditorShell {
         this.setDebugAttribute("data-fairy-editor-languages", lang.values.join(","));
     }
 
-    private openProjectSettingsDialog(): void {
+    private openProjectSettingsDialog(initialTab: ProjectSettingsTabId = "basic"): void {
         openProjectSettingsEditor({
             getWorkingProject: () => this.liveSessionBridge.getWorkingProject(),
             getActiveDialog: () => this.authoringJsonDialog,
@@ -714,6 +753,8 @@ export class EditorShell {
                 });
             },
             setStatus: (message) => this.setStatus(message),
+            setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
+            initialTab,
             eventOwner: this,
         });
     }
@@ -806,6 +847,8 @@ export class EditorShell {
         this.toolbar.getChild("tbImport").visible = false;
         this.toolbar.getChild("tbSaveAll").visible = false;
         this.toolbar.getChild("tbPublish").visible = false;
+        const publishDesc = this.toolbar.getChild("tbPublishDesc");
+        if (publishDesc) publishDesc.visible = false;
         this.toolbar.getChild("tbPublishSettings").visible = false;
         this.toolbar.getChild("tbTest").visible = true;
     }
@@ -1276,10 +1319,88 @@ export class EditorShell {
         this.runtimePreview.applyDisplayNodeState(selectedNode);
     }
 
+    private openCanvasNode(nodeId: string): void {
+        if (this.openSelectedGroup(nodeId) || this.openReferencedComponent(nodeId)) return;
+        const node = this.getSelectedComponent()?.children.find((candidate) => candidate.id === nodeId);
+        if (!node || node.locked) return;
+        if (node.type === "GTextField" || node.type === "GRichTextField" || node.type === "GTextInput") {
+            if (this.runtimePreview.startInlineTextEdit(node.id)) {
+                this.setDebugAttribute("data-fairy-editor-canvas-inline-text-active", node.id);
+                this.setStatus(`正在内联编辑文本 ${node.name || node.id}（Enter 提交 / Escape 取消）。`);
+            }
+            return;
+        }
+        if (
+            node.type === "GGraph"
+            && (node.graphProperties?.graphType === 3 || node.graphProperties?.graphType === 4)
+        ) {
+            this.runtimePreview.setGraphPointEditing(true);
+            this.setDebugAttribute("data-fairy-editor-graph-point-editing", `active:${node.id}`);
+            this.setStatus("已进入多边形路径编辑：拖拽顶点、右键增删顶点，双击空白处退出。");
+        }
+    }
+
+    private onCanvasEmptyDoubleClick(): void {
+        if (this.runtimePreview.cancelGraphPointEditing()) {
+            this.setDebugAttribute("data-fairy-editor-graph-point-editing", "inactive");
+            this.setStatus("Polygon point editing exited.");
+            return;
+        }
+        if (this.getActiveGroupPath().length > 0) {
+            this.closeSelectedGroup();
+        }
+    }
+
+    private showGraphPointContextMenu(nodeId: string, pointIndex: number, anchor: fgui.GObject): void {
+        const node = this.getSelectedComponent()?.children.find((candidate) => candidate.id === nodeId);
+        const graph = node?.graphProperties;
+        if (!node || !graph || (graph.graphType !== 3 && graph.graphType !== 4)) return;
+        const menu = this.createActionMenu();
+        if (graph.graphType === 3 && graph.points && graph.points.length >= 6) {
+            this.addMenuItem(menu, "desktopMenuInsertPolygonPoint", "在此顶点后插入顶点", () => {
+                const nextPoints = insertDesktopCanvasPolygonPoint(graph.points!, pointIndex);
+                void this.enqueueAuthoringOperation(() => this.documentAuthoring.applyGraphPoints({
+                    nodeId,
+                    points: nextPoints,
+                    distances: null,
+                }));
+            });
+            const removeItem = this.addMenuItem(menu, "desktopMenuRemovePolygonPoint", "删除此顶点", () => {
+                const nextPoints = removeDesktopCanvasPolygonPoint(graph.points!, pointIndex);
+                if (!nextPoints) return;
+                void this.enqueueAuthoringOperation(() => this.documentAuthoring.applyGraphPoints({
+                    nodeId,
+                    points: nextPoints,
+                    distances: null,
+                }));
+            });
+            setEditorFormActionEnabled(removeItem, graph.points.length >= 8);
+            menu.addSeperator();
+        } else if (graph.graphType === 4) {
+            this.addMenuItem(menu, "desktopMenuResetPolygonDistances", "重置全部顶点距离为 1", () => {
+                const nextDistances = Array.from({ length: Math.max(3, graph.sides) }, () => 1);
+                void this.enqueueAuthoringOperation(() => this.documentAuthoring.applyGraphPoints({
+                    nodeId,
+                    points: null,
+                    distances: nextDistances,
+                }));
+            });
+            menu.addSeperator();
+        }
+        this.addMenuItem(menu, "desktopMenuExitVertexEdit", "退出路径编辑", () => {
+            this.onCanvasEmptyDoubleClick();
+        });
+        this.showActionMenu(menu, anchor, "graph-point", `顶点 #${pointIndex + 1} 菜单已打开。`);
+    }
+
     private onPreviewViewChanged(zoom: number, panX: number, panY: number): void {
         const combo = this.toolbar.getChild("viewScale").asComboBox;
         const index = combo.values.indexOf(String(zoom));
-        if (index >= 0 && combo.selectedIndex !== index) combo.selectedIndex = index;
+        if (index >= 0) {
+            if (combo.selectedIndex !== index) combo.selectedIndex = index;
+        } else {
+            combo.text = `${Math.round(zoom * 100)}%`;
+        }
     }
 
     private enqueueAuthoringOperation(task: () => Promise<boolean>): Promise<boolean>;
@@ -1397,10 +1518,11 @@ export class EditorShell {
         register(["library:refresh"], () => { void this.refreshProjectSnapshot(); });
         register(["menu:file", "workspace:showPanel"], () => this.showBrowserWorkspaceSelector());
         register(["menu:resource"], () => this.showSelectedResourceInspector());
-        register(["menu:tools"], () => this.openProjectSettingsDialog());
+        register(["menu:tools"], () => this.openProjectSettingsDialog("basic"));
         register(["menu:view", "hierarchy:expand"], () => this.projectExplorer.toggleHierarchyExpansion());
         register(["toolbar:canvasSettings"], () => this.showCanvasSettings());
-        register(["toolbar:branchSettings", "toolbar:languageSettings"], () => this.openProjectSettingsDialog());
+        register(["toolbar:branchSettings"], () => this.openProjectSettingsDialog("branch"));
+        register(["toolbar:languageSettings"], () => this.openProjectSettingsDialog("i18n"));
         register(["toolbar:test"], () => this.publishedTest.start());
         register(["toolbar:stopTest"], () => this.publishedTest.stop());
         register(["toolbar:reloadTest"], () => this.publishedTest.reload());
@@ -1465,7 +1587,7 @@ export class EditorShell {
         }
         this.listenEvent(this.panels.library.getChild("listView"), Laya.Event.RIGHT_MOUSE_DOWN, this.onLibraryBackgroundRightClick);
         this.listenEvent(this.panels.library.getChild("treeView"), Laya.Event.RIGHT_MOUSE_DOWN, this.onLibraryBackgroundRightClick);
-        this.listenClick(this.testView.getChild("contentScaler"), this.openProjectSettingsDialog);
+        this.listenClick(this.testView.getChild("contentScaler"), this.openProjectSettingsDialog, ["adaptation"]);
         this.listenEvent(this.panels.hierarchy.getChild("list"), fgui.Events.CLICK_ITEM, this.onHierarchyItemClick);
         this.bindStartSceneLinks();
     }
@@ -1510,6 +1632,14 @@ export class EditorShell {
         this.hierarchyKeyboardActive = Boolean(
             object && (object === this.panels.hierarchy || this.panels.hierarchy.isAncestorOf(object)),
         );
+        this.libraryKeyboardActive = Boolean(
+            object && (
+                object === this.panels.library
+                || this.panels.library.isAncestorOf(object)
+                || object === this.favoritesView
+                || this.favoritesView.isAncestorOf(object)
+            ),
+        );
         const timelineKeyboardActive = Boolean(
             object && (object === this.timelineView || this.timelineView.isAncestorOf(object)),
         );
@@ -1529,6 +1659,7 @@ export class EditorShell {
         this.setDebugAttribute("data-fairy-editor-focus", fgui.GRoot.inst.focus?.name || "");
         if (fgui.GRoot.inst.focus instanceof fgui.GTextInput) return;
         if (fgui.GRoot.inst.hasModalWindow) return;
+        if (this.handleLibraryKey(event)) return;
         if (this.handleHierarchyKey(event)) return;
 
         const preferenceShortcut = resolveEditorShortcut(event, this.editorPreferences);
@@ -1543,6 +1674,54 @@ export class EditorShell {
         }
         if (this.handleTimelineKey(event)) return;
         this.handleCanvasKey(event);
+    }
+
+    private handleLibraryKey(event: Laya.Event): boolean {
+        if (!this.libraryKeyboardActive || event.ctrlKey || event.metaKey || event.altKey) return false;
+        const selection = this.libraryController.getInspectorSelection();
+        const selectedResources = this.libraryController.getSelectedResourceSelectors(this.leftTopPanelMode);
+        if (event.key === "F2") {
+            event.preventDefault();
+            if (selection?.kind === "folder") {
+                void this.resourceAuthoring.renameSelectedResourceFolder();
+            } else if (selection?.kind === "resource" || selectedResources.length === 1) {
+                void this.resourceAuthoring.applyAuthoringResourceRename();
+            } else if (this.libraryController.packageId) {
+                void this.resourceAuthoring.applyAuthoringPackageRename();
+            }
+            return true;
+        }
+        if (event.key === "Delete") {
+            event.preventDefault();
+            if (selectedResources.length > 1) {
+                this.resourceAuthoring.removeSelectedResources(selectedResources);
+            } else if (selection?.kind === "folder") {
+                this.resourceAuthoring.removeSelectedResourceFolder();
+            } else {
+                const resource = this.getSelectedResource();
+                if (!resource) return false;
+                if (resource.type === "Component") this.requestAuthoringRemoveComponent();
+                else if (resource.type === "MiscResource") this.resourceAuthoring.requestAuthoringRemoveBinaryResource();
+                else this.resourceAuthoring.requestAuthoringRemoveAssetResource();
+            }
+            return true;
+        }
+        if (event.key === "Enter") {
+            event.preventDefault();
+            if (selection?.kind === "folder") {
+                this.libraryController.setFolderPath(selection.packageId, selection.path);
+                this.projectExplorer.populateLibrary();
+                return true;
+            }
+            const resource = this.getSelectedResource();
+            const pkg = this.getSelectedPackage();
+            if (!resource || !pkg) return false;
+            this.openLibraryItem(resource.type === "Component"
+                ? { kind: "component", packageId: pkg.id, componentId: resource.id }
+                : { kind: "resource", packageId: pkg.id, resourceId: resource.id });
+            return true;
+        }
+        return false;
     }
 
     private handleHierarchyKey(event: Laya.Event): boolean {
@@ -1601,9 +1780,9 @@ export class EditorShell {
     private handleModifiedEditorKey(event: Laya.Event): void {
         const key = event.key.toLowerCase();
         const canvasFocused = this.runtimePreview.hasCanvasFocus();
-        if (canvasFocused && (key === "=" || key === "+" || key === "-" || key === "0")) {
+        if (canvasFocused && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
             event.preventDefault();
-            if (key === "0") this.runtimePreview.resetView();
+            if (key === "0" || key === "1") this.runtimePreview.resetView();
             else this.runtimePreview.adjustZoom(key === "-" ? 0.8 : 1.25);
             const view = this.runtimePreview.getViewState();
             this.setStatus(`Canvas view ${Math.round(view.zoom * 100)}% pan ${view.panX},${view.panY}.`);
@@ -1776,12 +1955,16 @@ export class EditorShell {
         }
 
         if (link === "open" || link === "import_project") {
-            this.runEditorAction("workspace:importProject");
+            if (!this.runEditorAction("workspace:importProject")) {
+                this.setStatus("当前产品组合未启用项目导入能力。");
+            }
             return;
         }
 
         if (link === "open_folder") {
-            this.runEditorAction("workspace:importProjectDirectory");
+            if (!this.runEditorAction("workspace:importProjectDirectory")) {
+                this.setStatus("当前产品组合未启用文件夹导入能力。");
+            }
             return;
         }
 
@@ -2019,13 +2202,17 @@ export class EditorShell {
     }
 
     private requestEditorShortcut(id: EditorShortcutId, current: string): Promise<string | null> {
-        return this.authoringDialogs.requestTextInput(
-            "desktopShortcutInputDialog",
-            "编辑快捷键",
-            `请输入 ${id} 的快捷键（例如 Ctrl+F）；留空可取消分配。`,
+        const entry = EDITOR_SHORTCUTS.find((candidate) => candidate.id === id);
+        return showHotKeyDefineDialog({
+            id,
+            label: entry?.label || id,
             current,
-            "应用",
-        );
+            defaultShortcut: entry?.defaultShortcut || "",
+            preferences: this.editorPreferences,
+            setStatus: (message) => this.setStatus(message),
+            setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
+            eventOwner: this,
+        });
     }
 
     private showHelpMenu(anchor: fgui.GObject): void {
@@ -2142,6 +2329,8 @@ export class EditorShell {
 
     private showStartScene(): void {
         this.populateStartSceneRecentWorkspaces();
+        this.startScene.getChild("n4").visible = this.chrome.hasAction("workspace:importProject");
+        this.startScene.getChild("n5").visible = this.chrome.hasAction("workspace:importProjectDirectory");
         this.mainView.getController("start").selectedIndex = 1;
         this.startScene.visible = true;
         this.layout();
@@ -2281,7 +2470,8 @@ export class EditorShell {
     private onToolbarViewScaleChanged(): void {
         const zoom = Number(this.toolbar.getChild("viewScale").asComboBox.value);
         if (!Number.isFinite(zoom) || zoom <= 0) return;
-        this.runtimePreview.setViewState(zoom, 0, 0);
+        const view = this.runtimePreview.getViewState();
+        this.runtimePreview.setViewState(zoom, view.panX, view.panY);
     }
 
     private openLibraryItem(data: Extract<LibraryItemData, { kind: "component" | "resource" }>): void {
@@ -2357,6 +2547,7 @@ export class EditorShell {
 
         if (data.kind === "package") {
             this.libraryPackageId = data.packageId;
+            this.libraryController.setFolderPath(data.packageId, null);
             this.clearResourceSelection();
             const selectedPackage = this.projectSnapshot?.packages.find((pkg) => pkg.id === data.packageId) || null;
             this.projectExplorer.populateLibrary();
@@ -2385,12 +2576,14 @@ export class EditorShell {
 
         if (data.kind === "folder") {
             this.libraryPackageId = data.packageId;
+            this.libraryController.setFolderPath(data.packageId, data.path);
             this.libraryController.setInspectorSelection({
                 kind: "folder",
                 packageId: data.packageId,
                 branch: data.branch,
                 path: data.path,
             });
+            this.projectExplorer.populateLibrary();
             this.renderResourceFolderInspector(this.getSelectedResourceFolder());
             this.setTransientStatus(`Resource folder selected: ${data.path}.`);
             return;
@@ -2413,22 +2606,34 @@ export class EditorShell {
         const data = itemObject.treeNode ? (itemObject.treeNode.data as HierarchyItemData | null) : null;
         if (!data) return;
 
+        const tree = this.panels.hierarchy.getChild("list").asTree;
+        const selectedNodeIds = [...new Set(tree.getSelection().flatMap((index) => {
+            const item = tree.getChildAt(index);
+            const itemData = item?.treeNode?.data as HierarchyItemData | null;
+            return itemData && itemData.componentId === data.componentId ? [itemData.nodeId] : [];
+        }))];
+        const primaryNodeId = selectedNodeIds.includes(data.nodeId)
+            ? data.nodeId
+            : selectedNodeIds[selectedNodeIds.length - 1] || "";
         this.documentAuthoring.setActiveSelection(
             this.selectedPackageId,
             data.componentId,
-            [data.nodeId],
-            data.nodeId,
+            selectedNodeIds,
+            primaryNodeId,
         );
         this.clearResourceSelection();
+        this.projectExplorer.syncHierarchyToolbarState();
         this.populateInspectorFromSnapshot();
         this.runtimePreview.selectNodes(this.selectedDisplayNodeIds, this.selectedDisplayNodeId);
         this.layoutInspectorLines();
         const selectedNode = this.getSelectedDisplayNode();
         const selectedComponent = this.getSelectedComponent();
         this.setTransientStatus(
-            selectedNode
-                ? `Display node selected: ${selectedNode.name || selectedNode.id}.`
-                : `Component selected: ${selectedComponent ? selectedComponent.name : data.componentId}.`,
+            this.selectedDisplayNodeIds.length > 1
+                ? `${this.selectedDisplayNodeIds.length} display nodes selected; primary ${selectedNode?.name || selectedNode?.id || "-"}.`
+                : selectedNode
+                    ? `Display node selected: ${selectedNode.name || selectedNode.id}.`
+                    : `Component selected: ${selectedComponent ? selectedComponent.name : data.componentId}.`,
         );
     }
 
@@ -2559,7 +2764,9 @@ export class EditorShell {
             activeId: this.workspaceLifecycle.registry.activeId,
             select: (entry) => void this.workspaceLifecycle.switch(entry),
             create: () => void this.createBrowserWorkspace(),
-            importProject: () => this.runEditorAction("workspace:importProject"),
+            importProject: this.chrome.hasAction("workspace:importProject")
+                ? () => this.runEditorAction("workspace:importProject")
+                : undefined,
             getStorageQuota: async () => {
                 const storageState = await this.projectStorage.getState().catch(() => null);
                 return inspectBrowserStorageQuota(storageState?.kind || "");
@@ -2766,6 +2973,19 @@ export class EditorShell {
     private findResource(packageId: string, resourceId: string): ProjectSnapshotResource | null {
         const pkg = this.projectSnapshot?.packages.find((candidate) => candidate.id === packageId);
         return pkg?.resources.find((resource) => resource.id === resourceId) || null;
+    }
+
+    private describeResourceUrl(url: string): { label: string; tooltip: string } | null {
+        const match = /^ui:\/\/([a-z0-9]{8})(.+)$/i.exec(url.trim());
+        if (!match || !this.projectSnapshot) return null;
+        const pkg = this.projectSnapshot.packages.find((candidate) => candidate.id === match[1]);
+        const resource = pkg?.resources.find((candidate) => candidate.id === match[2]);
+        if (!pkg || !resource) return null;
+        const label = `${pkg.name}/${resource.name || resource.id}`;
+        return {
+            label,
+            tooltip: `${label} (${resource.type}) · ${url}`,
+        };
     }
 
 }

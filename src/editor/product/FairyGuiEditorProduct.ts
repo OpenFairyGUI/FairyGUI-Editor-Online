@@ -17,6 +17,39 @@ export {
     EDITOR_SHELL_MODULE_ID,
 } from "./FairyGuiEditorCoreProduct";
 
+export interface FairyGuiEditorProductFeatures {
+    fairyPackageImport?: boolean;
+    fairyPackageExport?: boolean;
+    workspaceImport?: boolean;
+    workspaceExport?: boolean;
+    runtimePublish?: boolean;
+    browserPlugins?: boolean;
+    resourceHealth?: boolean;
+}
+
+export function createFairyGuiEditorProductModulesForFeatures(
+    features: FairyGuiEditorProductFeatures,
+): EditorModule<FairyGuiEditorWorkbenchHost>[] {
+    const modules: EditorModule<FairyGuiEditorWorkbenchHost>[] = [
+        ...createFairyGuiEditorCoreModules(),
+    ];
+    if (features.fairyPackageImport) modules.push(createFairyPackageImportModule());
+    if (features.fairyPackageExport) modules.push(createFairyPackageExportModule());
+    if (features.workspaceImport) modules.push(createWorkspaceImportModule());
+    if (features.workspaceExport) modules.push(createWorkspaceExportModule());
+    if (features.runtimePublish) modules.push(createRuntimePublishModule());
+    if (features.browserPlugins) modules.push(createBrowserPluginsModule());
+    if (features.resourceHealth) modules.push(createResourceHealthModule());
+    return modules;
+}
+
+export function createFairyGuiEditorTrimmedModules(): EditorModule<FairyGuiEditorWorkbenchHost>[] {
+    return createFairyGuiEditorProductModulesForFeatures({
+        workspaceImport: true,
+        runtimePublish: true,
+    });
+}
+
 export function createFairyGuiEditorProductModules(): EditorModule<FairyGuiEditorWorkbenchHost>[] {
     return [
         ...createFairyGuiEditorCoreModules(),
@@ -30,8 +63,15 @@ export function createFairyGuiEditorProductModules(): EditorModule<FairyGuiEdito
     ];
 }
 
-export function createFairyGuiEditorWorkbench(mainView: fgui.GComponent): EditorWorkbench<FairyGuiEditorWorkbenchHost> {
+export function createFairyGuiEditorWorkbenchFromModules(
+    mainView: fgui.GComponent,
+    modules: EditorModule<FairyGuiEditorWorkbenchHost>[],
+): EditorWorkbench<FairyGuiEditorWorkbenchHost> {
     const workbench = new EditorWorkbench<FairyGuiEditorWorkbenchHost>({ mainView });
-    workbench.install(createFairyGuiEditorProductModules());
+    workbench.install(modules);
     return workbench;
+}
+
+export function createFairyGuiEditorWorkbench(mainView: fgui.GComponent): EditorWorkbench<FairyGuiEditorWorkbenchHost> {
+    return createFairyGuiEditorWorkbenchFromModules(mainView, createFairyGuiEditorProductModules());
 }

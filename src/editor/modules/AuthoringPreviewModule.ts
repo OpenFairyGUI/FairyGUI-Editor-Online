@@ -30,6 +30,9 @@ export type AuthoringPreviewEvents = {
     createNode(point: { x: number; y: number }): Promise<boolean>;
     openNode(nodeId: string): void;
     showContextMenu(): void;
+    emptyDoubleClick(): void;
+    showGraphPointContextMenu(nodeId: string, pointIndex: number, anchor: fgui.GObject): void;
+    commitInlineText(nodeId: string, text: string): Promise<boolean>;
 };
 
 export class EditorAuthoringPreview {
@@ -67,6 +70,15 @@ export class EditorAuthoringPreview {
             (point) => this.events?.createNode(point) ?? Promise.resolve(false),
             (nodeId) => this.events?.openNode(nodeId),
             () => this.events?.showContextMenu(),
+            {
+                onEmptyDoubleClick: () => this.events?.emptyDoubleClick(),
+                onGraphPointContextMenu: (nodeId, pointIndex, anchor) => (
+                    this.events?.showGraphPointContextMenu(nodeId, pointIndex, anchor)
+                ),
+                onCommitInlineText: (nodeId, text) => (
+                    this.events?.commitInlineText(nodeId, text) ?? Promise.resolve(false)
+                ),
+            },
         );
     }
 

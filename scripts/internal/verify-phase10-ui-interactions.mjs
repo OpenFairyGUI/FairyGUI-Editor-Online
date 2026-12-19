@@ -198,28 +198,28 @@ for (const snippet of [
     '"ImagePropsPanel"',
     '"MovieClipPropsPanel"',
     "outlineSoftness",
-]) assert(`${editorShell}\n${textGraphPropertyEditorSource}`.includes(snippet), `Missing OpenFairyGUI 0.2.4 display property wiring: ${snippet}`);
+]) assert(`${editorShell}\n${textGraphPropertyEditorSource}`.includes(snippet), `Missing OpenFairyGUI 0.10.0 display property wiring: ${snippet}`);
 for (const snippet of [
     'scrollBarDisplay.selectedIndex = current.scrollBarDisplay',
     '["No", "Click", "Double click"]',
-]) assert(listPropertyEditorSource.includes(snippet), `Missing OpenFairyGUI 0.2.4 list/tree property wiring: ${snippet}`);
+]) assert(listPropertyEditorSource.includes(snippet), `Missing OpenFairyGUI 0.10.0 list/tree property wiring: ${snippet}`);
 for (const snippet of [
     'setLabel("sound", initial.sound)',
     'direction.selectedIndex = initial.popupDirection',
     'titleColor: panel.getChild("titleColorSet")',
-]) assert(componentInstanceEditorSource.includes(snippet), `Missing OpenFairyGUI 0.2.4 component instance wiring: ${snippet}`);
+]) assert(componentInstanceEditorSource.includes(snippet), `Missing OpenFairyGUI 0.10.0 component instance wiring: ${snippet}`);
 for (const snippet of [
     'designPanel.getChild("src")',
     'designImageForTest:',
     'pageController:',
     'showSound:',
     'hideSound:',
-]) assert(componentPropertyEditorSource.includes(snippet), `Missing OpenFairyGUI 0.2.4 component property wiring: ${snippet}`);
+]) assert(componentPropertyEditorSource.includes(snippet), `Missing OpenFairyGUI 0.10.0 component property wiring: ${snippet}`);
 for (const snippet of [
     "setResourceFolderAtlas",
     '"FolderPropertyDialog"',
     '"resourceFolder:atlas"',
-]) assert(`${editorCommandSource}\n${resourceAuthoringControllerSource}\n${editorShell}`.includes(snippet), `Missing OpenFairyGUI 0.2.4 resource-folder Atlas wiring: ${snippet}`);
+]) assert(`${editorCommandSource}\n${resourceAuthoringControllerSource}\n${editorShell}`.includes(snippet), `Missing OpenFairyGUI 0.10.0 resource-folder Atlas wiring: ${snippet}`);
 assert(runtimePreview.includes("setGraphPointEditing(enabled: boolean"));
 assert(runtimePreview.includes("resolveDesktopCanvasRegularPolygonDistance"));
 assert.deepEqual(
@@ -583,7 +583,22 @@ const languageProject = {
                     },
                     { kind: "textInput", id: "n2", name: "input", text: "Draft", promptText: "Name", autoClearText: true },
                     { kind: "list", id: "n3", name: "list", listItems: [{ title: "One", selectedTitle: "Chosen" }] },
-                    { kind: "component", id: "n4", name: "label", instanceProperties: { extensionType: "Label", title: "Caption", promptText: "Prompt" } },
+                    {
+                        kind: "component",
+                        id: "n4",
+                        name: "label",
+                        instanceProperties: {
+                            extensionType: "Label",
+                            title: "Caption",
+                            inputSettings: {
+                                promptText: "Prompt",
+                                restrict: null,
+                                maxLength: 0,
+                                keyboardType: 0,
+                                password: false,
+                            },
+                        },
+                    },
                     { kind: "button", id: "n5", name: "button", title: "Accept", selectedTitle: "Accepted" },
                     { kind: "comboBox", id: "n6", name: "combo", title: "Mode", items: ["Easy", "Hard"] },
                 ],
@@ -1634,8 +1649,12 @@ for (const snippet of [
     "state.items.map",
     "onResizeHandleMouseDown",
     "commitNodeResize",
-    "resolveDesktopCanvasResize",
-    "resolveDesktopCanvasGroupResize",
+    "resolveDesktopCanvasDirectionalResize",
+    "resolveDesktopCanvasGroupBoundsResize",
+    "RESIZE_HANDLE_SPECS",
+    "onStageMouseWheel",
+    "EditingVerticesBar",
+    "startInlineTextEdit",
     "onRotateHandleMouseDown",
     "commitNodeRotation",
     "resolveDesktopCanvasRotation",
@@ -2243,6 +2262,84 @@ for (const snippet of [
     assert(editorShell.includes(snippet), `Missing Project Settings or browser asset-format wiring: ${snippet}`);
 }
 
+assert(!editorShell.includes("window.prompt("), "Editor UI must not leak browser window.prompt dialogs.");
+assert(!editorShell.includes("window.confirm("), "Editor UI must not leak browser window.confirm dialogs.");
+assert(editorShellSource.includes('getChild("tbPublishDesc")'), "Unused tbPublishDesc toolbar button must be explicitly hidden.");
+assert(projectTransferModuleSource.includes('toolbarButton.tooltips = "导出工作区 ZIP"'), "tbSaveAll tooltip must reflect workspace ZIP export.");
+assert(editorUiExtensions.includes('setExtension("ui://Basic/ListItemInput", EditorListItemInput)'), "ListItemInput extension must be registered.");
+assert(editorUiExtensions.includes('setExtension("ui://Basic/ListItemInputCenter", EditorListItemInput)'), "ListItemInputCenter extension must be registered.");
+assert(componentInstanceEditorSource.includes("openBrowserColorPicker("), "Component instance titleColor must wire browser color picker.");
+assert(textGraphPropertyEditorSource.includes('getController("verticesEditing")'), "GraphPropsPanel must activate verticesEditing for polygon shapes.");
+assert(readSource("src/editor/dialogs/RelationGearEditors.ts").includes("showTimelinePathEditor("), "Gear custom ease must wire visual curve editor.");
+assert(controllerEditorsSource.includes("prepareRemoveController("), "ControllerEditDialog must wire deleteController action.");
+assert(readSource("src/editor/dialogs/TimelineItemEditor.ts").includes('"TransitionPropsPanel"'), "Transition properties dialog must reuse TransitionPropsPanel.");
+assert(
+    resourceEditors.parseBitmapFont(
+        'info creator=UIBuilder size=16 resizable=false colored=false\ncommon lineHeight=16 base=12 scaleW=1 scaleH=1 pages=1 packed=0\npage id=0 file="NewFont.png"\nchars count=1\nchar id=32 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=8 page=0 chnl=15\n',
+    ).ttf === false,
+    "Newly created bitmap font descriptors must not set face= (must remain editable non-TTF bitmap fonts).",
+);
+const groupTestTransactions = await importTypeScriptModule("src/editor/commands/DisplayListTransactions.ts");
+const groupFixture = {
+    packages: [{
+        id: "pkg",
+        name: "Pkg",
+        resources: [{
+            id: "com1",
+            kind: "component",
+            name: "Main",
+            component: {
+                size: { width: 400, height: 300 },
+                displayList: [{ id: "g0", kind: "group", name: "Group0", position: { x: 0, y: 0 }, size: { width: 100, height: 100 } }],
+            },
+        }, {
+            id: "img1",
+            kind: "image",
+            name: "icon.png",
+            dimensions: { width: 32, height: 32 },
+        }],
+    }],
+};
+const addedInGroup = groupTestTransactions.prepareAddPrimitiveDisplayNode(
+    groupFixture,
+    { packageId: "pkg", componentResourceId: "com1" },
+    "graph",
+    { x: 10, y: 20 },
+    "g0",
+);
+assert.equal(addedInGroup.ok, true);
+assert.equal(addedInGroup.transaction.operation.node.group, "g0");
+const loaderInGroupRejected = groupTestTransactions.prepareAddPrimitiveDisplayNode(
+    groupFixture,
+    { packageId: "pkg", componentResourceId: "com1" },
+    "loader",
+    { x: 10, y: 20 },
+    "g0",
+);
+assert.equal(loaderInGroupRejected.ok, false);
+assert.equal(loaderInGroupRejected.code, "group_member_unsupported");
+const placedInGroup = groupTestTransactions.preparePlaceResourceDisplayNode(
+    groupFixture,
+    { packageId: "pkg", componentResourceId: "com1" },
+    { packageId: "pkg", resourceId: "img1" },
+    { x: 15, y: 25 },
+    "g0",
+);
+assert.equal(placedInGroup.ok, true);
+assert.equal(placedInGroup.transaction.operation.node.group, "g0");
+const pastedInGroup = groupTestTransactions.preparePasteDisplayNodes(
+    groupFixture,
+    { packageId: "pkg", componentResourceId: "com1" },
+    {
+        packageId: "pkg",
+        componentResourceId: "com1",
+        nodes: [{ id: "n1", kind: "graph", name: "Rect", position: { x: 0, y: 0 }, size: { width: 20, height: 20 }, group: "" }],
+    },
+    "g0",
+);
+assert.equal(pastedInGroup.ok, true);
+assert.equal(pastedInGroup.transaction.operations[0].node.group, "g0");
+
 console.log(JSON.stringify({
     ok: true,
     verified: [
@@ -2256,7 +2353,7 @@ console.log(JSON.stringify({
         "persistent Loader and Loader3D content, layout, playback, and fill property editor wiring",
         "persistent List and Tree layout, scroll, item, and tree-option editor wiring",
         "persistent component instance extension property editor wiring",
-        "OpenFairyGUI 0.2.4 image, MovieClip, text, list/tree, component instance, component definition, and editable folder Atlas property wiring",
+        "OpenFairyGUI 0.10.0 image, MovieClip, text, list/tree, component instance, component definition, and editable folder Atlas property wiring",
         "native browser image import and persistent image publish-property editor wiring",
         "validated self-contained SVG image import and persistent image publish-property editor wiring",
         "alpha-trimmed PNG/JPEG sequence, native GIF decode, and JSON/EAS/XML/plist Sprite Sheet import with persistent MovieClip JTA timing editor wiring",

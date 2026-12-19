@@ -7,9 +7,11 @@ import { importTypeScriptModule } from "../import-typescript-module.mjs";
 const {
     createTransitionItemModel,
     getTransitionItemModel,
+    getTransitionModel,
     prepareAddTransitionItemModel,
     prepareDuplicateTransitionItem,
     prepareRemoveTransitionItem,
+    prepareUpdateTransition,
     prepareUpdateTransitionItemModel,
     prepareUpdateTransitionItemTiming,
 } = await importTypeScriptModule(
@@ -166,6 +168,112 @@ assert.equal(
     "invalid_transition_item_model",
 );
 
+const propsUpdate = prepareUpdateTransition(baseline, selector, "t0", {
+    fps: 60,
+    autoPlay: true,
+    autoPlayTimes: -1,
+    autoPlayDelay: 0.5,
+    options: 5,
+});
+assert.equal(propsUpdate.ok, true);
+assert.equal(propsUpdate.transaction.operation.transition.fps, 60);
+assert.equal(propsUpdate.transaction.operation.transition.autoPlay, true);
+assert.equal(propsUpdate.transaction.operation.transition.autoPlayTimes, -1);
+assert.equal(propsUpdate.transaction.operation.transition.autoPlayDelay, 0.5);
+assert.equal(propsUpdate.transaction.operation.transition.options, 5);
+const propsUpdatedProject = applyUamTransaction(baseline, [propsUpdate.transaction.operation]);
+const updatedTransition = getTransitionModel(propsUpdatedProject, selector, "t0");
+assert.equal(updatedTransition.fps, 60);
+assert.equal(updatedTransition.autoPlay, true);
+assert.equal(updatedTransition.autoPlayTimes, -1);
+assert.equal(updatedTransition.autoPlayDelay, 0.5);
+assert.equal(updatedTransition.options, 5);
+const propsRestoredProject = applyUamTransaction(propsUpdatedProject, [propsUpdate.transaction.inverseOperation]);
+assert.deepEqual(
+    getTransitionModel(propsRestoredProject, selector, "t0"),
+    getTransitionModel(original, selector, "t0"),
+    "Transition properties inverse must restore original transition.",
+);
+assert.equal(
+    prepareUpdateTransition(baseline, selector, "t0", { fps: 0 }).code,
+    "invalid_transition_model",
+);
+assert.equal(
+    prepareUpdateTransition(baseline, selector, "t0", { options: 8 }).code,
+    "invalid_transition_model",
+);
+
+const {
+    evaluateEaseProgress,
+    evaluateTransitionAtFrame,
+    groupTimelineTracks,
+} = await importTypeScriptModule("src/editor/runtime/AuthoringTransitionPreview.ts");
+
+const tracks = groupTimelineTracks(
+    [
+        { transitionName: "t0", itemIndex: 0, targetNodeId: "n1", actionType: 0, time: 12, duration: 10, tween: true },
+        { transitionName: "t0", itemIndex: 1, targetNodeId: "n1", actionType: 4, time: 0, duration: 10, tween: true },
+        { transitionName: "t0", itemIndex: 2, targetNodeId: "n1", actionType: 0, time: 0, duration: 10, tween: true },
+    ],
+    new Map([["n1", "hero"]]),
+);
+assert.equal(tracks.length, 2, "Items with same (targetNodeId, actionType) must group into one track.");
+assert.equal(tracks[0].targetName, "hero");
+assert.equal(tracks[0].actionLabel, "位置");
+assert.deepEqual(tracks[0].items.map((item) => item.itemIndex), [2, 0]);
+assert.equal(tracks[1].actionLabel, "透明度");
+
+assert.equal(evaluateEaseProgress(0, 0.5), 0.5);
+assert.equal(evaluateEaseProgress(4, 0.5), 0.25);
+
+const previewTransition = {
+    fps: 24,
+    items: [
+        {
+            targetNodeId: "n1",
+            actionType: 0,
+            time: 0,
+            duration: 10,
+            tween: true,
+            startValue: ["0", "100"],
+            endValue: ["100", "200"],
+            easeType: 0,
+            repeat: 0,
+            yoyo: false,
+        },
+        {
+            targetNodeId: "n1",
+            actionType: 6,
+            time: 0,
+            duration: 10,
+            tween: true,
+            startValue: ["#000000"],
+            endValue: ["#ffffff"],
+            easeType: 0,
+            repeat: 0,
+            yoyo: false,
+        },
+        {
+            targetNodeId: "n1",
+            actionType: 8,
+            time: 6,
+            duration: 0,
+            tween: false,
+            startValue: ["false"],
+            endValue: [],
+            easeType: 0,
+        },
+    ],
+};
+const frame5 = evaluateTransitionAtFrame(previewTransition, 5, new Map()).get("n1");
+assert.equal(frame5.x, 50);
+assert.equal(frame5.y, 150);
+assert.equal(frame5.color, "#808080");
+assert.equal(frame5.visible, undefined, "Future keyframe at frame 6 must not affect frame 5.");
+const frame6 = evaluateTransitionAtFrame(previewTransition, 6, new Map()).get("n1");
+assert.equal(frame6.x, 60);
+assert.equal(frame6.visible, false);
+
 console.log(JSON.stringify({
     ok: true,
     verified: [
@@ -178,5 +286,6 @@ console.log(JSON.stringify({
         "preparation does not mutate the live project",
         "negative timing is rejected",
         "dangling transition targets remain rejected",
+        "track grouping and frame-accurate transition scrubbing preview",
     ],
 }, null, 2));

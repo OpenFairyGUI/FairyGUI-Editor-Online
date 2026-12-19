@@ -293,6 +293,236 @@ assert(resourceHealthModuleSource.includes("resourceAuthoring.repairResourceHeal
 assert(resourceHealthModuleSource.includes('["desktopResourceHealthDialog", "resourceHealthRepairDialog"]'));
 assert(resourceHealthModuleSource.includes("dialog.dispose()"));
 assert(editorDialogsSource.includes("options.setActiveDialog(dialog)"));
+assert(
+    shellSource.includes('this.startScene.getChild("n4").visible = this.chrome.hasAction("workspace:importProject")')
+        && shellSource.includes('this.startScene.getChild("n5").visible = this.chrome.hasAction("workspace:importProjectDirectory")'),
+    "StartScene import links must reflect workspace-import module availability in trimmed products.",
+);
+
+// Real trimmed product composition & runtime hot-attach/reload/detach verification
+const [
+    productModule,
+    transferModules,
+    browserPluginsModule,
+    resourceHealthModule,
+    shellChromeModule,
+    projectSessionModule,
+    documentAuthoringModule,
+    workspaceLifecycleModule,
+    projectExplorerModule,
+    authoringDialogsModule,
+    resourceAuthoringModule,
+] = await Promise.all([
+    importTypeScriptModule("src/editor/product/FairyGuiEditorProduct.ts"),
+    importTypeScriptModule("src/editor/modules/ProjectTransferModules.ts"),
+    importTypeScriptModule("src/editor/modules/BrowserPluginsModule.ts"),
+    importTypeScriptModule("src/editor/modules/ResourceHealthModule.ts"),
+    importTypeScriptModule("src/editor/modules/ShellChromeModule.ts"),
+    importTypeScriptModule("src/editor/modules/ProjectSessionModule.ts"),
+    importTypeScriptModule("src/editor/modules/DocumentAuthoringModule.ts"),
+    importTypeScriptModule("src/editor/modules/WorkspaceLifecycleModule.ts"),
+    importTypeScriptModule("src/editor/modules/ProjectExplorerModule.ts"),
+    importTypeScriptModule("src/editor/modules/AuthoringDialogsModule.ts"),
+    importTypeScriptModule("src/editor/modules/ResourceAuthoringModule.ts"),
+]);
+
+const coreModulesList = productModule.createFairyGuiEditorCoreModules();
+const trimmedModulesList = productModule.createFairyGuiEditorTrimmedModules();
+const fullModulesList = productModule.createFairyGuiEditorProductModules();
+const customModulesList = productModule.createFairyGuiEditorProductModulesForFeatures({
+    browserPlugins: true,
+    resourceHealth: true,
+});
+assert.equal(coreModulesList.length, 12, "Core product must contain exactly 12 modules.");
+assert(coreModulesList.every((module) => module.hotReloadable === false), "Core modules must be workbench-bound.");
+assert.equal(fullModulesList.length, 19, "Full product must contain 12 core + 7 optional modules.");
+assert.equal(new Set(fullModulesList.map((module) => module.id)).size, 19, "Product module ids must be unique.");
+assert.deepEqual(
+    trimmedModulesList.slice(coreModulesList.length).map((module) => module.id),
+    ["fairygui.workspace-import", "fairygui.runtime-publish"],
+    "Trimmed product preset must include only workspace-import and runtime-publish optional capabilities.",
+);
+assert.deepEqual(
+    customModulesList.slice(coreModulesList.length).map((module) => module.id),
+    ["fairygui.browser-plugins", "fairygui.resource-health"],
+    "Feature-based product composer must include only requested optional modules.",
+);
+
+// Boot a real trimmed workbench against minimal mock core services and exercise live attach/reload/detach/dispose.
+const originalLocalStorage = globalThis.localStorage;
+try {
+    const storageMap = new Map();
+    globalThis.localStorage = {
+        getItem: (key) => (storageMap.has(key) ? storageMap.get(key) : null),
+        setItem: (key, value) => storageMap.set(key, String(value)),
+        removeItem: (key) => storageMap.delete(key),
+    };
+    const toolbarButtons = new Map(
+        ["tbImport", "tbSaveAll", "tbPublish", "tbPublishSettings"].map((name) => [name, { name, visible: false }]),
+    );
+    const registeredActions = new Map();
+    const toolMenuContributions = new Map();
+    const toolMenuProviders = new Set();
+    const layoutParticipants = new Set();
+    const debugAttributes = new Map();
+    const mockChrome = {
+        mainView: { getController: () => ({ selectedIndex: 0 }) },
+        startScene: { visible: false },
+        toolbar: {
+            getChild: (name) => toolbarButtons.get(name) || { name, visible: true, asComboBox: { value: "" } },
+        },
+        registerActions(ids, handler) {
+            for (const id of ids) {
+                if (registeredActions.has(id)) throw new Error(`Duplicate action ${id}`);
+                registeredActions.set(id, handler);
+            }
+            return () => {
+                for (const id of ids) {
+                    if (registeredActions.get(id) === handler) registeredActions.delete(id);
+                }
+            };
+        },
+        hasAction: (id) => registeredActions.has(id),
+        registerLayoutParticipant(participant) {
+            layoutParticipants.add(participant);
+            return () => layoutParticipants.delete(participant);
+        },
+        registerToolMenuContribution(contribution) {
+            if (toolMenuContributions.has(contribution.id)) throw new Error(`Duplicate contribution ${contribution.id}`);
+            toolMenuContributions.set(contribution.id, contribution);
+            return () => {
+                if (toolMenuContributions.get(contribution.id) === contribution) {
+                    toolMenuContributions.delete(contribution.id);
+                }
+            };
+        },
+        registerToolMenuProvider(provider) {
+            toolMenuProviders.add(provider);
+            return () => toolMenuProviders.delete(provider);
+        },
+        requestLayout() {},
+        setStatus() {},
+        setDebugAttribute(name, value) { debugAttributes.set(name, value); },
+    };
+    const mockSession = {
+        snapshot: null,
+        projectStorage: { getWorkspaceName: () => "trimmed-test-workspace" },
+        liveSessionBridge: {
+            captureSessionIdentity: () => null,
+            isSessionIdentityCurrent: () => true,
+            getWorkingProject: () => null,
+        },
+        commandAdapter: { isLiveSessionAligned: () => true, getSessionState: () => ({ dirty: false }) },
+        workspaceLifecycle: { registry: { entries: [] } },
+        runExclusive: (task) => Promise.resolve().then(task),
+        getModifiedPackageIds: () => [],
+        markPackagesPublished() {},
+    };
+    const mockDocument = {
+        activeDocument: { getPackage: () => null },
+        preview: { requiresRuntimePublish: () => false },
+        getSelectedNodeSelector: () => null,
+        getSelectedNode: () => null,
+        refreshPreview() {},
+    };
+    const mockWorkspace = {
+        importWorkspace: async () => true,
+        pickDirectoryProject: async () => { throw new Error("unused"); },
+        pickZipProject: async () => { throw new Error("unused"); },
+        invalidateRuntime() {},
+    };
+    const mockProjectExplorer = {
+        libraryPackageId: "",
+        selectedLibraryResourceSelectors: [],
+    };
+    const mockDialogs = {
+        controller: {
+            getActiveDialog: () => null,
+            setActiveDialog() {},
+            requestTextInput: async () => null,
+            showConfirmation() {},
+        },
+    };
+    const mockResourceAuthoring = {
+        controller: {
+            getSelectedResourceSelectors: () => [],
+            getLibraryPackageId: () => "",
+            selectLibraryResource() {},
+            repairResourceHealthIssue() {},
+        },
+    };
+
+    const trimmedWorkbench = new EditorWorkbench({ product: "trimmed-runtime-verification" });
+    trimmedWorkbench.install([
+        {
+            id: "test.mock-core-services",
+            hotReloadable: false,
+            activate(context) {
+                context.provideService(shellChromeModule.SHELL_CHROME_SERVICE, mockChrome);
+                context.provideService(projectSessionModule.PROJECT_SESSION_SERVICE, mockSession);
+                context.provideService(documentAuthoringModule.DOCUMENT_AUTHORING_SERVICE, mockDocument);
+                context.provideService(workspaceLifecycleModule.WORKSPACE_LIFECYCLE_SERVICE, mockWorkspace);
+                context.provideService(projectExplorerModule.PROJECT_EXPLORER_SERVICE, mockProjectExplorer);
+                context.provideService(authoringDialogsModule.AUTHORING_DIALOGS_SERVICE, mockDialogs);
+                context.provideService(resourceAuthoringModule.RESOURCE_AUTHORING_SERVICE, mockResourceAuthoring);
+            },
+        },
+        transferModules.createWorkspaceImportModule(),
+        transferModules.createRuntimePublishModule(),
+    ]);
+    await trimmedWorkbench.start();
+    assert.equal(toolbarButtons.get("tbImport").visible, true);
+    assert.equal(toolbarButtons.get("tbPublish").visible, true);
+    assert.equal(toolbarButtons.get("tbPublishSettings").visible, true);
+    assert.equal(toolbarButtons.get("tbSaveAll").visible, false, "Omitted workspace-export must keep tbSaveAll hidden.");
+    assert.equal(mockChrome.hasAction("workspace:importProject"), true);
+    assert.equal(mockChrome.hasAction("toolbar:publish"), true);
+    assert.equal(mockChrome.hasAction("toolbar:exportWorkspace"), false);
+    assert.equal(toolMenuContributions.size, 0, "Trimmed preset must not register omitted tool menu entries.");
+
+    // Hot-attach, hot-reload, and hot-detach optional leaf modules cleanly.
+    await trimmedWorkbench.attach(transferModules.createWorkspaceExportModule());
+    assert.equal(toolbarButtons.get("tbSaveAll").visible, true);
+    assert.equal(mockChrome.hasAction("toolbar:exportWorkspace"), true);
+    await trimmedWorkbench.reload("fairygui.workspace-export");
+    assert.equal(toolbarButtons.get("tbSaveAll").visible, true);
+    assert.equal(mockChrome.hasAction("toolbar:exportWorkspace"), true);
+    await trimmedWorkbench.detach("fairygui.workspace-export");
+    assert.equal(toolbarButtons.get("tbSaveAll").visible, false);
+    assert.equal(mockChrome.hasAction("toolbar:exportWorkspace"), false);
+
+    await trimmedWorkbench.attach(resourceHealthModule.createResourceHealthModule());
+    await trimmedWorkbench.attach(browserPluginsModule.createBrowserPluginsModule());
+    await trimmedWorkbench.attach(transferModules.createFairyPackageExportModule());
+    assert.equal(toolMenuContributions.size, 2);
+    assert.equal(toolMenuProviders.size, 1);
+    assert.equal(mockChrome.hasAction("resource:exportFairyPackage"), true);
+    assert.equal(debugAttributes.get("data-fairy-editor-plugin-host"), "ready");
+
+    await trimmedWorkbench.detach("fairygui.browser-plugins");
+    assert.equal(debugAttributes.get("data-fairy-editor-plugin-host"), "detached");
+    assert.equal(toolMenuProviders.size, 0);
+    await trimmedWorkbench.detach("fairygui.resource-health");
+    assert.equal(toolMenuContributions.size, 0);
+    await trimmedWorkbench.detach("fairygui.fairy-package-export");
+    assert.equal(mockChrome.hasAction("resource:exportFairyPackage"), false);
+
+    // Core provider cannot be unplugged while consumers remain active.
+    await assert.rejects(
+        trimmedWorkbench.deactivate("test.mock-core-services"),
+        /bound to the workbench lifecycle/,
+    );
+
+    await trimmedWorkbench.dispose();
+    assert.equal(toolbarButtons.get("tbImport").visible, false);
+    assert.equal(toolbarButtons.get("tbPublish").visible, false);
+    assert.equal(toolbarButtons.get("tbPublishSettings").visible, false);
+    assert.equal(registeredActions.size, 0, "Workbench disposal must unregister every optional action.");
+    assert.equal(layoutParticipants.size, 0, "Workbench disposal must release layout participants.");
+} finally {
+    if (originalLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = originalLocalStorage;
+}
 
 console.log(JSON.stringify({
     ok: true,
@@ -302,4 +532,5 @@ console.log(JSON.stringify({
     rollbackVerified: true,
     cleanupFailureReported: true,
     productWiringVerified: true,
+    trimmedProductVerified: true,
 }));

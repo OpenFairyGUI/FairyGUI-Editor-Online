@@ -1,3 +1,4 @@
+import { findComponent } from "../commands/AuthoringTransactionSupport";
 import {
     createTransitionItemModel,
     getControllerModel,
@@ -7,20 +8,27 @@ import {
     prepareAddController,
     prepareCreateController,
     prepareAddTransition,
+    prepareAddTransitionItemModel,
     prepareCreateTransition,
     prepareDuplicateTransitionItem,
-    prepareRemoveController,
     prepareRemoveTransition,
     prepareRemoveTransitionItem,
     prepareRenameTransition,
     prepareUpdateController,
-    prepareUpdateTransition,
     prepareUpdateTransitionItemTiming,
     type HighRiskTransactionPreparation,
     type TransitionItemModel,
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorComponentSelector } from "../model/EditorCommand";
 import type { ProjectSnapshotComponent } from "../model/ProjectSnapshot";
+import {
+    evaluateComponentGearsForPreview,
+    resolveComponentPreviewControllerPages,
+} from "../runtime/AuthoringGearPreview";
+import {
+    evaluateTransitionAtFrame,
+    type TransitionPreviewModelLike,
+} from "../runtime/AuthoringTransitionPreview";
 import type { RuntimePreviewController } from "../runtime/RuntimePreviewController";
 import type {
     BrowserLiveSessionBridge,
@@ -28,6 +36,7 @@ import type {
 } from "../services/BrowserLiveSessionBridge";
 import type { AuthoringDialogController } from "./AuthoringDialogController";
 import {
+    disposePopupMenu,
     fitSingleRowButtons,
     setActionEnabled,
     sizeButtonToTitle,
@@ -41,6 +50,7 @@ import {
 
 type ControllerPanelItemData =
     | { kind: "controller"; name: string; selectedIndex: number; pageCount: number }
+    | { kind: "page"; controllerName: string; pageIndex: number; pageId: string; pageLabel: string; pageCount: number }
     | { kind: "edit"; sourceName: string }
     | { kind: "create" }
     | { kind: "duplicate"; sourceName: string };
@@ -83,6 +93,9 @@ export class ControllerTimelineAuthoringController {
     private readonly runtimePreview: RuntimePreviewController;
     private readonly authoringDialogs: AuthoringDialogController;
     private readonly timelinePanel: TimelinePanelController;
+    private readonly previewControllerPages = new Map<string, number>();
+    private controllerPageMenu: fgui.PopupMenu | null = null;
+    private copiedTimelineItem: TransitionItemModel | null = null;
 
     constructor(private readonly options: ControllerTimelineAuthoringOptions) {
         this.panels = { document: options.documentView };
@@ -94,8 +107,14 @@ export class ControllerTimelineAuthoringController {
             onAdd: () => this.showAddTimelineItemEditor(),
             onEdit: () => this.showSelectedTimelineItemEditor(),
             onRemove: () => void this.removeSelectedTimelineItem(),
+            onDuplicate: () => void this.duplicateSelectedTimelineItem(),
+            onCopyItem: () => this.copySelectedTimelineItem(),
+            onPasteItem: (atFrame) => void this.pasteTimelineItem(atFrame),
+            canPasteItem: () => Boolean(this.copiedTimelineItem),
+            onEditTransitionProperties: () => this.showSelectedTransitionPropertiesEditor(),
             onSelection: () => this.populateTimeline(),
             onTimingChange: (change) => void this.applyTimelineItemTiming(change),
+            onScrubFrame: (frame) => this.applyTimelineScrubPreview(frame),
             setDebugAttribute: options.setDebugAttribute,
             setStatus: options.setStatus,
         });
@@ -112,6 +131,9 @@ export class ControllerTimelineAuthoringController {
     }
 
     dispose(): void {
+        disposePopupMenu(this.controllerPageMenu);
+        this.controllerPageMenu = null;
+        this.previewControllerPages.clear();
         this.timelinePanel.dispose();
         this.options.documentView.getChild("editingTransBar").offClick(this, this.onEditingTransitionBarClick);
         const transitionList = this.transitionListView.getChild("list").asList;
@@ -164,8 +186,9 @@ export class ControllerTimelineAuthoringController {
         const list = this.panels.document.getChild("controllerPanel").asCom.getChild("list").asList;
         list.removeChildrenToPool();
         const selector = this.getSelectedComponentSelector();
+        const workingProject = this.liveSessionBridge.getWorkingProject();
         const inspection = selector
-            ? inspectComponent(this.liveSessionBridge.getWorkingProject(), selector)
+            ? inspectComponent(workingProject, selector)
             : null;
         const controllers = inspection?.controllers || [];
         const liveSession = this.options.isLiveSession();
@@ -173,34 +196,69 @@ export class ControllerTimelineAuthoringController {
             this.selectedControllerName = controllers[0]?.name || "";
         }
 
+        const nameItemUrl = fgui.UIPackage.getItemURL("Builder", "ControllerNameItem") || undefined;
+        const pageItemUrl = fgui.UIPackage.getItemURL("Builder", "ControllerItem") || undefined;
+        const previewIndexMap = new Map<string, number>();
+        const panelDebugEntries: string[] = [];
+        const previewDebugEntries: string[] = [];
+
         for (const controller of controllers) {
-            const item = list.addItemFromPool().asButton;
-            sizeButtonToTitle(item, `${controller.name} ${controller.selectedIndex + 1}/${controller.pageCount}`, 82);
-            item.setSize(item.width, 23);
-            item.enabled = liveSession;
-            item.selected = controller.name === this.selectedControllerName;
-            item.tooltips = `${item.title}\n点击切换到下一个控制器页面。`;
-            item.data = {
-                kind: "controller",
-                name: controller.name,
-                selectedIndex: controller.selectedIndex,
-                pageCount: controller.pageCount,
-            } satisfies ControllerPanelItemData;
-            item.offClick(this, this.onControllerPanelItemClick);
-            item.onClick(this, this.onControllerPanelItemClick, [item]);
+            const model = selector
+                ? getControllerModel(workingProject, selector, controller.name) as {
+                    pages?: Array<{ id?: string; name?: string }>;
+                    selectedIndex?: number;
+                } | null
+                : null;
+            const pages = model?.pages || Array.from({ length: controller.pageCount }, (_, idx) => ({
+                id: String(idx),
+                name: "",
+            }));
+            const previewKey = selector
+                ? `${selector.packageId}/${selector.componentResourceId}:${controller.name}`
+                : controller.name;
+            const storedIndex = this.previewControllerPages.get(previewKey);
+            const activeIndex = Math.max(
+                0,
+                Math.min(Math.max(0, pages.length - 1), storedIndex ?? controller.selectedIndex),
+            );
+            previewIndexMap.set(controller.name, activeIndex);
+            panelDebugEntries.push(`${controller.name}:${activeIndex}/${controller.pageCount}`);
+            previewDebugEntries.push(`${controller.name}=${activeIndex}`);
+
+            const nameButton = list.addItemFromPool(nameItemUrl).asButton;
+            sizeButtonToTitle(nameButton, controller.name, 54);
+            nameButton.setSize(Math.max(54, nameButton.width + 18), 23);
+            nameButton.enabled = liveSession;
+            nameButton.selected = controller.name === this.selectedControllerName;
+            nameButton.tooltips = `控制器 ${controller.name}\n点击编辑控制器页面与动作。`;
+            nameButton.data = { kind: "edit", sourceName: controller.name } satisfies ControllerPanelItemData;
+            nameButton.offClick(this, this.onControllerPanelItemClick);
+            nameButton.onClick(this, this.onControllerPanelItemClick, [nameButton]);
+
+            pages.forEach((page, pageIndex) => {
+                const pageLabel = page.name ? `${pageIndex}:${page.name}` : String(pageIndex);
+                const item = list.addItemFromPool(pageItemUrl).asButton;
+                sizeButtonToTitle(item, pageLabel, 34);
+                item.setSize(item.width, 23);
+                item.enabled = liveSession;
+                item.selected = pageIndex === activeIndex;
+                item.tooltips = `${controller.name} · 页面 ${pageLabel}${pageIndex === controller.selectedIndex ? "（默认页）" : ""}\n左键：实时预览该页齿轮效果（不修改工程）\n右键：设为默认初始页`;
+                item.data = {
+                    kind: "page",
+                    controllerName: controller.name,
+                    pageIndex,
+                    pageId: String(page.id || pageIndex),
+                    pageLabel,
+                    pageCount: pages.length,
+                } satisfies ControllerPanelItemData;
+                item.offClick(this, this.onControllerPanelItemClick);
+                item.onClick(this, this.onControllerPanelItemClick, [item]);
+                item.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onControllerPageRightClick);
+                item.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onControllerPageRightClick, [item]);
+            });
         }
 
         const sourceName = this.selectedControllerName || controllers[0]?.name || "";
-        if (sourceName) {
-            const edit = list.addItemFromPool().asButton;
-            sizeButtonToTitle(edit, "编辑…", 58);
-            edit.setSize(edit.width, 23);
-            edit.enabled = liveSession;
-            edit.tooltips = "编辑控制器页面和动作。";
-            edit.data = { kind: "edit", sourceName } satisfies ControllerPanelItemData;
-            edit.offClick(this, this.onControllerPanelItemClick);
-            edit.onClick(this, this.onControllerPanelItemClick, [edit]);
-        }
         const add = list.addItemFromPool().asButton;
         sizeButtonToTitle(add, controllers.length > 0 ? "+ 复制控制器" : "+ 控制器", 82);
         add.setSize(add.width, 23);
@@ -216,13 +274,20 @@ export class ControllerTimelineAuthoringController {
         fitSingleRowButtons(list);
         this.setDebugAttribute(
             "data-fairy-editor-controller-panel",
-            controllers.map((controller) => (
-                `${controller.name}:${controller.selectedIndex}/${controller.pageCount}`
-            )).join("|") || "none",
+            panelDebugEntries.join("|") || "none",
         );
+        this.setDebugAttribute(
+            "data-fairy-editor-controller-preview",
+            previewDebugEntries.join("|") || "none",
+        );
+        const componentModel = selector ? findComponent(workingProject, selector) : null;
+        const activePageIds = resolveComponentPreviewControllerPages(componentModel, previewIndexMap);
+        const gearOverrides = evaluateComponentGearsForPreview(componentModel, activePageIds);
+        this.runtimePreview.setPreviewGearOverrides(selector?.componentResourceId || "", gearOverrides);
+
         const selectedModel = selector && sourceName
             ? getControllerModel(
-                this.liveSessionBridge.getWorkingProject(),
+                workingProject,
                 selector,
                 sourceName,
             ) as {
@@ -310,6 +375,8 @@ export class ControllerTimelineAuthoringController {
         if (!transitions.some((transition) => transition.name === this.selectedTransitionName)) {
             this.selectedTransitionName = transitions[0]?.name || "";
         }
+        const component = this.getSelectedComponent();
+        const nodeNames = new Map((component?.children || []).map((child) => [child.id, child.name || child.id]));
         this.timelinePanel.render(
             transitions,
             this.selectedTransitionName,
@@ -317,19 +384,85 @@ export class ControllerTimelineAuthoringController {
             this.options.isLiveSession(),
             this.timelineVisible,
             this.panels.document.getChild("editingTransBar").asLabel,
+            nodeNames,
         );
+        if (!this.timelineVisible) {
+            this.timelinePanel.stopPlayback(false);
+            this.runtimePreview.setPreviewTransitionOverrides(selector?.componentResourceId || "", null);
+        }
     }
 
     playRuntimePreviewTransition(): void {
         const result = this.selectedTransitionName
             ? this.runtimePreview.playTransition(this.selectedTransitionName)
             : this.runtimePreview.playFirstTransition();
-        this.setDebugAttribute("data-fairy-editor-preview-transition", result.ok ? "played" : "unavailable");
-        this.setStatus(
-            result.ok
-                ? `Runtime preview transition played: ${result.transitionName}.`
-                : "Runtime preview has no published transition to play.",
+        if (result.ok) {
+            this.setDebugAttribute("data-fairy-editor-preview-transition", "played");
+            this.setStatus(`Runtime preview transition played: ${result.transitionName}.`);
+            return;
+        }
+        if (this.selectedTransitionName && this.timelinePanel.togglePlay()) {
+            this.setDebugAttribute("data-fairy-editor-preview-transition", "authoring-played");
+            this.setStatus(`正在画布实时预览未发布动效：${this.selectedTransitionName}。`);
+            return;
+        }
+        this.setDebugAttribute("data-fairy-editor-preview-transition", "unavailable");
+        this.setStatus("Runtime preview has no published transition to play.");
+    }
+
+    private applyTimelineScrubPreview(frame: number | null): void {
+        const selector = this.getSelectedComponentSelector();
+        const component = this.getSelectedComponent();
+        if (!selector || !component || !this.selectedTransitionName || frame === null) {
+            this.runtimePreview.setPreviewTransitionOverrides(selector?.componentResourceId || "", null);
+            this.setDebugAttribute("data-fairy-editor-timeline-playhead", "idle");
+            return;
+        }
+        const transition = getTransitionModel(
+            this.liveSessionBridge.getWorkingProject(),
+            selector,
+            this.selectedTransitionName,
+        ) as TransitionPreviewModelLike | null;
+        const baseNodes = new Map(component.children.map((child) => [child.id, child]));
+        const overrides = evaluateTransitionAtFrame(transition, frame, baseNodes);
+        this.runtimePreview.setPreviewTransitionOverrides(selector.componentResourceId, overrides);
+        this.setDebugAttribute(
+            "data-fairy-editor-timeline-playhead",
+            `${this.selectedTransitionName}@${frame}`,
         );
+    }
+
+    copySelectedTimelineItem(): void {
+        const selector = this.getSelectedComponentSelector();
+        const itemIndex = this.timelinePanel.getSelectedItemIndex();
+        if (!selector || !this.selectedTransitionName || itemIndex < 0) return;
+        const model = getTransitionItemModel(
+            this.liveSessionBridge.getWorkingProject(),
+            selector,
+            this.selectedTransitionName,
+            itemIndex,
+        ) as TransitionItemModel | null;
+        if (!model) return;
+        this.copiedTimelineItem = structuredClone(model);
+        this.setStatus(`已复制时间轴动作 #${itemIndex}。`);
+    }
+
+    async pasteTimelineItem(atFrame: number): Promise<void> {
+        const selector = this.getSelectedComponentSelector();
+        if (!selector || !this.selectedTransitionName || !this.copiedTimelineItem) return;
+        const pasted: TransitionItemModel = {
+            ...structuredClone(this.copiedTimelineItem),
+            time: Math.max(0, Math.round(atFrame)),
+        };
+        const applied = await this.applyAuthoringPreparation(prepareAddTransitionItemModel(
+            this.liveSessionBridge.getWorkingProject(),
+            selector,
+            this.selectedTransitionName,
+            pasted,
+        ));
+        if (!applied) return;
+        this.populateTimeline();
+        this.setStatus(`已在帧 ${pasted.time} 粘贴时间轴动作。`);
     }
 
     showTransitionList(): void {
@@ -504,6 +637,19 @@ export class ControllerTimelineAuthoringController {
             return;
         }
 
+        if (data.kind === "page") {
+            this.selectedControllerName = data.controllerName;
+            const previewKey = `${selector.packageId}/${selector.componentResourceId}:${data.controllerName}`;
+            this.previewControllerPages.set(previewKey, data.pageIndex);
+            this.setDebugAttribute(
+                "data-fairy-editor-controller-action",
+                `preview:${data.controllerName}->${data.pageIndex}`,
+            );
+            this.populateControllerPanel();
+            this.setStatus(`正在预览控制器 ${data.controllerName} 页面 ${data.pageLabel}（画布实时联动，不产生工程修改）。`);
+            return;
+        }
+
         this.selectedControllerName = data.name;
         this.populateControllerPanel();
         if (data.pageCount < 2) {
@@ -521,6 +667,38 @@ export class ControllerTimelineAuthoringController {
             data.name,
             nextIndex,
         ));
+    }
+
+    private onControllerPageRightClick(itemObject: fgui.GObject, event: Laya.Event): void {
+        const data = itemObject.data as ControllerPanelItemData | null;
+        const selector = this.getSelectedComponentSelector();
+        if (!data || data.kind !== "page" || !selector) return;
+        event.preventDefault();
+        event.stopPropagation();
+        disposePopupMenu(this.controllerPageMenu);
+        const menu = new fgui.PopupMenu();
+        this.controllerPageMenu = menu;
+        const setDefaultItem = menu.addItem(`设为默认初始页 (${data.pageLabel})`, () => {
+            const previewKey = `${selector.packageId}/${selector.componentResourceId}:${data.controllerName}`;
+            this.previewControllerPages.set(previewKey, data.pageIndex);
+            this.setDebugAttribute(
+                "data-fairy-editor-controller-action",
+                `default:${data.controllerName}->${data.pageIndex}`,
+            );
+            void this.applyAuthoringPreparation(prepareUpdateController(
+                this.liveSessionBridge.getWorkingProject(),
+                selector,
+                data.controllerName,
+                data.pageIndex,
+            ));
+        });
+        setDefaultItem.name = "desktopControllerSetDefaultPage";
+        const editItem = menu.addItem(`编辑控制器 ${data.controllerName}…`, () => {
+            this.selectedControllerName = data.controllerName;
+            this.authoringDialogs.showControllerEditor(data.controllerName);
+        });
+        editItem.name = "desktopControllerEditFromPage";
+        menu.show(itemObject);
     }
 
     isTimelineFocused(): boolean {
@@ -569,6 +747,12 @@ export class ControllerTimelineAuthoringController {
         if (model) this.authoringDialogs.showTimelineItemEditor("edit", model, itemIndex);
     }
 
+    showSelectedTransitionPropertiesEditor(): void {
+        const selector = this.getSelectedComponentSelector();
+        if (!selector || !this.selectedTransitionName) return;
+        this.authoringDialogs.showTransitionPropertiesEditor();
+    }
+
     async duplicateSelectedTimelineItem(): Promise<void> {
         const selector = this.getSelectedComponentSelector();
         const itemIndex = this.timelinePanel.getSelectedItemIndex();
@@ -609,6 +793,7 @@ export class ControllerTimelineAuthoringController {
 
     private onEditingTransitionBarClick(): void {
         if (!this.timelineVisible) return;
+        this.timelinePanel.stopPlayback(true);
         this.timelineVisible = false;
         this.timelinePanel.setKeyboardActive(false);
         this.layout();

@@ -16,14 +16,17 @@ import {
     searchDesktopProject,
     type DesktopProjectSearchResult,
 } from "../runtime/DesktopProjectSearch";
+import type { EditorResourceSelector } from "../model/EditorCommand";
 import {
     LibraryController,
 } from "../ui/LibraryController";
 import {
     ProjectTreeInteractionController,
+    type ExternalLibraryDropTarget,
     type HierarchyDropTarget,
     type HierarchyItemData,
     type LibraryDragState,
+    type LibraryFolderDropTarget,
     type LibraryItemData,
     type HierarchyDragState,
 } from "../ui/ProjectTreeInteractionController";
@@ -68,6 +71,13 @@ export type ProjectExplorerEvents = {
     showLibraryContextMenu(cell: fgui.GComponent, data: LibraryItemData): void;
     showHierarchyContextMenu(cell: fgui.GComponent, data: HierarchyItemData): void;
     openLibraryItem(data: Extract<LibraryItemData, { kind: "component" | "resource" }>): void;
+    openHierarchyNode(data: HierarchyItemData): void;
+    applyLibraryFolderMove(selectors: EditorResourceSelector[], toPath: string): Promise<void>;
+    resolveExternalLibraryDropTarget?: (
+        stageX: number,
+        stageY: number,
+        data: Extract<LibraryItemData, { kind: "component" | "resource" }>,
+    ) => ExternalLibraryDropTarget | null;
     getComponentPreviewEnabled(): boolean;
     setComponentPreviewEnabled(enabled: boolean): void;
     activateDocument(packageId: string, componentId: string): boolean;
@@ -91,10 +101,10 @@ export class EditorProjectExplorer {
     private events: ProjectExplorerEvents | null = null;
     private displayListActions: ProjectExplorerDisplayListActions | null = null;
     private readonly viewUnbinders: Array<() => void> = [];
+    private unbindSnapshotReset: (() => void) | null = null;
     private hierarchyExpandedState = true;
     private hierarchySearchQuery = "";
     private readonly hierarchyHiddenNodes = new Map<string, Set<string>>();
-    private readonly hierarchyRelationsDisabled = new Set<string>();
     private readonly hierarchyShowAllInvisibles = new Set<string>();
     private libraryLinked = false;
     private searchResults: DesktopProjectSearchResult[] = [];
@@ -126,6 +136,7 @@ export class EditorProjectExplorer {
                 getSelectedComponentId: () => document.componentId,
                 getSelectedPackage: () => document.getSelectedPackage(),
                 getSelectedComponent: () => document.getSelectedComponent(),
+                getLibraryTree: () => chrome.panels.library.getChild("treeView").asTree,
                 findResourceType: (packageId, resourceId) => this.findResource(packageId, resourceId)?.type || "",
                 isComponentExported: (packageId, componentId) => (
                     this.findResource(packageId, componentId)?.exported
@@ -136,11 +147,20 @@ export class EditorProjectExplorer {
                 showLibraryContextMenu: (cell, data) => this.events?.showLibraryContextMenu(cell, data),
                 showHierarchyContextMenu: (cell, data) => this.events?.showHierarchyContextMenu(cell, data),
                 openLibraryItem: (data) => this.events?.openLibraryItem(data),
+                openLibraryFolder: (data) => {
+                    this.library.setFolderPath(data.packageId, data.path === "/" ? null : data.path);
+                    this.populateLibrary();
+                },
+                openHierarchyNode: (data) => this.events?.openHierarchyNode(data),
                 resolveAuthoringDropPoint: (stageX, stageY) => document.preview.resolveAuthoringDropPoint(stageX, stageY),
+                resolveExternalLibraryDropTarget: (stageX, stageY, data) => (
+                    this.events?.resolveExternalLibraryDropTarget?.(stageX, stageY, data) || null
+                ),
                 selectHierarchyNode: (data) => this.selectHierarchyDragNode(data),
                 toggleHierarchyNodeLock: (data) => this.displayListActions?.toggleHierarchyNodeLock(data),
                 toggleHierarchyNodeHidden: (data) => this.toggleHierarchyNodeHidden(data),
                 applyLibraryDrop: (state, point) => this.displayListActions?.applyLibraryDrop(state, point) ?? Promise.resolve(),
+                applyLibraryFolderMove: (state, target) => this.handleLibraryFolderDrop(state, target),
                 applyHierarchyDrop: (state, target) => this.displayListActions?.applyHierarchyDrop(state, target) ?? Promise.resolve(),
                 setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),
                 setStatus: (message) => chrome.setStatus(message),
@@ -166,6 +186,9 @@ export class EditorProjectExplorer {
             },
         );
         try {
+            this.unbindSnapshotReset = session.onDidResetSnapshot(() => {
+                this.library.clearThumbnailCache();
+            });
             this.bindViewActions();
         } catch (error) {
             this.dispose();
@@ -366,11 +389,11 @@ export class EditorProjectExplorer {
             this.chrome.panels.hierarchy.getChild("searchBar").asCom.getChild("cancel"),
             this.clearHierarchySearch,
         );
-        this.listenEvent(
-            this.chrome.panels.hierarchy.getChild("btnRelationDisabled"),
-            fgui.Events.STATE_CHANGED,
-            this.onHierarchyRelationsDisabledChanged,
-        );
+        const relationDisabledButton = this.chrome.panels.hierarchy.getChild("btnRelationDisabled").asButton;
+        relationDisabledButton.selected = false;
+        relationDisabledButton.enabled = false;
+        relationDisabledButton.grayed = true;
+        relationDisabledButton.tooltips = "当前在线编辑画布不自动执行编辑期关联跟随；关联请在属性面板编辑并发布后验证。";
         this.listenEvent(
             this.chrome.panels.hierarchy.getChild("btnShowAllInvisibles"),
             fgui.Events.STATE_CHANGED,
@@ -654,15 +677,6 @@ export class EditorProjectExplorer {
         this.setTransientStatus(next.size > 0 ? "All display nodes hidden in the editor." : "All display nodes shown in the editor.");
     }
 
-    private onHierarchyRelationsDisabledChanged(): void {
-        const key = this.getHierarchyDocumentKey();
-        if (!key) return;
-        const selected = this.chrome.panels.hierarchy.getChild("btnRelationDisabled").asButton.selected;
-        selected ? this.hierarchyRelationsDisabled.add(key) : this.hierarchyRelationsDisabled.delete(key);
-        this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-relations-disabled", String(selected));
-        this.setTransientStatus(`Display-list relations ${selected ? "disabled" : "enabled"} for editor transforms.`);
-    }
-
     private onHierarchyShowAllInvisiblesChanged(): void {
         const key = this.getHierarchyDocumentKey();
         if (!key) return;
@@ -694,6 +708,29 @@ export class EditorProjectExplorer {
         return visible;
     }
 
+    syncHierarchyToolbarState(): void {
+        this.updateHierarchyToolbarState(this.document.getSelectedComponent());
+    }
+
+    private handleLibraryFolderDrop(
+        state: LibraryDragState,
+        target: LibraryFolderDropTarget,
+    ): Promise<void> {
+        const draggedSelector: EditorResourceSelector = {
+            packageId: state.data.packageId,
+            resourceId: state.data.kind === "component" ? state.data.componentId : state.data.resourceId,
+        };
+        const selected = this.library.resourceSelectors;
+        const includesDragged = selected.some((selector) => (
+            selector.packageId === draggedSelector.packageId
+            && selector.resourceId === draggedSelector.resourceId
+        ));
+        const selectors = includesDragged
+            ? selected.filter((selector) => selector.packageId === target.packageId)
+            : [draggedSelector];
+        return this.events?.applyLibraryFolderMove(selectors, target.toPath) ?? Promise.resolve();
+    }
+
     private updateHierarchyToolbarState(component: ProjectSnapshotComponent | null): void {
         const key = this.getHierarchyDocumentKey();
         const hasNodes = Boolean(component?.children.length);
@@ -701,7 +738,10 @@ export class EditorProjectExplorer {
         hierarchy.getChild("status").grayed = !hasNodes;
         hierarchy.getChild("lock").grayed = !hasNodes;
         hierarchy.getChild("rename").grayed = this.document.nodeIds.length !== 1;
-        hierarchy.getChild("btnRelationDisabled").asButton.selected = this.hierarchyRelationsDisabled.has(key);
+        const relationDisabledButton = hierarchy.getChild("btnRelationDisabled").asButton;
+        relationDisabledButton.selected = false;
+        relationDisabledButton.enabled = false;
+        relationDisabledButton.grayed = true;
         hierarchy.getChild("btnShowAllInvisibles").asButton.selected = this.hierarchyShowAllInvisibles.has(key);
 
         const duplicateNames = new Set<string>();
@@ -776,21 +816,26 @@ export class EditorProjectExplorer {
     }
 
     private selectCurrentHierarchyNode(tree: fgui.GTree): void {
-        if (!this.document.primaryNodeId) return;
-        const find = (parent: fgui.GTreeNode): fgui.GTreeNode | null => {
+        const selectedIds = new Set(this.document.nodeIds);
+        if (selectedIds.size === 0) return;
+        const find = (parent: fgui.GTreeNode): Array<{ id: string; node: fgui.GTreeNode }> => {
+            const matched: Array<{ id: string; node: fgui.GTreeNode }> = [];
             for (let index = 0; index < parent.numChildren; index += 1) {
                 const child = parent.getChildAt(index);
                 const data = child.data as HierarchyItemData | null;
-                if (data?.nodeId === this.document.primaryNodeId) return child;
+                if (data && selectedIds.has(data.nodeId)) {
+                    matched.push({ id: data.nodeId, node: child });
+                }
                 if (child.isFolder) {
                     const nested = find(child);
-                    if (nested) return nested;
+                    if (nested.length > 0) matched.push(...nested);
                 }
             }
-            return null;
+            return matched;
         };
-        const selected = find(tree.rootNode);
-        if (selected) tree.selectNode(selected, true);
+        for (const entry of find(tree.rootNode)) {
+            tree.selectNode(entry.node, entry.id === this.document.primaryNodeId);
+        }
     }
 
     findResource(packageId: string, resourceId: string): ProjectSnapshotResource | null {
@@ -801,6 +846,8 @@ export class EditorProjectExplorer {
     dispose(): void {
         this.events = null;
         this.displayListActions = null;
+        this.unbindSnapshotReset?.();
+        this.unbindSnapshotReset = null;
         for (const unbind of this.viewUnbinders.splice(0).reverse()) unbind();
         this.library.dispose();
         this.resourcePreview.dispose();

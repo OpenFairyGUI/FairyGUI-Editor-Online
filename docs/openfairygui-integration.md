@@ -11,7 +11,7 @@
 
 ## 会话规则
 
-已有浏览器工作区必须通过 `BackendRuntime({ fileSystem }).openSession({ projectPath })` 打开，由后端读取源工程并报告保真度。无法读取、工程提升失败或保真度为 `unsupported` 时，保存和物化操作必须保持零写入，不能静默回退为默认工程。
+已有浏览器工作区必须通过 `BackendRuntime({ fileSystem }).openSession({ projectPath })` 打开，由后端读取源工程并报告保真度与结构化 `uamFidelityReport`。无法读取、工程提升失败或保真度为 `unsupported` 时，保存和物化操作必须保持零写入并在故障引导弹窗展示失败原因与差异路径，不能静默回退为默认工程。
 
 `openProjectSession()` 只用于明确的空工作区初始化或内部内存验证。活跃工作区使用 Web Locks 阻止第二个标签同时写入；页面刷新或终止后锁必须可释放并重新打开。
 

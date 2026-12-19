@@ -123,11 +123,25 @@ export class EditorDisplayListAuthoring {
     selectAllDisplayNodes(): void {
         const component = this.document.getSelectedComponent();
         if (!component) return;
-        const nodeIds = this.document.getScopedNodeIds(component);
+        const lockedIds = new Set(component.children.filter((node) => node.locked).map((node) => node.id));
+        const nodeIds = this.document.getScopedNodeIds(component).filter((id) => !lockedIds.has(id));
         this.document.setSelection(nodeIds, nodeIds[nodeIds.length - 1] || "");
         this.events?.refreshSelectionViews();
         this.chrome.setDebugAttribute("data-fairy-editor-document-selection", `all:${nodeIds.length}`);
-        this.chrome.setStatus(`Selected all ${nodeIds.length} display nodes.`);
+        this.chrome.setStatus(`Selected all ${nodeIds.length} unlocked display nodes.`);
+    }
+
+    private getActiveTargetGroupId(selector: { packageId: string; componentResourceId: string }): string {
+        const component = this.document.getSelectedComponent();
+        if (
+            !component
+            || this.document.packageId !== selector.packageId
+            || component.id !== selector.componentResourceId
+        ) {
+            return "";
+        }
+        const path = this.document.getActiveGroupPath(component);
+        return path[path.length - 1] || "";
     }
 
     selectNoDisplayNodes(): void {
@@ -218,11 +232,13 @@ export class EditorDisplayListAuthoring {
         const selector = this.getSelectedComponentSelector();
         if (!selector || !this.active) return false;
         const identity = this.session.liveSessionBridge.captureSessionIdentity();
+        const targetGroupId = this.getActiveTargetGroupId(selector);
         const preparation = prepareAddPrimitiveDisplayNode(
             this.session.liveSessionBridge.getWorkingProject(),
             selector,
             kind,
             point,
+            targetGroupId,
         );
         if (preparation.ok === false) return this.applyPreparation(preparation, identity);
         const operation = (preparation.transaction.operations || [preparation.transaction.operation])
@@ -250,14 +266,17 @@ export class EditorDisplayListAuthoring {
             ? state.data.componentId
             : state.data.resourceId;
         const identity = this.session.liveSessionBridge.captureSessionIdentity();
+        const targetSelector = {
+            packageId: state.targetPackageId,
+            componentResourceId: state.targetComponentId,
+        };
+        const targetGroupId = this.getActiveTargetGroupId(targetSelector);
         const preparation = preparePlaceResourceDisplayNode(
             this.session.liveSessionBridge.getWorkingProject(),
-            {
-                packageId: state.targetPackageId,
-                componentResourceId: state.targetComponentId,
-            },
+            targetSelector,
             { packageId: state.data.packageId, resourceId },
             point,
+            targetGroupId,
         );
         if (preparation.ok === false) {
             this.chrome.setDebugAttribute("data-fairy-editor-library-drag", "failed");
@@ -383,6 +402,12 @@ export class EditorDisplayListAuthoring {
         const selectedPackage = this.document.getSelectedPackage();
         if (!selectedPackage) return;
         const identity = this.session.liveSessionBridge.captureSessionIdentity();
+        const targetIndex = target.kind === "group" ? state.sourceIndex : target.targetIndex;
+        const targetGroupId = target.kind === "group"
+            ? target.targetGroupId
+            : target.kind === "reorder"
+                ? target.targetGroupId
+                : undefined;
         const preparation = prepareMoveDisplayNode(
             this.session.liveSessionBridge.getWorkingProject(),
             {
@@ -391,7 +416,8 @@ export class EditorDisplayListAuthoring {
                 displayNodeId: state.nodeId,
             },
             target.componentId,
-            target.targetIndex,
+            targetIndex,
+            targetGroupId,
         );
         if (!await this.applyPreparation(preparation, identity)) {
             this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-drag", "failed");
@@ -409,10 +435,14 @@ export class EditorDisplayListAuthoring {
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-drag", target.kind);
         this.chrome.setDebugAttribute(
             "data-fairy-editor-hierarchy-drop",
-            `${state.nodeId}:${target.componentId}@${target.targetIndex}`,
+            target.kind === "group"
+                ? `group:${state.nodeId}->${target.targetGroupId}`
+                : `${state.nodeId}:${target.componentId}@${targetIndex}`,
         );
         this.chrome.setStatus(
-            `Hierarchy ${target.kind}: ${state.nodeId} to ${target.componentId}@${target.targetIndex}.`,
+            target.kind === "group"
+                ? `Hierarchy group: ${state.nodeId} into ${target.targetGroupId}.`
+                : `Hierarchy ${target.kind}: ${state.nodeId} to ${target.componentId}@${targetIndex}.`,
         );
     }
 
@@ -506,10 +536,12 @@ export class EditorDisplayListAuthoring {
             this.chrome.setStatus("Paste skipped: select a target component after copying display nodes.");
             return;
         }
+        const targetGroupId = this.getActiveTargetGroupId(target);
         const preparation = preparePasteDisplayNodes(
             this.session.liveSessionBridge.getWorkingProject(),
             target,
             clipboard,
+            targetGroupId,
         );
         if (preparation.ok === false) {
             this.chrome.setStatus(`Paste unavailable: ${preparation.code}. ${preparation.message}`);
@@ -610,15 +642,16 @@ export class EditorDisplayListAuthoring {
 
     onAlignToolbarAction(mode: DesktopCanvasAlignmentMode): void {
         const selectedIds = this.document.nodeIds.slice();
-        const minimum = mode === "distributeX" || mode === "distributeY" ? 3 : 2;
+        const minimum = mode === "distributeX" || mode === "distributeY" ? 3 : 1;
         if (selectedIds.length < minimum) {
-            this.chrome.setStatus(`Canvas ${mode} requires at least ${minimum} selected nodes.`);
+            this.chrome.setStatus(`Canvas ${mode} requires at least ${minimum} selected node${minimum === 1 ? "" : "s"}.`);
             return;
         }
         const identity = this.session.liveSessionBridge.captureSessionIdentity();
         const owner = this.getSelectedComponentSelector();
         if (!identity || !owner) return;
         void this.applySelectionTransform(identity, owner, selectedIds, () => {
+            const activeComponent = this.document.getSelectedComponent();
             const selectedNodes = this.document.getSelectedNodes();
             return resolveDesktopCanvasAlignment(
                 selectedNodes.map((node) => ({
@@ -627,9 +660,15 @@ export class EditorDisplayListAuthoring {
                     y: node.y,
                     width: node.width,
                     height: node.height,
+                    pivotX: node.pivotX,
+                    pivotY: node.pivotY,
+                    pivotAsAnchor: node.pivotAsAnchor,
                 })),
                 mode,
                 this.document.primaryNodeId,
+                activeComponent
+                    ? { width: activeComponent.width, height: activeComponent.height }
+                    : undefined,
             ).map((node) => ({ ...node, nodeId: node.id }));
         }, `align ${mode}`, "data-fairy-editor-canvas-align", (transforms) => (
             `${mode}:${transforms.map((node) => (

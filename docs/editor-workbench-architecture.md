@@ -162,8 +162,8 @@ flowchart LR
 同技术栈的新编辑器产品建议按以下顺序复用：
 
 1. 复用 `EditorWorkbench` 生命周期和具体服务注册方式。
-2. 从 `createFairyGuiEditorCoreModules()` 选择真正需要的领域模块，或创建新的显式产品组合。
-3. 将导入、导出、发布、插件、资源健康等能力作为叶子模块增删。
+2. 从 `createFairyGuiEditorCoreModules()` 选择核心能力，或通过 `createFairyGuiEditorProductModulesForFeatures()` / `createFairyGuiEditorTrimmedModules()` 与 `createFairyGuiEditorWorkbenchFromModules()` 显式组装裁剪版产品（例如仅保留 `workspace-import` + `runtime-publish`，省略包导入导出、工作区 ZIP 导出、浏览器插件与资源健康）。
+3. 将导入、导出、发布、插件、资源健康等能力作为叶子模块增删；裁剪或运行期热拔出时，工具栏按钮（`tbImport`、`tbSaveAll`、`tbPublish`、`tbPublishSettings`）、开始页导入入口、工作区恢复按钮及文件/资源/工具菜单均按注册动作与贡献列表自动隐藏。
 4. 若 UI root 不再是 `Builder/MainView`，提供新的 Chrome/host 模块，而不是让领域模块直接查找全局视图。
 5. 只有第二个真实产品需要跨仓库版本同步时，才考虑把稳定模块发布为独立包。
 

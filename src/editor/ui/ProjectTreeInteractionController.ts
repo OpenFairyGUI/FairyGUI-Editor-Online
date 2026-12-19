@@ -21,6 +21,13 @@ export type HierarchyDropTarget =
         kind: "reorder";
         componentId: string;
         targetIndex: number;
+        targetGroupId?: string;
+        indicator: { x: number; y: number; width: number; height: number };
+    }
+    | {
+        kind: "group";
+        componentId: string;
+        targetGroupId: string;
         indicator: { x: number; y: number; width: number; height: number };
     }
     | {
@@ -29,6 +36,18 @@ export type HierarchyDropTarget =
         targetIndex: number;
         indicator: { x: number; y: number; width: number; height: number };
     };
+
+export interface LibraryFolderDropTarget {
+    kind: "folder";
+    packageId: string;
+    toPath: string;
+    indicator: { x: number; y: number; width: number; height: number };
+}
+
+export interface ExternalLibraryDropTarget {
+    bounds: { x: number; y: number; width: number; height: number };
+    apply: () => void;
+}
 
 export interface HierarchyDragState {
     cell: fgui.GComponent;
@@ -48,6 +67,8 @@ export interface LibraryDragState {
     startX: number;
     startY: number;
     point: { x: number; y: number } | null;
+    folderTarget: LibraryFolderDropTarget | null;
+    externalTarget: ExternalLibraryDropTarget | null;
 }
 
 export type ProjectTreeInteractionContext = {
@@ -55,16 +76,25 @@ export type ProjectTreeInteractionContext = {
     getSelectedComponentId(): string;
     getSelectedPackage(): ProjectSnapshotPackage | null;
     getSelectedComponent(): ProjectSnapshotComponent | null;
+    getLibraryTree?: () => fgui.GTree | null;
     findResourceType(packageId: string, resourceId: string): string;
     isComponentExported(packageId: string, componentId: string): boolean;
     showLibraryContextMenu(cell: fgui.GComponent, data: LibraryItemData): void;
     showHierarchyContextMenu(cell: fgui.GComponent, data: HierarchyItemData): void;
     openLibraryItem(data: Extract<LibraryItemData, { kind: "component" | "resource" }>): void;
+    openLibraryFolder?: (data: Extract<LibraryItemData, { kind: "folder" }>) => void;
+    openHierarchyNode?: (data: HierarchyItemData) => void;
     resolveAuthoringDropPoint(stageX: number, stageY: number): { x: number; y: number } | null;
+    resolveExternalLibraryDropTarget?: (
+        stageX: number,
+        stageY: number,
+        data: Extract<LibraryItemData, { kind: "component" | "resource" }>,
+    ) => ExternalLibraryDropTarget | null;
     selectHierarchyNode(data: HierarchyItemData): void;
     toggleHierarchyNodeLock(data: HierarchyItemData): void;
     toggleHierarchyNodeHidden(data: HierarchyItemData): void;
     applyLibraryDrop(state: LibraryDragState, point: { x: number; y: number }): Promise<void>;
+    applyLibraryFolderMove?: (state: LibraryDragState, target: LibraryFolderDropTarget) => Promise<void>;
     applyHierarchyDrop(state: HierarchyDragState, target: HierarchyDropTarget): Promise<void>;
     setDebugAttribute(name: string, value: string): void;
     setStatus(message: string): void;
@@ -114,6 +144,7 @@ export class ProjectTreeInteractionController {
     }
 
     configureHierarchyTree(tree: fgui.GTree): void {
+        tree.selectionMode = fgui.ListSelectionMode.Multiple;
         tree.treeNodeRender = (node, cell) => {
             this.setCellLabel(cell, this.nodeLabels.get(node) || "");
             const icon = this.nodeIcons.get(node);
@@ -122,6 +153,7 @@ export class ProjectTreeInteractionController {
             cell.off(fgui.Events.DRAG_MOVE, this, this.onHierarchyDragMove);
             cell.off(fgui.Events.DRAG_END, this, this.onHierarchyDragEnd);
             cell.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onHierarchyRightMouseDown);
+            cell.off(Laya.Event.DOUBLE_CLICK, this, this.onHierarchyDoubleClick);
             const data = node.data as HierarchyItemData | null;
             const status = cell.getChild("status")?.asButton;
             if (status) {
@@ -140,12 +172,22 @@ export class ProjectTreeInteractionController {
                 if (data) lock.onClick(this, this.onHierarchyLockClick, [cell]);
             }
             cell.draggable = Boolean(data);
-            if (data) cell.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onHierarchyRightMouseDown, [cell]);
+            if (data) {
+                cell.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onHierarchyRightMouseDown, [cell]);
+                cell.on(Laya.Event.DOUBLE_CLICK, this, this.onHierarchyDoubleClick, [cell]);
+            }
             if (!cell.draggable) return;
             cell.on(fgui.Events.DRAG_START, this, this.onHierarchyDragStart, [cell]);
             cell.on(fgui.Events.DRAG_MOVE, this, this.onHierarchyDragMove, [cell]);
             cell.on(fgui.Events.DRAG_END, this, this.onHierarchyDragEnd, [cell]);
         };
+    }
+
+    private onHierarchyDoubleClick(cell: fgui.GComponent, event: Laya.Event): void {
+        const data = cell.treeNode?.data as HierarchyItemData | null;
+        if (!data) return;
+        event.stopPropagation();
+        this.context.openHierarchyNode?.(data);
     }
 
     private onHierarchyRightMouseDown(cell: fgui.GComponent, event: Laya.Event): void {
@@ -206,10 +248,13 @@ export class ProjectTreeInteractionController {
                 : "";
         }
         if (data) cell.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onLibraryRightMouseDown, [cell]);
-        if (data?.kind === "component" || data?.kind === "resource") {
+        if (
+            data?.kind === "component" || data?.kind === "resource"
+            || (data?.kind === "folder" && cell.parent === this.libraryList)
+        ) {
             cell.on(Laya.Event.DOUBLE_CLICK, this, this.onLibraryDoubleClick, [cell]);
         }
-        cell.draggable = this.isPlaceableLibraryItem(data);
+        cell.draggable = this.isDraggableLibraryItem(data);
         if (!cell.draggable) return;
         cell.on(fgui.Events.DRAG_START, this, this.onLibraryDragStart, [cell]);
         cell.on(fgui.Events.DRAG_MOVE, this, this.onLibraryDragMove, [cell]);
@@ -221,6 +266,12 @@ export class ProjectTreeInteractionController {
         cell.tooltips = value;
         const title = cell.getChild("title")?.asTextField;
         if (title) setOverflowText(title, value);
+    }
+
+    private isDraggableLibraryItem(
+        data: LibraryItemData | null,
+    ): data is Extract<LibraryItemData, { kind: "component" | "resource" }> {
+        return Boolean(data && (data.kind === "component" || data.kind === "resource"));
     }
 
     private isPlaceableLibraryItem(
@@ -249,6 +300,11 @@ export class ProjectTreeInteractionController {
 
     private onLibraryDoubleClick(cell: fgui.GComponent, event: Laya.Event): void {
         const data = this.getLibraryCellData(cell);
+        if (data?.kind === "folder") {
+            event.stopPropagation();
+            this.context.openLibraryFolder?.(data);
+            return;
+        }
         if (data?.kind !== "component" && data?.kind !== "resource") return;
         event.stopPropagation();
         this.context.openLibraryItem(data);
@@ -256,7 +312,7 @@ export class ProjectTreeInteractionController {
 
     private onLibraryDragStart(cell: fgui.GComponent, event: Laya.Event): void {
         const data = this.getLibraryCellData(cell);
-        if (!this.isPlaceableLibraryItem(data)) return;
+        if (!this.isDraggableLibraryItem(data)) return;
         event.stopPropagation();
         this.libraryDragState = {
             cell,
@@ -266,6 +322,8 @@ export class ProjectTreeInteractionController {
             startX: cell.x,
             startY: cell.y,
             point: null,
+            folderTarget: null,
+            externalTarget: null,
         };
         cell.alpha = 0.7;
         this.context.setDebugAttribute("data-fairy-editor-library-drag", "active");
@@ -276,24 +334,98 @@ export class ProjectTreeInteractionController {
         const state = this.libraryDragState;
         if (!state || state.cell !== cell) return;
         event.stopPropagation();
-        state.point = this.context.resolveAuthoringDropPoint(Laya.stage.mouseX, Laya.stage.mouseY);
-        this.showLibraryDropIndicator(state.point, Laya.stage.mouseX, Laya.stage.mouseY);
+        const stageX = Laya.stage.mouseX;
+        const stageY = Laya.stage.mouseY;
+        state.folderTarget = this.resolveLibraryFolderDropTarget(state, stageX, stageY);
+        if (state.folderTarget) {
+            state.point = null;
+            state.externalTarget = null;
+            this.showBoxDropIndicator(state.folderTarget.indicator);
+            return;
+        }
+        state.externalTarget = this.context.resolveExternalLibraryDropTarget?.(stageX, stageY, state.data) || null;
+        if (state.externalTarget) {
+            state.point = null;
+            this.showBoxDropIndicator(state.externalTarget.bounds);
+            return;
+        }
+        state.point = this.isPlaceableLibraryItem(state.data)
+            ? this.context.resolveAuthoringDropPoint(stageX, stageY)
+            : null;
+        this.showLibraryDropIndicator(state.point, stageX, stageY);
     }
 
     private onLibraryDragEnd(cell: fgui.GComponent, event: Laya.Event): void {
         const state = this.libraryDragState;
         if (!state || state.cell !== cell) return;
         event.stopPropagation();
-        const point = this.context.resolveAuthoringDropPoint(Laya.stage.mouseX, Laya.stage.mouseY) || state.point;
+        const stageX = Laya.stage.mouseX;
+        const stageY = Laya.stage.mouseY;
+        const folderTarget = this.resolveLibraryFolderDropTarget(state, stageX, stageY) || state.folderTarget;
+        const externalTarget = !folderTarget
+            ? (this.context.resolveExternalLibraryDropTarget?.(stageX, stageY, state.data) || state.externalTarget)
+            : null;
+        const point = !folderTarget && !externalTarget && this.isPlaceableLibraryItem(state.data)
+            ? (this.context.resolveAuthoringDropPoint(stageX, stageY) || state.point)
+            : null;
         this.libraryDragState = null;
         this.restoreDraggedCell(state);
         this.dropIndicator.visible = false;
+        if (folderTarget && this.context.applyLibraryFolderMove) {
+            void this.context.applyLibraryFolderMove(state, folderTarget);
+            return;
+        }
+        if (externalTarget) {
+            externalTarget.apply();
+            this.context.setDebugAttribute("data-fairy-editor-library-drag", "applied-input");
+            return;
+        }
         if (!point) {
             this.context.setDebugAttribute("data-fairy-editor-library-drag", "cancelled");
-            this.context.setStatus("Library drag cancelled: drop inside the component canvas.");
+            this.context.setStatus("Library drag cancelled: drop inside a folder or the component canvas.");
             return;
         }
         void this.context.applyLibraryDrop(state, point);
+    }
+
+    private resolveLibraryFolderDropTarget(
+        state: LibraryDragState,
+        stageX: number,
+        stageY: number,
+    ): LibraryFolderDropTarget | null {
+        const containers: Array<fgui.GList | null | undefined> = [
+            this.context.getLibraryTree?.(),
+            this.libraryList,
+        ];
+        for (const container of containers) {
+            if (!container || !container.visible) continue;
+            const containerBounds = container.localToGlobalRect(0, 0, container.width, container.height);
+            if (!this.pointInsideRect(stageX, stageY, containerBounds)) continue;
+            for (let index = 0; index < container.numChildren; index += 1) {
+                const item = container.getChildAt(index);
+                if (item === state.cell) continue;
+                const data = (item.treeNode?.data || item.data) as LibraryItemData | null;
+                if (!data || data.packageId !== state.data.packageId) continue;
+                if (data.kind !== "folder" && data.kind !== "package") continue;
+                const bounds = item.localToGlobalRect(0, 0, item.width, item.height);
+                if (!this.pointInsideRect(stageX, stageY, bounds)) continue;
+                return {
+                    kind: "folder",
+                    packageId: data.packageId,
+                    toPath: data.kind === "folder" ? data.path : "/",
+                    indicator: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+                };
+            }
+        }
+        return null;
+    }
+
+    private showBoxDropIndicator(rect: { x: number; y: number; width: number; height: number }): void {
+        const point = this.mainView.globalToLocal(rect.x, rect.y);
+        this.dropIndicator.setXY(point.x, point.y);
+        this.dropIndicator.setSize(Math.max(1, rect.width), Math.max(1, rect.height));
+        this.dropIndicator.drawRect(2, "#57d6ff", "rgba(87,214,255,0.12)");
+        this.showDropIndicator();
     }
 
     private showLibraryDropIndicator(point: { x: number; y: number } | null, stageX: number, stageY: number): void {
@@ -380,7 +512,13 @@ export class ProjectTreeInteractionController {
         const component = this.context.getSelectedComponent();
         const treeBounds = this.hierarchyTree.localToGlobalRect(0, 0, this.hierarchyTree.width, this.hierarchyTree.height);
         if (!component || !this.pointInsideRect(stageX, stageY, treeBounds)) return null;
-        let closest: { targetIndex: number; after: boolean; bounds: Laya.Rectangle } | null = null;
+        const sourceNode = component.children[state.sourceIndex];
+        let closest: {
+            targetIndex: number;
+            targetGroupId: string;
+            after: boolean;
+            bounds: Laya.Rectangle;
+        } | null = null;
         let closestDistance = Number.POSITIVE_INFINITY;
         for (let index = 0; index < this.hierarchyTree.numChildren; index += 1) {
             const item = this.hierarchyTree.getChildAt(index);
@@ -388,25 +526,46 @@ export class ProjectTreeInteractionController {
             if (!data || data.nodeId === state.nodeId) continue;
             const targetIndex = component.children.findIndex((node) => node.id === data.nodeId);
             if (targetIndex < 0) continue;
+            const targetNode = component.children[targetIndex];
             const bounds = item.localToGlobalRect(0, 0, item.width, item.height);
+            if (
+                targetNode.type === "GGroup"
+                && stageY >= bounds.y + bounds.height * 0.25
+                && stageY <= bounds.y + bounds.height * 0.75
+            ) {
+                if (sourceNode?.group === targetNode.id) return null;
+                return {
+                    kind: "group",
+                    componentId: state.sourceComponentId,
+                    targetGroupId: targetNode.id,
+                    indicator: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+                };
+            }
             const centerY = bounds.y + bounds.height / 2;
             const distance = Math.abs(stageY - centerY);
             if (distance >= closestDistance) continue;
             closestDistance = distance;
-            closest = { targetIndex, after: stageY >= centerY, bounds };
+            closest = {
+                targetIndex,
+                targetGroupId: targetNode.group || "",
+                after: stageY >= centerY,
+                bounds,
+            };
         }
         if (!closest) return null;
-        const targetIndex = resolveDesktopHierarchyDropIndex(
+        const resolvedIndex = resolveDesktopHierarchyDropIndex(
             state.sourceIndex,
             closest.targetIndex,
             closest.after,
             component.children.length,
         );
-        if (targetIndex === null) return null;
+        const groupChanges = Boolean(sourceNode && sourceNode.group !== closest.targetGroupId);
+        if (resolvedIndex === null && !groupChanges) return null;
         return {
             kind: "reorder",
             componentId: state.sourceComponentId,
-            targetIndex,
+            targetIndex: resolvedIndex === null ? state.sourceIndex : resolvedIndex,
+            targetGroupId: closest.targetGroupId,
             indicator: {
                 x: treeBounds.x + 4,
                 y: closest.bounds.y + (closest.after ? closest.bounds.height : 0) - 1,

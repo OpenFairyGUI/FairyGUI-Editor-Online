@@ -38,7 +38,26 @@ export interface DesktopCanvasSelectableRect extends DesktopCanvasRect {
     id: string;
 }
 
-export type DesktopCanvasTransformRect = DesktopCanvasSelectableRect;
+export interface DesktopCanvasTransformRect extends DesktopCanvasSelectableRect {
+    pivotX?: number;
+    pivotY?: number;
+    pivotAsAnchor?: boolean;
+}
+
+export type DesktopCanvasResizeHandle =
+    | "nw"
+    | "n"
+    | "ne"
+    | "e"
+    | "se"
+    | "s"
+    | "sw"
+    | "w";
+
+export interface DesktopCanvasDirectionalResizeOptions {
+    keepAspect?: boolean;
+    snapStep?: number;
+}
 
 export interface DesktopCanvasRotationTransform extends DesktopCanvasPoint {
     id: string;
@@ -150,10 +169,17 @@ export function resolveDesktopCanvasDragPosition(
     startPosition: DesktopCanvasPoint,
     startPointer: DesktopCanvasPoint,
     currentPointer: DesktopCanvasPoint,
+    lockAxis = false,
 ): DesktopCanvasPoint {
+    let dx = currentPointer.x - startPointer.x;
+    let dy = currentPointer.y - startPointer.y;
+    if (lockAxis) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+    }
     return {
-        x: Math.round(startPosition.x + currentPointer.x - startPointer.x),
-        y: Math.round(startPosition.y + currentPointer.y - startPointer.y),
+        x: Math.round(startPosition.x + dx),
+        y: Math.round(startPosition.y + dy),
     };
 }
 
@@ -219,19 +245,154 @@ export function snapDesktopCanvasValue(
     return step > 0 ? Math.round(value / step) * step : value;
 }
 
+function toVisualTransformRect(item: DesktopCanvasTransformRect): DesktopCanvasTransformRect {
+    const offsetX = item.pivotAsAnchor ? (item.pivotX ?? 0) * item.width : 0;
+    const offsetY = item.pivotAsAnchor ? (item.pivotY ?? 0) * item.height : 0;
+    return {
+        ...item,
+        x: item.x - offsetX,
+        y: item.y - offsetY,
+    };
+}
+
+function fromVisualTransformRect(
+    visual: DesktopCanvasRect,
+    item: DesktopCanvasTransformRect,
+): DesktopCanvasTransformRect {
+    const width = Math.max(1, Math.round(visual.width));
+    const height = Math.max(1, Math.round(visual.height));
+    const offsetX = item.pivotAsAnchor ? (item.pivotX ?? 0) * width : 0;
+    const offsetY = item.pivotAsAnchor ? (item.pivotY ?? 0) * height : 0;
+    return {
+        ...item,
+        x: Math.round(visual.x + offsetX),
+        y: Math.round(visual.y + offsetY),
+        width,
+        height,
+    };
+}
+
+export function resolveDesktopCanvasDirectionalResize(
+    startBounds: DesktopCanvasRect,
+    handle: DesktopCanvasResizeHandle,
+    startPointer: DesktopCanvasPoint,
+    currentPointer: DesktopCanvasPoint,
+    options: DesktopCanvasDirectionalResizeOptions = {},
+): DesktopCanvasRect {
+    const dx = currentPointer.x - startPointer.x;
+    const dy = currentPointer.y - startPointer.y;
+    const snapStep = options.snapStep && options.snapStep > 0 ? options.snapStep : 0;
+    const snap = (value: number): number => (snapStep > 0 ? snapDesktopCanvasValue(value, snapStep) : value);
+
+    const west = handle.includes("w");
+    const east = handle.includes("e");
+    const north = handle.includes("n");
+    const south = handle.includes("s");
+
+    const startRight = startBounds.x + startBounds.width;
+    const startBottom = startBounds.y + startBounds.height;
+
+    const left = west ? Math.min(startRight - 1, snap(startBounds.x + dx)) : startBounds.x;
+    const right = east ? Math.max(startBounds.x + 1, snap(startRight + dx)) : startRight;
+    const top = north ? Math.min(startBottom - 1, snap(startBounds.y + dy)) : startBounds.y;
+    const bottom = south ? Math.max(startBounds.y + 1, snap(startBottom + dy)) : startBottom;
+
+    let width = Math.max(1, Math.round(right - left));
+    let height = Math.max(1, Math.round(bottom - top));
+    let x = Math.round(left);
+    let y = Math.round(top);
+
+    if (options.keepAspect && startBounds.width > 0 && startBounds.height > 0) {
+        const aspect = startBounds.width / startBounds.height;
+        if ((west || east) && !(north || south)) {
+            height = Math.max(1, Math.round(width / aspect));
+        } else if ((north || south) && !(west || east)) {
+            width = Math.max(1, Math.round(height * aspect));
+        } else {
+            const widthDelta = Math.abs(width / startBounds.width - 1);
+            const heightDelta = Math.abs(height / startBounds.height - 1);
+            if (widthDelta >= heightDelta) {
+                height = Math.max(1, Math.round(width / aspect));
+            } else {
+                width = Math.max(1, Math.round(height * aspect));
+            }
+        }
+        if (west) x = Math.round(startRight - width);
+        if (north) y = Math.round(startBottom - height);
+    }
+
+    return { x, y, width, height };
+}
+
+export function resolveDesktopCanvasGroupBoundsResize(
+    items: DesktopCanvasTransformRect[],
+    startBounds: DesktopCanvasRect,
+    targetBounds: DesktopCanvasRect,
+): DesktopCanvasTransformRect[] {
+    if (items.length === 0) return [];
+    const safeStartWidth = Math.max(1, startBounds.width);
+    const safeStartHeight = Math.max(1, startBounds.height);
+    const targetWidth = Math.max(1, Math.round(targetBounds.width));
+    const targetHeight = Math.max(1, Math.round(targetBounds.height));
+    if (items.length === 1) {
+        return [fromVisualTransformRect({
+            x: targetBounds.x,
+            y: targetBounds.y,
+            width: targetWidth,
+            height: targetHeight,
+        }, items[0])];
+    }
+    const scaleX = targetWidth / safeStartWidth;
+    const scaleY = targetHeight / safeStartHeight;
+    return items.map((item) => {
+        const visual = toVisualTransformRect(item);
+        return fromVisualTransformRect({
+            x: targetBounds.x + (visual.x - startBounds.x) * scaleX,
+            y: targetBounds.y + (visual.y - startBounds.y) * scaleY,
+            width: Math.max(1, visual.width * scaleX),
+            height: Math.max(1, visual.height * scaleY),
+        }, item);
+    });
+}
+
 export function resolveDesktopCanvasAlignment(
     items: DesktopCanvasTransformRect[],
     mode: DesktopCanvasAlignmentMode,
     primaryId: string,
+    canvasBounds?: { width: number; height: number },
 ): DesktopCanvasTransformRect[] {
-    if (items.length < 2) return items.map((item) => ({ ...item }));
-    const bounds = getDesktopCanvasBounds(items)!;
-    const primary = items.find((item) => item.id === primaryId) || items[0];
-    const result = new Map(items.map((item) => [item.id, { ...item }]));
+    if (items.length === 0) return [];
+    if (items.length === 1) {
+        const item = items[0];
+        if (!canvasBounds || mode === "distributeX" || mode === "distributeY") {
+            return [{ ...item }];
+        }
+        const canvasWidth = Math.max(1, Math.round(canvasBounds.width));
+        const canvasHeight = Math.max(1, Math.round(canvasBounds.height));
+        const visual = toVisualTransformRect(item);
+        let vx = visual.x;
+        let vy = visual.y;
+        let width = visual.width;
+        let height = visual.height;
+        if (mode === "left") vx = 0;
+        if (mode === "centerX") vx = Math.round((canvasWidth - width) / 2);
+        if (mode === "right") vx = canvasWidth - width;
+        if (mode === "top") vy = 0;
+        if (mode === "centerY") vy = Math.round((canvasHeight - height) / 2);
+        if (mode === "bottom") vy = canvasHeight - height;
+        if (mode === "sameWidth") width = canvasWidth;
+        if (mode === "sameHeight") height = canvasHeight;
+        return [fromVisualTransformRect({ x: vx, y: vy, width, height }, item)];
+    }
+
+    const visualItems = items.map((item) => toVisualTransformRect(item));
+    const bounds = getDesktopCanvasBounds(visualItems)!;
+    const primary = visualItems.find((item) => item.id === primaryId) || visualItems[0];
+    const visualResult = new Map(visualItems.map((item) => [item.id, { ...item }]));
     if (mode === "distributeX" || mode === "distributeY") {
-        if (items.length < 3) return [...result.values()];
+        if (visualItems.length < 3) return items.map((item) => ({ ...item }));
         const horizontal = mode === "distributeX";
-        const sorted = [...items].sort((left, right) => (
+        const sorted = [...visualItems].sort((left, right) => (
             (horizontal ? left.x - right.x : left.y - right.y) || left.id.localeCompare(right.id)
         ));
         const first = sorted[0];
@@ -246,16 +407,16 @@ export function resolveDesktopCanvasAlignment(
         const gap = (span - totalSize) / (sorted.length - 1);
         let cursor = horizontal ? first.x + first.width : first.y + first.height;
         for (const item of sorted.slice(1, -1)) {
-            const target = result.get(item.id)!;
+            const target = visualResult.get(item.id)!;
             if (horizontal) target.x = Math.round(cursor + gap);
             else target.y = Math.round(cursor + gap);
             cursor = (horizontal ? target.x + item.width : target.y + item.height);
         }
-        return items.map((item) => result.get(item.id)!);
+        return items.map((item) => fromVisualTransformRect(visualResult.get(item.id)!, item));
     }
 
-    for (const item of items) {
-        const target = result.get(item.id)!;
+    for (const item of visualItems) {
+        const target = visualResult.get(item.id)!;
         if (mode === "left") target.x = bounds.x;
         if (mode === "centerX") target.x = Math.round(bounds.x + (bounds.width - item.width) / 2);
         if (mode === "right") target.x = bounds.x + bounds.width - item.width;
@@ -265,7 +426,7 @@ export function resolveDesktopCanvasAlignment(
         if (mode === "sameWidth") target.width = primary.width;
         if (mode === "sameHeight") target.height = primary.height;
     }
-    return items.map((item) => result.get(item.id)!);
+    return items.map((item) => fromVisualTransformRect(visualResult.get(item.id)!, item));
 }
 
 export function inferDesktopCanvasSpacing(
@@ -441,13 +602,47 @@ export function resolveDesktopCanvasGraphPoint(
     return result;
 }
 
+export function insertDesktopCanvasPolygonPoint(
+    points: number[],
+    afterIndex: number,
+    point?: DesktopCanvasPoint,
+): number[] {
+    if (points.length < 6 || points.length % 2 !== 0) return [...points];
+    const count = points.length / 2;
+    if (!Number.isInteger(afterIndex) || afterIndex < 0 || afterIndex >= count) {
+        return [...points];
+    }
+    const nextIndex = (afterIndex + 1) % count;
+    const inserted = point
+        ? { x: Math.round(point.x), y: Math.round(point.y) }
+        : {
+            x: Math.round((points[afterIndex * 2] + points[nextIndex * 2]) / 2),
+            y: Math.round((points[afterIndex * 2 + 1] + points[nextIndex * 2 + 1]) / 2),
+        };
+    const result = [...points];
+    result.splice((afterIndex + 1) * 2, 0, inserted.x, inserted.y);
+    return result;
+}
+
+export function removeDesktopCanvasPolygonPoint(
+    points: number[],
+    pointIndex: number,
+): number[] | null {
+    if (points.length < 8 || points.length % 2 !== 0) return null;
+    const count = points.length / 2;
+    if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= count) return null;
+    const result = [...points];
+    result.splice(pointIndex * 2, 2);
+    return result;
+}
+
 export function resolveDesktopCanvasRegularPolygonDistance(
     pointer: DesktopCanvasPoint,
     width: number,
     height: number,
 ): number {
     const radius = Math.max(1, Math.min(width, height) / 2);
-    const distance = Math.hypot(pointer.x - width / 2, pointer.y - height / 2) / radius;
+    const distance = Math.hypot(pointer.x - radius, pointer.y - radius) / radius;
     return Math.round(Math.min(1, Math.max(0, distance)) * 10_000) / 10_000;
 }
 

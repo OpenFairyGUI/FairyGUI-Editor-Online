@@ -1,7 +1,12 @@
 import {
     createInspectorButton,
+    disposePopupMenu,
     setActionEnabled,
 } from "./EditorFormControls";
+import {
+    groupTimelineTracks,
+    type TimelineTrack,
+} from "../runtime/AuthoringTransitionPreview";
 
 export interface TimelineTransitionData {
     name: string;
@@ -27,6 +32,7 @@ export interface TimelineModel {
         time?: number;
         duration?: number;
         tween?: boolean;
+        label?: string;
     }>;
 }
 
@@ -40,8 +46,14 @@ type TimelinePanelCallbacks = {
     onAdd: () => void;
     onEdit: () => void;
     onRemove: () => void;
+    onDuplicate?: () => void;
+    onCopyItem?: () => void;
+    onPasteItem?: (atFrame: number) => void;
+    canPasteItem?: () => boolean;
+    onEditTransitionProperties: () => void;
     onSelection: () => void;
     onTimingChange: (change: TimelineTimingChange) => void;
+    onScrubFrame?: (frame: number | null) => void;
     setDebugAttribute: (name: string, value: string) => void;
     setStatus: (message: string) => void;
 };
@@ -54,49 +66,79 @@ type TimelineDragState = TimelineTimingChange & {
     moved: boolean;
 };
 
-const TIMELINE_PIXELS_PER_FRAME = 4;
+type TimelineScrubState = {
+    touchId: number;
+};
+
+const DEFAULT_TIMELINE_PIXELS_PER_FRAME = 6;
 
 export class TimelinePanelController {
     private selectedItemIndex = -1;
     private keyboardActive = false;
     private dragState: TimelineDragState | null = null;
+    private scrubState: TimelineScrubState | null = null;
     private liveSession = false;
+    private pixelsPerFrame = DEFAULT_TIMELINE_PIXELS_PER_FRAME;
+    private currentFrame = 0;
+    private maxFrame = 0;
+    private currentFps = 24;
+    private activeTransitionName = "";
+    private playing = false;
+    private playStartMs = 0;
+    private playStartFrame = 0;
+    private playRafId: number | null = null;
+    private trackMenu: fgui.PopupMenu | null = null;
+    private readonly dynamicRowOverlays: fgui.GObject[] = [];
+    private syncingScroll = false;
 
     constructor(
         private readonly view: fgui.GComponent,
         private readonly callbacks: TimelinePanelCallbacks,
     ) {
         this.configureActionBar();
-        this.view.getChild("nameList").on(
-            fgui.Events.CLICK_ITEM,
-            this,
-            this.onTimelineNameItemClick,
-        );
-        this.view.getChild("list").on(
-            fgui.Events.CLICK_ITEM,
-            this,
-            this.onTimelineRowItemClick,
-        );
+        const nameList = this.view.getChild("nameList").asList;
+        const timelineList = this.view.getChild("list").asList;
+        nameList.on(fgui.Events.CLICK_ITEM, this, this.onTimelineNameItemClick);
+        timelineList.on(fgui.Events.CLICK_ITEM, this, this.onTimelineRowItemClick);
+        timelineList.on(fgui.Events.SCROLL, this, this.onTimelineListScroll);
+        nameList.on(fgui.Events.SCROLL, this, this.onTimelineNameScroll);
+        const numBar = this.view.getChild("numBar");
+        if (numBar) {
+            numBar.touchable = true;
+            numBar.on(Laya.Event.MOUSE_DOWN, this, this.onRulerMouseDown);
+        }
+        const maxFrameSlider = this.view.getChild("maxFrame")?.asSlider;
+        if (maxFrameSlider) {
+            maxFrameSlider.value = 3;
+            maxFrameSlider.on(fgui.Events.STATE_CHANGED, this, this.onMaxFrameSliderChanged);
+        }
     }
 
     dispose(): void {
+        this.stopPlayback(false);
+        this.cancelScrub();
         this.cancelDrag(true);
+        disposePopupMenu(this.trackMenu);
+        this.trackMenu = null;
+        this.clearDynamicRowOverlays();
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTimelineDragMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTimelineDragMouseUp);
-        this.view.getChild("nameList").off(
-            fgui.Events.CLICK_ITEM,
-            this,
-            this.onTimelineNameItemClick,
-        );
-        this.view.getChild("list").off(
-            fgui.Events.CLICK_ITEM,
-            this,
-            this.onTimelineRowItemClick,
-        );
+        const nameList = this.view.getChild("nameList").asList;
+        const timelineList = this.view.getChild("list").asList;
+        nameList.off(fgui.Events.CLICK_ITEM, this, this.onTimelineNameItemClick);
+        timelineList.off(fgui.Events.CLICK_ITEM, this, this.onTimelineRowItemClick);
+        timelineList.off(fgui.Events.SCROLL, this, this.onTimelineListScroll);
+        nameList.off(fgui.Events.SCROLL, this, this.onTimelineNameScroll);
+        const numBar = this.view.getChild("numBar");
+        if (numBar) numBar.off(Laya.Event.MOUSE_DOWN, this, this.onRulerMouseDown);
+        const maxFrameSlider = this.view.getChild("maxFrame")?.asSlider;
+        if (maxFrameSlider) maxFrameSlider.off(fgui.Events.STATE_CHANGED, this, this.onMaxFrameSliderChanged);
         for (const [name, handler] of [
             ["timelineAddAction", this.callbacks.onAdd],
             ["timelineEditAction", this.callbacks.onEdit],
             ["timelineRemoveAction", this.callbacks.onRemove],
+            ["timelineTransitionProps", this.callbacks.onEditTransitionProperties],
+            ["timelinePlayAction", this.onPlayToggleClick],
         ] as const) {
             const button = this.view.getChild(name);
             if (!button) continue;
@@ -120,6 +162,43 @@ export class TimelinePanelController {
         this.selectedItemIndex = index;
     }
 
+    getCurrentFrame(): number {
+        return this.currentFrame;
+    }
+
+    isPlaying(): boolean {
+        return this.playing;
+    }
+
+    togglePlay(): boolean {
+        if (this.playing) {
+            this.stopPlayback(true);
+            return false;
+        }
+        if (!this.activeTransitionName) return false;
+        this.playing = true;
+        this.playStartFrame = this.currentFrame >= this.maxFrame ? 0 : this.currentFrame;
+        this.playStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+        this.updatePlayButtonLabel();
+        this.setCurrentFrame(this.playStartFrame, true);
+        this.schedulePlayStep();
+        return true;
+    }
+
+    stopPlayback(clearPreview = false): void {
+        if (this.playRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.playRafId);
+        }
+        this.playRafId = null;
+        const wasPlaying = this.playing;
+        this.playing = false;
+        this.updatePlayButtonLabel();
+        if (clearPreview) {
+            this.callbacks.onScrubFrame?.(null);
+            if (wasPlaying) this.callbacks.setStatus(`动效 ${this.activeTransitionName} 预览已停止。`);
+        }
+    }
+
     setKeyboardActive(active: boolean): void {
         this.keyboardActive = active;
     }
@@ -135,9 +214,9 @@ export class TimelinePanelController {
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTimelineDragMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTimelineDragMouseUp);
         if (restore) {
-            state.range.x = state.item.time * TIMELINE_PIXELS_PER_FRAME;
+            state.range.x = state.item.time * this.pixelsPerFrame;
             state.range.width = state.item.tween
-                ? Math.max(8, state.item.duration * TIMELINE_PIXELS_PER_FRAME)
+                ? Math.max(8, state.item.duration * this.pixelsPerFrame)
                 : 8;
         }
         return true;
@@ -150,8 +229,15 @@ export class TimelinePanelController {
         liveSession: boolean,
         visible: boolean,
         editingBar: fgui.GLabel,
+        nodeNames: ReadonlyMap<string, string> = new Map(),
     ): void {
+        if (selectedTransitionName !== this.activeTransitionName) {
+            this.stopPlayback(false);
+            this.currentFrame = 0;
+        }
+        this.activeTransitionName = selectedTransitionName;
         this.cancelDrag(true);
+        this.clearDynamicRowOverlays();
         this.liveSession = liveSession;
         const nameList = this.view.getChild("nameList").asList;
         const timelineList = this.view.getChild("list").asList;
@@ -168,7 +254,8 @@ export class TimelinePanelController {
             time: Math.max(0, Math.round(Number(item.time || 0))),
             duration: Math.max(0, Math.round(Number(item.duration || 0))),
             tween: Boolean(item.tween),
-        } satisfies TimelineItemData));
+            label: typeof item.label === "string" ? item.label : "",
+        }));
         if (this.selectedItemIndex < 0 || this.selectedItemIndex >= items.length) {
             this.selectedItemIndex = items.length > 0 ? 0 : -1;
         }
@@ -179,49 +266,66 @@ export class TimelinePanelController {
             ),
             0,
         );
-        const rowWidth = Math.max(400, (maxFrame + 10) * TIMELINE_PIXELS_PER_FRAME);
-        for (const item of items) {
+        this.maxFrame = maxFrame;
+        this.currentFps = Math.max(1, Math.round(Number(selectedModel?.fps || 24)));
+        if (this.currentFrame > Math.max(maxFrame, 60)) {
+            this.currentFrame = maxFrame;
+        }
+
+        const tracks: TimelineTrack[] = groupTimelineTracks(items, nodeNames);
+        const rowWidth = Math.max(460, (maxFrame + 20) * this.pixelsPerFrame);
+        for (const track of tracks) {
+            const activeTrackItem = track.items.find((entry) => entry.itemIndex === this.selectedItemIndex)
+                || track.items[0];
+            const trackSelected = track.items.some((entry) => entry.itemIndex === this.selectedItemIndex);
+
             const nameItem = nameList.addItemFromPool().asButton;
-            nameItem.title = item.targetNodeId || "(root)";
-            nameItem.selected = item.itemIndex === this.selectedItemIndex;
-            nameItem.data = item;
-            nameItem.tooltips = "Select this item. Insert duplicates, Delete removes, Enter edits its values.";
+            nameItem.title = track.targetName;
+            nameItem.selected = trackSelected;
+            nameItem.data = activeTrackItem;
+            nameItem.tooltips = `${track.targetName} · ${track.actionLabel}（${track.items.length} 个关键帧/补间）\n点击选中，右键打开轨道菜单。`;
             const type = nameItem.getChild("type");
-            if (type) type.text = `${item.tween ? "tween" : "key"} #${item.actionType}`;
+            if (type) type.text = track.actionLabel;
+            nameItem.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTrackRightClick);
+            nameItem.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTrackRightClick, [nameItem]);
 
             const row = timelineList.addItemFromPool().asButton;
             row.width = rowWidth;
-            row.selected = item.itemIndex === this.selectedItemIndex;
-            row.data = item;
-            row.tooltips = item.tween
-                ? "Drag to move; drag the right edge for duration. Insert/Delete/Enter edit the selected item."
-                : "Drag to move the key frame. Insert/Delete/Enter edit the selected item.";
+            row.selected = trackSelected;
+            row.data = activeTrackItem;
+            row.tooltips = activeTrackItem.tween
+                ? "拖动色条调整起始帧，拖动右边缘调整时长；点击其他关键帧点可切换选中。"
+                : "拖动关键帧调整起始帧；右键打开轨道菜单。";
             const range = row.getChild("range");
             if (range) {
-                range.x = item.time * TIMELINE_PIXELS_PER_FRAME;
-                range.width = item.tween
-                    ? Math.max(8, item.duration * TIMELINE_PIXELS_PER_FRAME)
+                range.x = activeTrackItem.time * this.pixelsPerFrame;
+                range.width = activeTrackItem.tween
+                    ? Math.max(8, activeTrackItem.duration * this.pixelsPerFrame)
                     : 8;
             }
+            this.renderTrackMarkers(row, track);
             row.off(Laya.Event.MOUSE_DOWN, this, this.onTimelineRowMouseDown);
             row.on(Laya.Event.MOUSE_DOWN, this, this.onTimelineRowMouseDown, [row]);
+            row.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTrackRightClick);
+            row.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTrackRightClick, [row]);
         }
 
-        const titleMaxFrame = Math.max(60, Math.ceil(maxFrame / 10) * 10);
+        const titleMaxFrame = Math.max(60, Math.ceil((maxFrame + 10) / 10) * 10);
         for (let frame = 0; frame <= titleMaxFrame; frame += 10) {
             const title = timeTitles.addItemFromPool().asCom;
-            title.width = TIMELINE_PIXELS_PER_FRAME * 10;
+            title.width = this.pixelsPerFrame * 10;
             const label = title.getChild("t0");
             if (label) label.text = String(frame);
         }
-        const fps = Math.max(1, Math.round(Number(selectedModel?.fps || 24)));
-        this.view.getChild("fps").text = String(fps);
-        this.view.getChild("frame").text = String(maxFrame);
-        this.view.getChild("time").text = `${(maxFrame / fps).toFixed(2)}s`;
+        this.view.getChild("fps").text = String(this.currentFps);
+        this.updatePlayheadVisual();
         this.view.getController("status").selectedIndex = items.length > 0 ? 2 : 0;
         this.setActionState("timelineAddAction", liveSession && Boolean(selectedTransitionName));
         this.setActionState("timelineEditAction", liveSession && this.selectedItemIndex >= 0);
         this.setActionState("timelineRemoveAction", liveSession && this.selectedItemIndex >= 0);
+        this.setActionState("timelineTransitionProps", liveSession && Boolean(selectedTransitionName));
+        this.setActionState("timelinePlayAction", Boolean(selectedTransitionName) && items.length > 0);
+        this.updatePlayButtonLabel();
         const prompt = this.view.getChild("prompt");
         if (prompt) {
             prompt.text = transitions.length > 0
@@ -229,6 +333,10 @@ export class TimelinePanelController {
                 : "当前组件没有可用的过渡。";
         }
         this.fitEditingBar(editingBar, selectedTransitionName || "无过渡");
+        this.callbacks.setDebugAttribute(
+            "data-fairy-editor-timeline-tracks",
+            `${tracks.length}:${items.length}`,
+        );
         this.callbacks.setDebugAttribute(
             "data-fairy-editor-timeline-model",
             `${selectedTransitionName || "none"}:${items.map((item) => (
@@ -243,9 +351,11 @@ export class TimelinePanelController {
 
     private configureActionBar(): void {
         const actions = [
-            { name: "timelineAddAction", title: "+ 动作", x: 4, handler: this.callbacks.onAdd },
-            { name: "timelineEditAction", title: "编辑", x: 62, handler: this.callbacks.onEdit },
-            { name: "timelineRemoveAction", title: "删除", x: 112, handler: this.callbacks.onRemove },
+            { name: "timelineAddAction", title: "+ 动作", x: 4, width: 54, handler: this.callbacks.onAdd },
+            { name: "timelineEditAction", title: "编辑", x: 62, width: 44, handler: this.callbacks.onEdit },
+            { name: "timelineRemoveAction", title: "删除", x: 110, width: 44, handler: this.callbacks.onRemove },
+            { name: "timelineTransitionProps", title: "属性…", x: 158, width: 50, handler: this.callbacks.onEditTransitionProperties },
+            { name: "timelinePlayAction", title: "▶ 播放", x: 212, width: 54, handler: this.onPlayToggleClick },
         ];
         for (const action of actions) {
             const button = createInspectorButton(
@@ -254,11 +364,212 @@ export class TimelinePanelController {
                 action.title,
                 action.x,
                 1,
-                action.name === "timelineAddAction" ? 54 : 46,
+                action.width,
             );
             button.setSize(button.width, 20);
             button.onClick(this, action.handler);
         }
+    }
+
+    private onPlayToggleClick(): void {
+        this.togglePlay();
+    }
+
+    private updatePlayButtonLabel(): void {
+        const button = this.view.getChild("timelinePlayAction")?.asButton;
+        if (button) button.title = this.playing ? "■ 停止" : "▶ 播放";
+    }
+
+    private schedulePlayStep(): void {
+        if (!this.playing || typeof requestAnimationFrame !== "function") return;
+        this.playRafId = requestAnimationFrame((now) => {
+            if (!this.playing) return;
+            const elapsedSeconds = Math.max(0, (now - this.playStartMs) / 1000);
+            const nextFrame = this.playStartFrame + Math.floor(elapsedSeconds * this.currentFps);
+            if (nextFrame >= this.maxFrame) {
+                this.setCurrentFrame(this.maxFrame, true);
+                this.stopPlayback(false);
+                this.callbacks.setStatus(`动效 ${this.activeTransitionName} 预览播放完成 (${this.maxFrame} 帧)。`);
+                return;
+            }
+            if (nextFrame !== this.currentFrame) {
+                this.setCurrentFrame(nextFrame, true);
+            }
+            this.schedulePlayStep();
+        });
+    }
+
+    private renderTrackMarkers(row: fgui.GButton, track: TimelineTrack): void {
+        for (const entry of track.items) {
+            const selected = entry.itemIndex === this.selectedItemIndex;
+            const markerX = entry.time * this.pixelsPerFrame;
+            if (entry.tween && !selected) {
+                const bar = new fgui.GGraph();
+                bar.name = `timelineTrackBar_${entry.itemIndex}`;
+                bar.touchable = true;
+                bar.setXY(markerX, 3);
+                bar.setSize(Math.max(8, entry.duration * this.pixelsPerFrame), 14);
+                bar.drawRect(1, "#4e89c4", "rgba(78,137,196,0.35)");
+                bar.on(Laya.Event.MOUSE_DOWN, this, (event: Laya.Event) => {
+                    event.stopPropagation();
+                    this.select(entry);
+                });
+                row.addChild(bar);
+                this.dynamicRowOverlays.push(bar);
+            }
+            const dot = new fgui.GGraph();
+            dot.name = `timelineKeyDot_${entry.itemIndex}`;
+            dot.touchable = true;
+            dot.setXY(Math.max(0, markerX - 2), 6);
+            dot.setSize(7, 7);
+            dot.drawRect(
+                1,
+                selected ? "#ffffff" : "#ffd17a",
+                entry.label ? "#e84e40" : (selected ? "#57d6ff" : "#d19036"),
+            );
+            dot.tooltips = `${track.targetName} · ${track.actionLabel} @ 帧 ${entry.time}${entry.tween ? ` (+${entry.duration})` : ""}${entry.label ? ` [${entry.label}]` : ""}`;
+            dot.on(Laya.Event.MOUSE_DOWN, this, (event: Laya.Event) => {
+                if (entry.itemIndex !== this.selectedItemIndex) {
+                    event.stopPropagation();
+                    this.select(entry);
+                }
+            });
+            row.addChild(dot);
+            this.dynamicRowOverlays.push(dot);
+        }
+    }
+
+    private clearDynamicRowOverlays(): void {
+        for (const overlay of this.dynamicRowOverlays.splice(0)) {
+            overlay.removeFromParent();
+            overlay.dispose();
+        }
+    }
+
+    private updatePlayheadVisual(): void {
+        const displayFrame = this.playing || this.scrubState || this.currentFrame > 0
+            ? this.currentFrame
+            : this.maxFrame;
+        this.view.getChild("frame").text = String(displayFrame);
+        this.view.getChild("time").text = `${(displayFrame / this.currentFps).toFixed(2)}s`;
+        const inner = this.view.getChild("inner")?.asCom;
+        const head = inner?.getChild("head");
+        if (head) {
+            const scrollX = this.view.getChild("list").asList.scrollPane?.posX || 0;
+            head.visible = Boolean(this.activeTransitionName);
+            head.x = Math.round(this.currentFrame * this.pixelsPerFrame - scrollX - 4);
+        }
+    }
+
+    private setCurrentFrame(frame: number, emitPreview: boolean): void {
+        const clamped = Math.max(0, Math.round(frame));
+        this.currentFrame = clamped;
+        this.updatePlayheadVisual();
+        if (emitPreview) this.callbacks.onScrubFrame?.(clamped);
+    }
+
+    private resolveFrameFromStageX(stageX: number): number {
+        const timelineList = this.view.getChild("list").asList;
+        const local = timelineList.globalToLocal(stageX, 0);
+        const scrollX = timelineList.scrollPane?.posX || 0;
+        return Math.max(0, Math.round((local.x + scrollX) / this.pixelsPerFrame));
+    }
+
+    private onRulerMouseDown(event: Laya.Event): void {
+        if (event.button !== 0 || !this.activeTransitionName) return;
+        const timelineList = this.view.getChild("list").asList;
+        const local = timelineList.globalToLocal(event.stageX, event.stageY);
+        if (local.x < 0) return;
+        event.stopPropagation();
+        this.stopPlayback(false);
+        this.scrubState = { touchId: event.touchId };
+        this.setCurrentFrame(this.resolveFrameFromStageX(event.stageX), true);
+        Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onRulerMouseMove);
+        Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onRulerMouseUp);
+    }
+
+    private onRulerMouseMove(event: Laya.Event): void {
+        if (!this.scrubState || event.touchId !== this.scrubState.touchId) return;
+        this.setCurrentFrame(this.resolveFrameFromStageX(event.stageX), true);
+    }
+
+    private onRulerMouseUp(event: Laya.Event): void {
+        if (!this.scrubState || event.touchId !== this.scrubState.touchId) return;
+        this.cancelScrub();
+    }
+
+    private cancelScrub(): void {
+        if (!this.scrubState) return;
+        this.scrubState = null;
+        Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onRulerMouseMove);
+        Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onRulerMouseUp);
+    }
+
+    private onMaxFrameSliderChanged(): void {
+        const slider = this.view.getChild("maxFrame")?.asSlider;
+        if (!slider) return;
+        const nextScale = Math.max(4, Math.min(16, Math.round(4 + slider.value * 0.6)));
+        if (nextScale === this.pixelsPerFrame) return;
+        this.pixelsPerFrame = nextScale;
+        this.callbacks.onSelection();
+    }
+
+    private onTimelineListScroll(): void {
+        if (this.syncingScroll) return;
+        this.syncingScroll = true;
+        try {
+            const timelineList = this.view.getChild("list").asList;
+            const nameList = this.view.getChild("nameList").asList;
+            const timeTitles = this.view.getChild("timeTitles").asList;
+            if (timelineList.scrollPane) {
+                if (timeTitles.scrollPane) timeTitles.scrollPane.posX = timelineList.scrollPane.posX;
+                if (nameList.scrollPane) nameList.scrollPane.posY = timelineList.scrollPane.posY;
+            }
+            this.updatePlayheadVisual();
+        } finally {
+            this.syncingScroll = false;
+        }
+    }
+
+    private onTimelineNameScroll(): void {
+        if (this.syncingScroll) return;
+        this.syncingScroll = true;
+        try {
+            const timelineList = this.view.getChild("list").asList;
+            const nameList = this.view.getChild("nameList").asList;
+            if (nameList.scrollPane && timelineList.scrollPane) {
+                timelineList.scrollPane.posY = nameList.scrollPane.posY;
+            }
+        } finally {
+            this.syncingScroll = false;
+        }
+    }
+
+    private onTrackRightClick(anchor: fgui.GObject, event: Laya.Event): void {
+        const data = anchor.data as TimelineItemData | null;
+        if (data) this.select(data);
+        if (!this.liveSession || !this.activeTransitionName) return;
+        event.preventDefault();
+        event.stopPropagation();
+        disposePopupMenu(this.trackMenu);
+        const menu = new fgui.PopupMenu();
+        this.trackMenu = menu;
+        menu.addItem("添加时间轴动作…", () => this.callbacks.onAdd());
+        const editItem = menu.addItem("编辑选中动作…", () => this.callbacks.onEdit());
+        setActionEnabled(editItem, this.selectedItemIndex >= 0);
+        const dupItem = menu.addItem("创建副本 (Insert)", () => this.callbacks.onDuplicate?.());
+        setActionEnabled(dupItem, this.selectedItemIndex >= 0);
+        const copyItem = menu.addItem("复制选中动作", () => this.callbacks.onCopyItem?.());
+        setActionEnabled(copyItem, this.selectedItemIndex >= 0);
+        const pasteItem = menu.addItem(`粘贴动作到帧 ${this.currentFrame}`, () => {
+            this.callbacks.onPasteItem?.(this.currentFrame);
+        });
+        setActionEnabled(pasteItem, Boolean(this.callbacks.canPasteItem?.()));
+        menu.addSeperator();
+        const delItem = menu.addItem("删除选中动作 (Delete)", () => this.callbacks.onRemove());
+        setActionEnabled(delItem, this.selectedItemIndex >= 0);
+        menu.addItem("过渡属性…", () => this.callbacks.onEditTransitionProperties());
+        menu.show(anchor);
     }
 
     private setActionState(name: string, enabled: boolean): void {
@@ -334,16 +645,16 @@ export class TimelinePanelController {
         const state = this.dragState;
         if (!state) return;
         const frameDelta = Math.round(
-            (event.stageX - state.startStageX) / TIMELINE_PIXELS_PER_FRAME,
+            (event.stageX - state.startStageX) / this.pixelsPerFrame,
         );
         if (state.mode === "time") {
             state.targetTime = Math.max(0, state.item.time + frameDelta);
-            state.range.x = state.targetTime * TIMELINE_PIXELS_PER_FRAME;
+            state.range.x = state.targetTime * this.pixelsPerFrame;
         } else {
             state.targetDuration = Math.max(1, state.item.duration + frameDelta);
             state.range.width = Math.max(
                 8,
-                state.targetDuration * TIMELINE_PIXELS_PER_FRAME,
+                state.targetDuration * this.pixelsPerFrame,
             );
         }
         state.moved = state.targetTime !== state.item.time
