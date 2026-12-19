@@ -219,8 +219,7 @@ export function prepareImportPackage(
 
     const packageId = createImportedPackageId(project.packages || [], `${sourceId}:${normalizedName}`);
     const imported = cloneJson(importedPackage) as UamPackageLike & { publish?: Record<string, unknown> };
-    // TODO(transfer): replace this whole-package string remapper with the shared typed reference visitor.
-    remapPackageOwnerReferences(imported, sourceId, packageId);
+    rewriteFairyPackageOwnerReferences(imported, sourceId, packageId);
     imported.id = packageId;
     imported.name = normalizedName;
     imported.publish = { ...(imported.publish || {}), name: normalizedName };
@@ -273,10 +272,6 @@ function createImportedPackageId(packages: UamPackageLike[], seed: string): stri
         const candidate = hash.toString(36).padStart(8, "0").slice(-8);
         if (!existing.has(candidate)) return candidate;
     }
-}
-
-function remapPackageOwnerReferences(value: unknown, sourceId: string, targetId: string): unknown {
-    return rewriteFairyPackageOwnerReferences(value, sourceId, targetId);
 }
 
 export function prepareRenamePackage(

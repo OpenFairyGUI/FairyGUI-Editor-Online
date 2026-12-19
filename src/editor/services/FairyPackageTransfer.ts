@@ -328,30 +328,9 @@ function createFairyPackageResourceSubset(
         });
     };
     const scanReferences = (value: unknown, ownerPackageId: string, sourceLabel: string): void => {
-        if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return;
-        if (Array.isArray(value)) {
-            for (const item of value) scanReferences(item, ownerPackageId, sourceLabel);
-            return;
-        }
-        const record = value as Record<string, unknown>;
-        const referencedPackageId = typeof record.packageId === "string" && record.packageId
-            ? record.packageId
-            : ownerPackageId;
-        if (typeof record.resourceId === "string" && record.resourceId) {
-            enqueue(referencedPackageId, record.resourceId, sourceLabel);
-        }
-        if (typeof record.src === "string" && record.src && !record.src.startsWith("ui://")) {
-            enqueue(referencedPackageId, record.src, sourceLabel);
-        }
-        for (const [field, item] of Object.entries(record)) {
-            if (isTypedResourceUriField(field)) {
-                visitTypedResourceUriValues(item, (packageId, resourceId) => enqueue(packageId, resourceId, sourceLabel));
-            }
-            if (field === "text" && record.kind === "richText") {
-                visitRichTextImageResourceUris(item, (packageId, resourceId) => enqueue(packageId, resourceId, sourceLabel));
-            }
-            if (field !== "resourceId" && field !== "src") scanReferences(item, ownerPackageId, sourceLabel);
-        }
+        visitTypedPackageReferences(value, ownerPackageId, ({ packageId, resourceId }) => {
+            enqueue(packageId, resourceId, sourceLabel);
+        });
     };
 
     for (const selector of selectors) {
@@ -436,79 +415,52 @@ function createFairyPackageResourceSubset(
     ]).filter(Boolean))];
 
     const includedPackageIds = new Set(orderedEntries.map((entry) => entry.packageId));
-    const rewriteReferences = (value: unknown, ownerPackageId: string, sourceLabel: string): unknown => {
-        if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
-        if (Array.isArray(value)) {
-            for (let index = 0; index < value.length; index += 1) {
-                value[index] = rewriteReferences(value[index], ownerPackageId, sourceLabel);
-            }
-            return value;
-        }
-        const record = value as Record<string, unknown>;
-        const originalPackageId = typeof record.packageId === "string" && record.packageId
-            ? record.packageId
-            : ownerPackageId;
-        if (typeof record.resourceId === "string" && record.resourceId) {
-            const targetId = targetIds.get(keyOf(originalPackageId, record.resourceId));
-            if (!targetId) {
-                throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped direct resource reference.`);
-            }
-            record.resourceId = targetId;
-            if (typeof record.packageId === "string" && record.packageId) record.packageId = syntheticPackageId;
-        }
-        if (typeof record.src === "string" && record.src && !record.src.startsWith("ui://")) {
-            const targetId = targetIds.get(keyOf(originalPackageId, record.src));
-            if (!targetId) {
-                throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped derived-control reference.`);
-            }
-            record.src = targetId;
-            if (typeof record.packageId === "string" && record.packageId) record.packageId = syntheticPackageId;
-        }
-        if (Array.isArray(record.branchItemIds)) {
-            const sourceBranchItemIds = record.branchItemIds;
-            const ownerBranchNames = packageIndex.get(ownerPackageId)?.branchNames || [];
-            record.branchItemIds = targetBranchNames.map((branchName) => {
-                const branchItemId = sourceBranchItemIds[ownerBranchNames.indexOf(branchName)];
-                if (typeof branchItemId !== "string" || !branchItemId) return "";
-                const targetId = targetIds.get(keyOf(ownerPackageId, branchItemId));
+    const rewriteReferences = (value: unknown, ownerPackageId: string, sourceLabel: string): unknown => (
+        rewriteTypedPackageReferences(value, {
+            ownerPackageId,
+            rewriteDirectReference: (record, originalPackageId, resourceId) => {
+                const targetId = targetIds.get(keyOf(originalPackageId, resourceId));
                 if (!targetId) {
-                    throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped branch resource reference.`);
+                    throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped direct resource reference.`);
                 }
-                return targetId;
-            });
-        }
-        for (const [key, item] of Object.entries(record)) {
-            if (key === "resourceId" || key === "src" || key === "branchItemIds") continue;
-            if (isTypedResourceUriField(key)) {
-                record[key] = rewriteTypedResourceUriValues(item, (packageId, resourceId) => {
-                    const targetId = targetIds.get(keyOf(packageId, resourceId));
+                record.resourceId = targetId;
+                if (typeof record.packageId === "string" && record.packageId) record.packageId = syntheticPackageId;
+            },
+            rewriteDerivedReference: (record, originalPackageId, resourceId) => {
+                const targetId = targetIds.get(keyOf(originalPackageId, resourceId));
+                if (!targetId) {
+                    throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped derived-control reference.`);
+                }
+                record.src = targetId;
+                if (typeof record.packageId === "string" && record.packageId) record.packageId = syntheticPackageId;
+            },
+            rewriteBranchItemIds: (sourceBranchItemIds) => {
+                const ownerBranchNames = packageIndex.get(ownerPackageId)?.branchNames || [];
+                return targetBranchNames.map((branchName) => {
+                    const branchItemId = sourceBranchItemIds[ownerBranchNames.indexOf(branchName)];
+                    if (typeof branchItemId !== "string" || !branchItemId) return "";
+                    const targetId = targetIds.get(keyOf(ownerPackageId, branchItemId));
                     if (!targetId) {
-                        throw transferError(
-                            "fairy_package_dependency_not_found",
-                            `${sourceLabel} contains an unmapped typed ui://${packageId}${resourceId} reference.`,
-                        );
+                        throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped branch resource reference.`);
                     }
-                    return `ui://${syntheticPackageId}${targetId}`;
+                    return targetId;
                 });
-            } else if (key === "text" && record.kind === "richText") {
-                record[key] = rewriteRichTextImageResourceUris(item, (packageId, resourceId) => {
-                    const targetId = targetIds.get(keyOf(packageId, resourceId));
-                    if (!targetId) {
-                        throw transferError(
-                            "fairy_package_dependency_not_found",
-                            `${sourceLabel} contains an unmapped RichText image ui://${packageId}${resourceId} reference.`,
-                        );
-                    }
-                    return `ui://${syntheticPackageId}${targetId}`;
-                });
-            } else if (key === "packageId" && typeof item === "string" && includedPackageIds.has(item)) {
-                record[key] = syntheticPackageId;
-            } else {
-                record[key] = rewriteReferences(item, ownerPackageId, sourceLabel);
-            }
-        }
-        return value;
-    };
+            },
+            rewritePackageIdField: (packageId) => (includedPackageIds.has(packageId) ? syntheticPackageId : packageId),
+            rewriteUriReference: (packageId, resourceId, kind) => {
+                const targetId = targetIds.get(keyOf(packageId, resourceId));
+                if (!targetId) {
+                    throw transferError(
+                        "fairy_package_dependency_not_found",
+                        kind === "richTextImage"
+                            ? `${sourceLabel} contains an unmapped RichText image ui://${packageId}${resourceId} reference.`
+                            : `${sourceLabel} contains an unmapped typed ui://${packageId}${resourceId} reference.`,
+                    );
+                }
+                return `ui://${syntheticPackageId}${targetId}`;
+            },
+        })
+    );
 
     const occupiedFiles = new Set<string>();
     const clonedEntries = orderedEntries.map((entry) => {
@@ -1160,80 +1112,51 @@ function rewriteImportedResourceReferences(
     targetIds: Map<string, string>,
     targetBySourceId: Map<string, Record<string, unknown>>,
 ): void {
-    const rewrite = (value: unknown): unknown => {
-        if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
-        if (Array.isArray(value)) {
-            for (let index = 0; index < value.length; index += 1) value[index] = rewrite(value[index]);
-            return value;
-        }
-        const record = value as Record<string, unknown>;
-        if (typeof record.resourceId === "string" && record.resourceId) {
-            const ownerPackageId = typeof record.packageId === "string" && record.packageId
-                ? record.packageId
-                : incomingPackageId;
+    const rewrite = (value: unknown): unknown => rewriteTypedPackageReferences(value, {
+        ownerPackageId: incomingPackageId,
+        rewriteDirectReference: (record, ownerPackageId, resourceId) => {
             if (ownerPackageId !== incomingPackageId) {
                 throw transferError("fairy_package_external_dependencies_unsupported", "Imported direct reference targets an external package.");
             }
-            const targetId = targetIds.get(record.resourceId);
+            const targetId = targetIds.get(resourceId);
             if (!targetId) throw transferError("fairy_package_dependency_not_found", "Imported direct reference is unmapped.");
             record.resourceId = targetId;
             record.packageId = targetPackageId;
-        }
-        if (typeof record.src === "string" && record.src && !record.src.startsWith("ui://")) {
-            const targetId = targetIds.get(record.src);
+        },
+        rewriteDerivedReference: (record, _ownerPackageId, resourceId) => {
+            const targetId = targetIds.get(resourceId);
             if (!targetId) throw transferError("fairy_package_dependency_not_found", "Imported derived-control reference is unmapped.");
             record.src = targetId;
             if (typeof record.packageId === "string") record.packageId = targetPackageId;
-        }
-        if (Array.isArray(record.branchItemIds)) {
-            record.branchItemIds = record.branchItemIds.map((sourceId) => {
-                if (typeof sourceId !== "string" || !sourceId) return sourceId;
-                const targetId = targetIds.get(sourceId);
-                if (!targetId) throw transferError("fairy_package_dependency_not_found", "Imported branch reference is unmapped.");
-                return targetId;
-            });
-        }
-        for (const [key, item] of Object.entries(record)) {
-            if (key === "resourceId" || key === "src" || key === "branchItemIds") continue;
-            if (isTypedResourceUriField(key)) {
-                record[key] = rewriteTypedResourceUriValues(item, (packageId, resourceId) => {
-                    if (packageId !== incomingPackageId) {
-                        throw transferError(
-                            "fairy_package_external_dependencies_unsupported",
-                            `Imported resource contains unsupported external ui://${packageId} reference.`,
-                        );
-                    }
-                    const targetId = targetIds.get(resourceId);
-                    if (!targetId) {
-                        throw transferError("fairy_package_dependency_not_found", "Imported resource contains an unmapped ui:// reference.");
-                    }
-                    return `ui://${targetPackageId}${targetId}`;
-                });
-            } else if (key === "text" && record.kind === "richText") {
-                record[key] = rewriteRichTextImageResourceUris(item, (packageId, resourceId) => {
-                    if (packageId !== incomingPackageId) {
-                        throw transferError(
-                            "fairy_package_external_dependencies_unsupported",
-                            `Imported RichText image targets unsupported external ui://${packageId} reference.`,
-                        );
-                    }
-                    const targetId = targetIds.get(resourceId);
-                    if (!targetId) {
-                        throw transferError(
-                            "fairy_package_dependency_not_found",
-                            "Imported RichText image contains an unmapped ui:// reference.",
-                        );
-                    }
-                    return `ui://${targetPackageId}${targetId}`;
-                });
-            } else {
-                record[key] = key === "packageId" && item === incomingPackageId
-                    ? targetPackageId
-                    : rewrite(item);
+        },
+        rewriteBranchItemIds: (branchItemIds) => branchItemIds.map((sourceId) => {
+            if (typeof sourceId !== "string" || !sourceId) return sourceId;
+            const targetId = targetIds.get(sourceId);
+            if (!targetId) throw transferError("fairy_package_dependency_not_found", "Imported branch reference is unmapped.");
+            return targetId;
+        }),
+        rewritePackageIdField: (packageId) => (packageId === incomingPackageId ? targetPackageId : packageId),
+        rewriteUriReference: (packageId, resourceId, kind) => {
+            if (packageId !== incomingPackageId) {
+                throw transferError(
+                    "fairy_package_external_dependencies_unsupported",
+                    kind === "richTextImage"
+                        ? `Imported RichText image targets unsupported external ui://${packageId} reference.`
+                        : `Imported resource contains unsupported external ui://${packageId} reference.`,
+                );
             }
-        }
-        return value;
-    };
+            const targetId = targetIds.get(resourceId);
+            if (!targetId) {
+                throw transferError(
+                    "fairy_package_dependency_not_found",
+                    kind === "richTextImage"
+                        ? "Imported RichText image contains an unmapped ui:// reference."
+                        : "Imported resource contains an unmapped ui:// reference.",
+                );
+            }
+            return `ui://${targetPackageId}${targetId}`;
+        },
+    });
     if (resource.kind === "font") {
         const metadata = resource.metadata as Record<string, unknown> | null | undefined;
         if (typeof metadata?.textureId === "string" && metadata.textureId) {
@@ -1761,73 +1684,111 @@ function rewriteImageBasedFontGlyphResourceIds(
     return changed ? ENCODER.encode(rewritten) : resource.sourceBytes as Uint8Array;
 }
 
-export function findTypedPackageExternalDependencyIds(packageValue: unknown, ownerPackageId: string): string[] {
-    const external = new Set<string>();
-    const visit = (value: unknown): void => {
-        if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return;
-        if (Array.isArray(value)) {
-            for (const item of value) visit(item);
+interface TypedPackageReference {
+    kind: "direct" | "derived" | "uri" | "richTextImage";
+    packageId: string;
+    resourceId: string;
+}
+
+interface TypedPackageReferenceRewriter {
+    ownerPackageId: string;
+    rewriteDirectReference?: (
+        record: Record<string, unknown>,
+        packageId: string,
+        resourceId: string,
+    ) => void;
+    rewriteDerivedReference?: (
+        record: Record<string, unknown>,
+        packageId: string,
+        resourceId: string,
+    ) => void;
+    rewriteBranchItemIds?: (branchItemIds: unknown[]) => unknown[];
+    rewritePackageIdField?: (packageId: string) => string;
+    rewriteUriReference: (
+        packageId: string,
+        resourceId: string,
+        kind: "uri" | "richTextImage",
+    ) => string;
+}
+
+function visitTypedPackageReferences(
+    value: unknown,
+    ownerPackageId: string,
+    visitReference: (reference: TypedPackageReference) => void,
+): void {
+    const visit = (current: unknown): void => {
+        if (!current || typeof current !== "object" || ArrayBuffer.isView(current)) return;
+        if (Array.isArray(current)) {
+            for (const item of current) visit(item);
             return;
         }
-        const record = value as Record<string, unknown>;
-        if (
-            (typeof record.resourceId === "string" && record.resourceId)
-            || (typeof record.src === "string" && record.src && !record.src.startsWith("ui://"))
-        ) {
-            const packageId = typeof record.packageId === "string" && record.packageId
-                ? record.packageId
-                : ownerPackageId;
-            if (packageId !== ownerPackageId) external.add(packageId);
+        const record = current as Record<string, unknown>;
+        const referencedPackageId = typeof record.packageId === "string" && record.packageId
+            ? record.packageId
+            : ownerPackageId;
+        if (typeof record.resourceId === "string" && record.resourceId) {
+            visitReference({ kind: "direct", packageId: referencedPackageId, resourceId: record.resourceId });
+        }
+        if (typeof record.src === "string" && record.src && !record.src.startsWith("ui://")) {
+            visitReference({ kind: "derived", packageId: referencedPackageId, resourceId: record.src });
         }
         for (const [field, item] of Object.entries(record)) {
             if (isTypedResourceUriField(field)) {
-                visitTypedResourceUriValues(item, (packageId) => {
-                    if (packageId !== ownerPackageId) external.add(packageId);
+                visitTypedResourceUriValues(item, (packageId, resourceId) => {
+                    visitReference({ kind: "uri", packageId, resourceId });
                 });
             }
             if (field === "text" && record.kind === "richText") {
-                visitRichTextImageResourceUris(item, (packageId) => {
-                    if (packageId !== ownerPackageId) external.add(packageId);
+                visitRichTextImageResourceUris(item, (packageId, resourceId) => {
+                    visitReference({ kind: "richTextImage", packageId, resourceId });
                 });
             }
             if (field !== "resourceId" && field !== "src") visit(item);
         }
     };
-    visit(packageValue);
-    return [...external].sort();
+    visit(value);
 }
 
-export function rewriteFairyPackageOwnerReferences(
+function rewriteTypedPackageReferences(
     value: unknown,
-    sourcePackageId: string,
-    targetPackageId: string,
+    rewriter: TypedPackageReferenceRewriter,
 ): unknown {
     const rewrite = (current: unknown): unknown => {
         if (!current || typeof current !== "object" || ArrayBuffer.isView(current)) return current;
         if (Array.isArray(current)) {
-            for (let index = 0; index < current.length; index += 1) current[index] = rewrite(current[index]);
+            for (let index = 0; index < current.length; index += 1) {
+                current[index] = rewrite(current[index]);
+            }
             return current;
         }
         const record = current as Record<string, unknown>;
-        if (
-            (typeof record.resourceId === "string" && record.resourceId)
-            || (typeof record.src === "string" && record.src && !record.src.startsWith("ui://"))
-        ) {
-            if (record.packageId === sourcePackageId) record.packageId = targetPackageId;
+        const originalPackageId = typeof record.packageId === "string" && record.packageId
+            ? record.packageId
+            : rewriter.ownerPackageId;
+        if (typeof record.resourceId === "string" && record.resourceId) {
+            rewriter.rewriteDirectReference?.(record, originalPackageId, record.resourceId);
+        }
+        if (typeof record.src === "string" && record.src && !record.src.startsWith("ui://")) {
+            rewriter.rewriteDerivedReference?.(record, originalPackageId, record.src);
+        }
+        if (rewriter.rewriteBranchItemIds && Array.isArray(record.branchItemIds)) {
+            record.branchItemIds = rewriter.rewriteBranchItemIds(record.branchItemIds);
         }
         for (const [field, item] of Object.entries(record)) {
-            if (field === "packageId" || field === "resourceId" || field === "src") continue;
+            if (field === "resourceId" || field === "src" || field === "branchItemIds") continue;
+            if (field === "packageId") {
+                if (typeof item === "string" && rewriter.rewritePackageIdField) {
+                    record[field] = rewriter.rewritePackageIdField(item);
+                }
+                continue;
+            }
             if (isTypedResourceUriField(field)) {
                 record[field] = rewriteTypedResourceUriValues(item, (packageId, resourceId) => (
-                    packageId === sourcePackageId
-                        ? `ui://${targetPackageId}${resourceId}`
-                        : `ui://${packageId}${resourceId}`
+                    rewriter.rewriteUriReference(packageId, resourceId, "uri")
                 ));
             } else if (field === "text" && record.kind === "richText") {
                 record[field] = rewriteRichTextImageResourceUris(item, (packageId, resourceId) => (
-                    packageId === sourcePackageId
-                        ? `ui://${targetPackageId}${resourceId}`
-                        : `ui://${packageId}${resourceId}`
+                    rewriter.rewriteUriReference(packageId, resourceId, "richTextImage")
                 ));
             } else {
                 record[field] = rewrite(item);
@@ -1836,6 +1797,34 @@ export function rewriteFairyPackageOwnerReferences(
         return current;
     };
     return rewrite(value);
+}
+
+export function findTypedPackageExternalDependencyIds(packageValue: unknown, ownerPackageId: string): string[] {
+    const external = new Set<string>();
+    visitTypedPackageReferences(packageValue, ownerPackageId, ({ packageId }) => {
+        if (packageId !== ownerPackageId) external.add(packageId);
+    });
+    return [...external].sort();
+}
+
+export function rewriteFairyPackageOwnerReferences(
+    value: unknown,
+    sourcePackageId: string,
+    targetPackageId: string,
+): unknown {
+    const rewriteOwnerPackageId = (record: Record<string, unknown>): void => {
+        if (record.packageId === sourcePackageId) record.packageId = targetPackageId;
+    };
+    return rewriteTypedPackageReferences(value, {
+        ownerPackageId: sourcePackageId,
+        rewriteDirectReference: rewriteOwnerPackageId,
+        rewriteDerivedReference: rewriteOwnerPackageId,
+        rewriteUriReference: (packageId, resourceId) => (
+            packageId === sourcePackageId
+                ? `ui://${targetPackageId}${resourceId}`
+                : `ui://${packageId}${resourceId}`
+        ),
+    });
 }
 
 function assertMainBranchResources(packageValue: unknown): void {
