@@ -4,7 +4,9 @@ import {
 } from "../dialogs/BrowserPluginDialog";
 import {
     BrowserPluginHost,
+    formatBrowserPluginReloadDiff,
     type BrowserPluginMenuContribution,
+    type BrowserPluginSummary,
     validateBrowserPluginWriteCommands,
 } from "../runtime/BrowserPluginHost";
 import { findDisplayNode } from "../commands/AuthoringTransactionSupport";
@@ -155,7 +157,7 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                         if (!applied || !active) return;
                     }
                     if (result.panel) {
-                        showBrowserPluginPanel(ui, result.panel.title, result.panel.lines);
+                        showBrowserPluginPanel(ui, result.panel);
                     }
                     ui.setDebugAttribute(
                         "data-fairy-editor-plugin-invoke",
@@ -185,19 +187,105 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                 return task;
             };
 
+            const confirmEscalatedEnable = (plugin: BrowserPluginSummary): void => {
+                if (!active) return;
+                const diff = plugin.lastReloadDiff;
+                const detail = diff ? formatBrowserPluginReloadDiff(diff) : "权限已变更";
+                dialogs.controller.showConfirmation(
+                    "browserPluginPermissionConfirmDialog",
+                    "确认插件新增权限",
+                    [
+                        `插件“${plugin.name}”（${plugin.id}）在重新载入后扩大了权限：`,
+                        detail,
+                        `清单来源：${plugin.manifestUrl}`,
+                        "请确认来源可信后再启用。",
+                    ].join("\n"),
+                    "确认启用",
+                    "data-fairy-editor-plugin-permission-confirm",
+                    `请确认插件 ${plugin.name} 的新增权限。`,
+                    `已取消启用插件 ${plugin.name}。`,
+                    () => {
+                        const task = (async () => {
+                            try {
+                                await pluginHost.setEnabled(plugin.id, true);
+                                if (!active) return;
+                                refreshDebugState();
+                                ui.setDebugAttribute("data-fairy-editor-plugin-reload-diff", "approved");
+                                ui.setStatus(`插件已启用：${plugin.name}。`);
+                                showManager();
+                            } catch (error) {
+                                if (!active) return;
+                                refreshDebugState();
+                                ui.setStatus(
+                                    `插件启用失败：${error instanceof Error ? error.message : String(error)}`,
+                                );
+                                showManager();
+                            }
+                        })();
+                        inFlight.add(task);
+                        void task.then(
+                            () => inFlight.delete(task),
+                            () => inFlight.delete(task),
+                        );
+                    },
+                );
+            };
+
+            const confirmUninstallPlugin = (plugin: BrowserPluginSummary): void => {
+                if (!active) return;
+                dialogs.controller.showConfirmation(
+                    "browserPluginUninstallConfirmDialog",
+                    "卸载浏览器插件",
+                    [
+                        `确认卸载插件“${plugin.name}”（${plugin.id}）？`,
+                        "卸载后将立即销毁其沙箱，移除本地存储的清单与入口代码，并清理工具菜单项。",
+                    ].join("\n"),
+                    "卸载",
+                    "data-fairy-editor-plugin-uninstall",
+                    `请确认是否卸载插件 ${plugin.name}。`,
+                    `已取消卸载插件 ${plugin.name}。`,
+                    () => {
+                        if (!active) return;
+                        try {
+                            const removed = pluginHost.uninstall(plugin.id);
+                            refreshDebugState();
+                            ui.setDebugAttribute("data-fairy-editor-plugin-uninstall", removed.id);
+                            ui.setStatus(`浏览器插件 ${removed.name} 已卸载。`);
+                            showManager();
+                        } catch (error) {
+                            ui.setStatus(
+                                `浏览器插件卸载失败：${error instanceof Error ? error.message : String(error)}`,
+                            );
+                        }
+                    },
+                );
+            };
+
             const showManager = (): void => {
                 if (!active) return;
                 showBrowserPluginDialog({
                     list: () => pluginHost.list(),
                     install: () => void installPlugin(),
                     reload: async (pluginId) => {
-                        await pluginHost.reload(pluginId);
-                        if (active) refreshDebugState();
+                        const reloaded = await pluginHost.reload(pluginId);
+                        if (active) {
+                            refreshDebugState();
+                            const diff = reloaded.lastReloadDiff;
+                            ui.setDebugAttribute(
+                                "data-fairy-editor-plugin-reload-diff",
+                                diff
+                                    ? `added:${diff.addedPermissions.join(",")};removed:${diff.removedPermissions.join(",")};version:${diff.previousVersion}->${diff.nextVersion}`
+                                    : "none",
+                            );
+                        }
+                        return reloaded;
                     },
                     setEnabled: async (pluginId, enabled) => {
                         await pluginHost.setEnabled(pluginId, enabled);
                         if (active) refreshDebugState();
                     },
+                    confirmEscalatedEnable,
+                    uninstall: confirmUninstallPlugin,
                     getActiveDialog: ui.getActiveDialog,
                     setActiveDialog: ui.setActiveDialog,
                     setDebugAttribute: ui.setDebugAttribute,
@@ -239,7 +327,13 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
             context.onDeactivate(() => {
                 active = false;
                 const dialog = ui.getActiveDialog();
-                if (!["browserPluginDialog", "browserPluginPanelDialog", "browserPluginInstallDialog"].includes(
+                if (![
+                    "browserPluginDialog",
+                    "browserPluginPanelDialog",
+                    "browserPluginInstallDialog",
+                    "browserPluginUninstallConfirmDialog",
+                    "browserPluginPermissionConfirmDialog",
+                ].includes(
                     dialog?.name || "",
                 )) return;
                 dialog?.dispose();

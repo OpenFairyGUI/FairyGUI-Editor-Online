@@ -260,6 +260,125 @@ const [
         assert.equal(reloaded.enabled, false, "reload() must disable plugin so escalated permissions require re-approval.");
         assert.equal(reloaded.state, "disabled");
         assert.equal(appendedFrames.length, framesBeforeReload, "reload() must not activate a sandbox automatically.");
+        assert(reloaded.lastReloadDiff, "reload() must report manifest/permission diff.");
+        assert.equal(reloaded.lastReloadDiff.versionChanged, true);
+        assert.equal(reloaded.lastReloadDiff.previousVersion, "1.0.0");
+        assert.equal(reloaded.lastReloadDiff.nextVersion, "2.0.0");
+        assert.deepEqual(reloaded.lastReloadDiff.addedPermissions, ["project.read", "project.write"]);
+        assert.deepEqual(reloaded.lastReloadDiff.removedPermissions, []);
+        assert.equal(reloaded.lastReloadDiff.permissionsChanged, true);
+        assert.equal(reloaded.lastReloadDiff.permissionsEscalated, true);
+        const reloadDiffText = pluginHostModule.formatBrowserPluginReloadDiff(reloaded.lastReloadDiff);
+        assert(reloadDiffText.includes("新增权限：project.read、project.write"));
+        assert(reloadDiffText.includes("1.0.0 → 2.0.0"));
+
+        // Re-enabling after reviewing reload diff clears lastReloadDiff once ready.
+        const approveEnable = host.setEnabled(installed.id, true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const approvedFrame = appendedFrames.at(-1);
+        const approvedToken = JSON.parse(approvedFrame.srcdoc.match(/const token = ("[^"]+");/)[1]);
+        for (const fn of [...messageListeners]) {
+            fn({
+                source: approvedFrame.contentWindow,
+                data: {
+                    token: approvedToken,
+                    payload: {
+                        type: "ready",
+                        commands: ["example.secure-plugin.run"],
+                        panels: [],
+                        environment: { dom: false, opfs: false },
+                    },
+                },
+            });
+        }
+        const approvedSummary = await approveEnable;
+        assert.equal(approvedSummary.enabled, true);
+        assert.equal(approvedSummary.lastReloadDiff, null, "Enabling after reload must clear lastReloadDiff.");
+        assert.equal(host.menuContributions().length, 1);
+
+        // 1E-2: Structured panel validation, row building, copy-all/copy-selected, and row limits.
+        const structuredPanel = pluginHostModule.validateBrowserPluginInvokeResult({
+            panel: {
+                title: "Selection Audit",
+                summary: "2 issues found",
+                sections: [
+                    {
+                        heading: "Node",
+                        items: [
+                            { label: "ID", value: "n12" },
+                            { label: "Pos", value: "10, 20" },
+                        ],
+                        lines: ["[color=#ff0000]raw literal[/color]"],
+                    },
+                ],
+            },
+        }).panel;
+        assert(structuredPanel);
+        assert.deepEqual(structuredPanel.lines, []);
+        assert.equal(structuredPanel.summary, "2 issues found");
+        const panelRows = pluginHostModule.buildBrowserPluginPanelRows(structuredPanel);
+        assert.deepEqual(
+            panelRows.map((row) => ({ kind: row.kind, text: row.text })),
+            [
+                { kind: "heading", text: "Node" },
+                { kind: "item", text: "ID: n12" },
+                { kind: "item", text: "Pos: 10, 20" },
+                { kind: "line", text: "[color=#ff0000]raw literal[/color]" },
+            ],
+        );
+        assert.equal(
+            pluginHostModule.formatBrowserPluginPanelCopyText(structuredPanel, [2, 1, 1, 99]),
+            "ID: n12\nPos: 10, 20",
+        );
+        const fullCopyText = pluginHostModule.formatBrowserPluginPanelCopyText(structuredPanel);
+        assert(fullCopyText.includes("Selection Audit"));
+        assert(fullCopyText.includes("2 issues found"));
+        assert(fullCopyText.includes("## Node\nID: n12\nPos: 10, 20\n[color=#ff0000]raw literal[/color]"));
+        assert.throws(
+            () => pluginHostModule.validateBrowserPluginInvokeResult({ panel: { title: "Empty" } }),
+            /requires lines or sections/,
+        );
+        assert.throws(
+            () => pluginHostModule.validateBrowserPluginInvokeResult({
+                panel: {
+                    title: "Too Big",
+                    sections: Array.from({ length: 10 }, (_, index) => ({
+                        heading: `S${index}`,
+                        lines: Array.from({ length: 50 }, (__, lineIndex) => `L${lineIndex}`),
+                    })),
+                },
+            }),
+            /400-row limit/,
+        );
+
+        // 1E-3: uninstall() disposes active sandbox, removes localStorage record, and blocks stale concurrent reload.
+        let releaseStaleReload;
+        const staleReloadFetch = new Promise((resolve) => { releaseStaleReload = resolve; });
+        const previousFetch = globalThis.fetch;
+        globalThis.fetch = async (url) => {
+            await staleReloadFetch;
+            return previousFetch(url);
+        };
+        const concurrentReload = host.reload(installed.id);
+        const removedSummary = host.uninstall(installed.id);
+        assert.equal(removedSummary.id, installed.id);
+        assert.equal(removedSummary.enabled, false);
+        assert.equal(approvedFrame.removed, true, "uninstall() must dispose and remove active sandbox iframe.");
+        assert.deepEqual(host.list(), []);
+        assert.deepEqual(host.menuContributions(), []);
+        assert.equal(storageMap.get("fairygui-editor-browser-plugins-v1"), "[]");
+        releaseStaleReload();
+        await assert.rejects(
+            concurrentReload,
+            /changed or was uninstalled while reloading/,
+            "Concurrent reload must not resurrect an uninstalled plugin.",
+        );
+        assert.deepEqual(host.list(), []);
+        assert.throws(() => host.uninstall(installed.id), /not installed/);
+
+        // Re-install before 1G so dispose-during-activation test runs on a live record.
+        globalThis.fetch = previousFetch;
+        await host.install("https://trusted.example/plugin.json", false);
 
         // 1F: Sandbox HTML locks down Worker globals, uses private workerChannel, explicit hostOrigin, and revokes Blob URL.
         const doc = pluginHostModule.createPluginSandboxDocument("tok-1", "export async function activate() {}");

@@ -1185,9 +1185,22 @@ assert(inspectorCommandPanel.includes('input.nativeInput.focus = false'));
 assert(!inspectorCommandPanel.includes('"commandApply"'));
 assert(!inspectorCommandPanel.includes('"commandUndo"'));
 assert(browserPluginDialogSource.includes('createObject("Builder", "PlugInView")'));
+assert(browserPluginDialogSource.includes('createObject("Builder", "ConsoleView")'));
 assert(!browserPluginDialogSource.includes('createObject("Builder", "ChoosePackageDialog")'));
-for (const label of ["安装插件…", "重新载入", "权限：", "来源："]) {
-    assert(browserPluginDialogSource.includes(label), `Browser plugin manager is missing visible label: ${label}`);
+for (const label of ["安装插件…", "重新载入", "卸载", "权限：", "来源：", "复制所选", "复制全部"]) {
+    assert(browserPluginDialogSource.includes(label), `Browser plugin manager/panel is missing visible label: ${label}`);
+}
+assert(
+    browserPluginDialogSource.includes("titleField.ubbEnabled = false"),
+    "Browser plugin panel must disable UBB parsing on untrusted plugin text.",
+);
+for (const snippet of [
+    "browserPluginUninstallConfirmDialog",
+    "browserPluginPermissionConfirmDialog",
+    "pluginHost.uninstall(",
+    "data-fairy-editor-plugin-reload-diff",
+]) {
+    assert(browserPluginsModuleSource.includes(snippet), `BrowserPluginsModule is missing wiring: ${snippet}`);
 }
 assert(browserWorkspaceDialogSource.includes('createObject("Builder", "ConfirmDialog")'));
 assert(browserWorkspaceDialogSource.includes('getItemURL("Builder", "RecentItem")'));

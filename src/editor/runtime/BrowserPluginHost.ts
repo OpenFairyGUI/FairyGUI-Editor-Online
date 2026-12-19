@@ -11,6 +11,13 @@ const FETCH_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 3000;
 const MAX_INSTALLED_PLUGINS = 16;
 const MAX_ERROR_MESSAGE_LENGTH = 500;
+const MAX_PANEL_LINES = 200;
+const MAX_PANEL_SECTIONS = 24;
+const MAX_PANEL_SECTION_ITEMS = 64;
+const MAX_PANEL_SECTION_LINES = 64;
+const MAX_PANEL_TOTAL_ROWS = 400;
+const MAX_PANEL_LINE_LENGTH = 500;
+const MAX_PANEL_SUMMARY_LENGTH = 240;
 const PERMISSIONS = ["project.read", "project.write", "ui.menu", "ui.panel"] as const;
 
 export type BrowserPluginPermission = typeof PERMISSIONS[number];
@@ -34,6 +41,19 @@ export interface BrowserPluginManifest {
     };
 }
 
+export interface BrowserPluginReloadDiff {
+    previousVersion: string;
+    nextVersion: string;
+    versionChanged: boolean;
+    addedPermissions: BrowserPluginPermission[];
+    removedPermissions: BrowserPluginPermission[];
+    unchangedPermissions: BrowserPluginPermission[];
+    addedContributions: string[];
+    removedContributions: string[];
+    permissionsChanged: boolean;
+    permissionsEscalated: boolean;
+}
+
 export interface BrowserPluginSummary {
     id: string;
     name: string;
@@ -47,6 +67,7 @@ export interface BrowserPluginSummary {
     state: "disabled" | "ready" | "error";
     environment: { dom: boolean; opfs: boolean } | null;
     error: string;
+    lastReloadDiff: BrowserPluginReloadDiff | null;
 }
 
 export interface BrowserPluginMenuContribution extends BrowserPluginContribution {
@@ -54,11 +75,34 @@ export interface BrowserPluginMenuContribution extends BrowserPluginContribution
     kind: "command" | "panel";
 }
 
+export interface BrowserPluginPanelItem {
+    label: string;
+    value: string;
+}
+
+export interface BrowserPluginPanelSection {
+    heading: string;
+    items?: BrowserPluginPanelItem[];
+    lines?: string[];
+}
+
+export interface BrowserPluginPanel {
+    title: string;
+    summary?: string;
+    lines: string[];
+    sections?: BrowserPluginPanelSection[];
+}
+
+export interface BrowserPluginPanelRow {
+    kind: "heading" | "item" | "line";
+    text: string;
+    label?: string;
+    value?: string;
+    copyText: string;
+}
+
 export interface BrowserPluginInvokeResult {
-    panel?: {
-        title: string;
-        lines: string[];
-    };
+    panel?: BrowserPluginPanel;
     commands?: unknown[];
 }
 
@@ -73,6 +117,7 @@ interface BrowserPluginRecord extends PersistedBrowserPlugin {
     state: BrowserPluginSummary["state"];
     environment: BrowserPluginSummary["environment"];
     error: string;
+    lastReloadDiff: BrowserPluginReloadDiff | null;
     sandbox: BrowserPluginSandbox | null;
     activationGeneration: number;
 }
@@ -146,17 +191,174 @@ export function parseBrowserPluginManifest(value: unknown): BrowserPluginManifes
     };
 }
 
+export function diffBrowserPluginManifests(
+    previous: Pick<BrowserPluginManifest, "version" | "permissions" | "contributes">,
+    next: Pick<BrowserPluginManifest, "version" | "permissions" | "contributes">,
+): BrowserPluginReloadDiff {
+    const previousPermissions = new Set(previous.permissions);
+    const nextPermissions = new Set(next.permissions);
+    const addedPermissions = PERMISSIONS.filter(
+        (permission) => nextPermissions.has(permission) && !previousPermissions.has(permission),
+    );
+    const removedPermissions = PERMISSIONS.filter(
+        (permission) => previousPermissions.has(permission) && !nextPermissions.has(permission),
+    );
+    const unchangedPermissions = PERMISSIONS.filter(
+        (permission) => previousPermissions.has(permission) && nextPermissions.has(permission),
+    );
+    const previousContributionIds = new Set([
+        ...previous.contributes.commands.map((item) => item.id),
+        ...previous.contributes.panels.map((item) => item.id),
+    ]);
+    const nextContributionIds = new Set([
+        ...next.contributes.commands.map((item) => item.id),
+        ...next.contributes.panels.map((item) => item.id),
+    ]);
+    const addedContributions = [...nextContributionIds].filter((id) => !previousContributionIds.has(id)).sort();
+    const removedContributions = [...previousContributionIds].filter((id) => !nextContributionIds.has(id)).sort();
+    return {
+        previousVersion: previous.version,
+        nextVersion: next.version,
+        versionChanged: previous.version !== next.version,
+        addedPermissions,
+        removedPermissions,
+        unchangedPermissions,
+        addedContributions,
+        removedContributions,
+        permissionsChanged: addedPermissions.length > 0 || removedPermissions.length > 0,
+        permissionsEscalated: addedPermissions.length > 0,
+    };
+}
+
+export function formatBrowserPluginReloadDiff(diff: BrowserPluginReloadDiff): string {
+    const parts: string[] = [];
+    if (diff.addedPermissions.length > 0) parts.push(`新增权限：${diff.addedPermissions.join("、")}`);
+    if (diff.removedPermissions.length > 0) parts.push(`移除权限：${diff.removedPermissions.join("、")}`);
+    if (!diff.permissionsChanged) parts.push("权限无变化");
+    if (diff.versionChanged) parts.push(`版本 ${diff.previousVersion} → ${diff.nextVersion}`);
+    if (diff.addedContributions.length > 0) parts.push(`新增入口 ${diff.addedContributions.length} 项`);
+    if (diff.removedContributions.length > 0) parts.push(`移除入口 ${diff.removedContributions.length} 项`);
+    return parts.join("；");
+}
+
+function validateBrowserPluginPanel(value: unknown): BrowserPluginPanel {
+    const panel = object(value);
+    const title = shortText(panel.title, "panel.title", 96);
+    if (panel.lines === undefined && panel.sections === undefined) {
+        throw new Error("Plugin panel requires lines or sections.");
+    }
+    let summary: string | undefined;
+    if (panel.summary !== undefined) {
+        if (typeof panel.summary !== "string") throw new Error("Plugin panel summary must be a string.");
+        summary = panel.summary.trim().slice(0, MAX_PANEL_SUMMARY_LENGTH);
+    }
+    let lines: string[] = [];
+    if (panel.lines !== undefined) {
+        if (!Array.isArray(panel.lines) || panel.lines.length > MAX_PANEL_LINES) {
+            throw new Error("Plugin panel lines are invalid.");
+        }
+        lines = panel.lines.map((line) => String(line).slice(0, MAX_PANEL_LINE_LENGTH));
+    }
+    let totalRows = lines.length;
+    let sections: BrowserPluginPanelSection[] | undefined;
+    if (panel.sections !== undefined) {
+        if (!Array.isArray(panel.sections) || panel.sections.length > MAX_PANEL_SECTIONS) {
+            throw new Error("Plugin panel sections are invalid.");
+        }
+        sections = panel.sections.map((sectionValue) => {
+            const section = object(sectionValue);
+            const heading = shortText(section.heading, "panel.section.heading", 96);
+            totalRows += 1;
+            const parsed: BrowserPluginPanelSection = { heading };
+            if (section.items !== undefined) {
+                if (!Array.isArray(section.items) || section.items.length > MAX_PANEL_SECTION_ITEMS) {
+                    throw new Error("Plugin panel section items are invalid.");
+                }
+                parsed.items = section.items.map((itemValue) => {
+                    const item = object(itemValue);
+                    totalRows += 1;
+                    return {
+                        label: shortText(item.label, "panel.item.label", 96),
+                        value: String(item.value ?? "").slice(0, MAX_PANEL_LINE_LENGTH),
+                    };
+                });
+            }
+            if (section.lines !== undefined) {
+                if (!Array.isArray(section.lines) || section.lines.length > MAX_PANEL_SECTION_LINES) {
+                    throw new Error("Plugin panel section lines are invalid.");
+                }
+                totalRows += section.lines.length;
+                parsed.lines = section.lines.map((line) => String(line).slice(0, MAX_PANEL_LINE_LENGTH));
+            }
+            return parsed;
+        });
+    }
+    if (totalRows > MAX_PANEL_TOTAL_ROWS) {
+        throw new Error(`Plugin panel exceeds the ${MAX_PANEL_TOTAL_ROWS}-row limit.`);
+    }
+    const output: BrowserPluginPanel = { title, lines };
+    if (summary !== undefined) output.summary = summary;
+    if (sections !== undefined) output.sections = sections;
+    return output;
+}
+
+export function buildBrowserPluginPanelRows(panel: BrowserPluginPanel): BrowserPluginPanelRow[] {
+    const rows: BrowserPluginPanelRow[] = [];
+    for (const line of panel.lines) {
+        rows.push({ kind: "line", text: line, copyText: line });
+    }
+    for (const section of panel.sections || []) {
+        rows.push({
+            kind: "heading",
+            text: section.heading,
+            copyText: `## ${section.heading}`,
+        });
+        for (const item of section.items || []) {
+            const text = `${item.label}: ${item.value}`;
+            rows.push({
+                kind: "item",
+                label: item.label,
+                value: item.value,
+                text,
+                copyText: text,
+            });
+        }
+        for (const line of section.lines || []) {
+            rows.push({ kind: "line", text: line, copyText: line });
+        }
+    }
+    return rows;
+}
+
+export function formatBrowserPluginPanelCopyText(
+    panel: BrowserPluginPanel,
+    selectedRowIndices?: readonly number[],
+): string {
+    const rows = buildBrowserPluginPanelRows(panel);
+    if (selectedRowIndices && selectedRowIndices.length > 0) {
+        const indices = [...new Set(selectedRowIndices)]
+            .filter((index) => Number.isInteger(index) && index >= 0 && index < rows.length)
+            .sort((left, right) => left - right);
+        return indices.map((index) => rows[index].copyText).join("\n");
+    }
+    const blocks: string[] = [panel.title];
+    if (panel.summary) blocks.push(panel.summary);
+    if (panel.lines.length > 0) blocks.push(panel.lines.join("\n"));
+    for (const section of panel.sections || []) {
+        const sectionLines = [`## ${section.heading}`];
+        for (const item of section.items || []) sectionLines.push(`${item.label}: ${item.value}`);
+        for (const line of section.lines || []) sectionLines.push(line);
+        blocks.push(sectionLines.join("\n"));
+    }
+    return blocks.join("\n\n");
+}
+
 export function validateBrowserPluginInvokeResult(value: unknown): BrowserPluginInvokeResult {
     if (value === undefined || value === null) return {};
     const result = object(value);
     const output: BrowserPluginInvokeResult = {};
     if (result.panel !== undefined) {
-        const panel = object(result.panel);
-        if (!Array.isArray(panel.lines) || panel.lines.length > 24) throw new Error("Plugin panel lines are invalid.");
-        output.panel = {
-            title: shortText(panel.title, "panel.title", 96),
-            lines: panel.lines.map((line) => String(line).slice(0, 240)),
-        };
+        output.panel = validateBrowserPluginPanel(result.panel);
     }
     if (result.commands !== undefined) {
         if (!Array.isArray(result.commands) || result.commands.length > 20) throw new Error("Plugin commands are invalid.");
@@ -218,7 +420,11 @@ export class BrowserPluginHost {
     }
 
     list(): BrowserPluginSummary[] {
-        return [...this.plugins.values()].map((plugin) => ({
+        return [...this.plugins.values()].map((plugin) => this.summarize(plugin));
+    }
+
+    private summarize(plugin: BrowserPluginRecord): BrowserPluginSummary {
+        return {
             id: plugin.manifest.id,
             name: plugin.manifest.name,
             version: plugin.manifest.version,
@@ -231,7 +437,17 @@ export class BrowserPluginHost {
             state: plugin.state,
             environment: plugin.environment,
             error: plugin.error,
-        }));
+            lastReloadDiff: plugin.lastReloadDiff
+                ? {
+                    ...plugin.lastReloadDiff,
+                    addedPermissions: plugin.lastReloadDiff.addedPermissions.slice(),
+                    removedPermissions: plugin.lastReloadDiff.removedPermissions.slice(),
+                    unchangedPermissions: plugin.lastReloadDiff.unchangedPermissions.slice(),
+                    addedContributions: plugin.lastReloadDiff.addedContributions.slice(),
+                    removedContributions: plugin.lastReloadDiff.removedContributions.slice(),
+                }
+                : null,
+        };
     }
 
     menuContributions(): BrowserPluginMenuContribution[] {
@@ -261,21 +477,31 @@ export class BrowserPluginHost {
             state: "disabled",
             environment: null,
             error: "",
+            lastReloadDiff: null,
             sandbox: null,
             activationGeneration: (existing?.activationGeneration ?? 0) + 1,
         };
         this.plugins.set(plugin.manifest.id, plugin);
         if (enabled) await this.activate(plugin);
+        if (this.disposed || this.plugins.get(plugin.manifest.id) !== plugin) {
+            throw new Error(`Browser plugin ${plugin.manifest.id} is no longer installed.`);
+        }
         this.persist();
-        return this.list().find((item) => item.id === plugin.manifest.id)!;
+        return this.summarize(plugin);
     }
 
     async reload(pluginId: string): Promise<BrowserPluginSummary> {
         this.assertActive();
         const current = this.require(pluginId);
+        const previousManifest = current.manifest;
+        const previousGeneration = current.activationGeneration;
         const loaded = await loadBrowserPlugin(current.manifestUrl);
         this.assertActive();
+        if (this.plugins.get(pluginId) !== current || current.activationGeneration !== previousGeneration) {
+            throw new Error("Browser plugin changed or was uninstalled while reloading.");
+        }
         if (loaded.manifest.id !== pluginId) throw new Error("Reloaded plugin id does not match the installed plugin.");
+        const reloadDiff = diffBrowserPluginManifests(previousManifest, loaded.manifest);
         current.activationGeneration += 1;
         current.sandbox?.dispose();
         Object.assign(current, loaded, {
@@ -283,10 +509,28 @@ export class BrowserPluginHost {
             state: "disabled",
             environment: null,
             error: "",
+            lastReloadDiff: reloadDiff,
             sandbox: null,
         });
         this.persist();
-        return this.list().find((item) => item.id === pluginId)!;
+        return this.summarize(current);
+    }
+
+    uninstall(pluginId: string): BrowserPluginSummary {
+        this.assertActive();
+        const plugin = this.require(pluginId);
+        const summary: BrowserPluginSummary = {
+            ...this.summarize(plugin),
+            enabled: false,
+            state: "disabled",
+            environment: null,
+        };
+        plugin.activationGeneration += 1;
+        plugin.sandbox?.dispose();
+        plugin.sandbox = null;
+        this.plugins.delete(pluginId);
+        this.persist();
+        return summary;
     }
 
     async setEnabled(pluginId: string, enabled: boolean): Promise<BrowserPluginSummary> {
@@ -294,8 +538,13 @@ export class BrowserPluginHost {
         const plugin = this.require(pluginId);
         plugin.activationGeneration += 1;
         plugin.enabled = enabled;
-        if (enabled) await this.activate(plugin);
-        else {
+        if (enabled) {
+            await this.activate(plugin);
+            if (this.disposed || this.plugins.get(pluginId) !== plugin) {
+                throw new Error(`Browser plugin ${pluginId} is no longer installed.`);
+            }
+            if (plugin.state === "ready") plugin.lastReloadDiff = null;
+        } else {
             plugin.sandbox?.dispose();
             plugin.sandbox = null;
             plugin.state = "disabled";
@@ -303,7 +552,7 @@ export class BrowserPluginHost {
             plugin.error = "";
         }
         this.persist();
-        return this.list().find((item) => item.id === pluginId)!;
+        return this.summarize(plugin);
     }
 
     failPlugin(pluginId: string, error: unknown): void {
@@ -433,6 +682,7 @@ export class BrowserPluginHost {
                     state: "disabled",
                     environment: null,
                     error: "",
+                    lastReloadDiff: null,
                     sandbox: null,
                     activationGeneration: 0,
                 });
