@@ -2,7 +2,9 @@ import {
     TRANSITION_ACTIONS,
     TRANSITION_EASES,
     createTransitionItemModel,
+    getTransitionModel,
     prepareAddTransitionItemModel,
+    prepareUpdateTransition,
     prepareUpdateTransitionItemModel,
     transitionActionSupportsTween,
     type HighRiskTransactionPreparation,
@@ -19,8 +21,10 @@ import {
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    openBrowserColorPicker,
     setActionEnabled,
 } from "../ui/EditorFormControls";
+import type { EditorResourceInput } from "../ui/EditorUiExtensions";
 
 export type TimelineItemEditorContext = {
     selector: EditorComponentSelector | null;
@@ -132,8 +136,7 @@ export function showTimelineItemEditor(
         () => {
             if (!transitionActionSupportsTween(Number(actionInput.value))) return;
             tweenControl.button.selected = !tweenControl.button.selected;
-            durationInput.editable = tweenControl.button.selected;
-            durationInput.grayed = !tweenControl.button.selected;
+            updateActionState(false);
         },
     );
 
@@ -143,10 +146,38 @@ export function showTimelineItemEditor(
         "timelineActionStart",
         90,
         114,
-        534,
+        482,
         formatTransitionActionValue(Number(sourceModel.actionType || 0), sourceModel.startValue || []),
         true,
     );
+    const startColorButton = createInspectorButton(content, "timelineActionStartColorPick", "拾色", 576, 113, 48);
+    const startVisibleToggle = createCheckButton(
+        content,
+        "timelineActionStartVisible",
+        "显示对象可见",
+        90,
+        114,
+        140,
+        String(sourceModel.startValue?.[0] ?? "true").toLowerCase() !== "false",
+        () => {
+            startVisibleToggle.button.selected = !startVisibleToggle.button.selected;
+            startInput.text = startVisibleToggle.button.selected ? "true" : "false";
+        },
+    );
+    const startIconInput = fgui.UIPackage.createObject("Basic", "ResourceInput") as EditorResourceInput;
+    startIconInput.name = "timelineActionStartIcon";
+    startIconInput.setXY(90, 114);
+    startIconInput.setSize(534, 20);
+    startIconInput.title = String(sourceModel.startValue?.[0] ?? "");
+    content.addChild(startIconInput);
+    startIconInput.input.on(Laya.Event.INPUT, options.eventOwner, () => {
+        startInput.text = startIconInput.title;
+    });
+    const startPairXLabel = addInspectorLine(content, "timelineStartPairALabel", "X", 90, 118, 22, "#bdbdbd");
+    const startPairX = createInspectorTextInput(content, "timelineStartPairA", 112, 114, 110, "", true);
+    const startPairYLabel = addInspectorLine(content, "timelineStartPairBLabel", "Y", 232, 118, 22, "#bdbdbd");
+    const startPairY = createInspectorTextInput(content, "timelineStartPairB", 254, 114, 110, "", true);
+
     const soundInput = createTimelineComboBox(
         content,
         "timelineActionSound",
@@ -173,10 +204,50 @@ export function showTimelineItemEditor(
         "timelineActionEnd",
         90,
         142,
-        534,
+        482,
         formatTransitionActionValue(Number(sourceModel.actionType || 0), sourceModel.endValue || []),
         Boolean(sourceModel.tween),
     );
+    const endColorButton = createInspectorButton(content, "timelineActionEndColorPick", "拾色", 576, 141, 48);
+    const endPairXLabel = addInspectorLine(content, "timelineEndPairALabel", "X", 90, 146, 22, "#bdbdbd");
+    const endPairX = createInspectorTextInput(content, "timelineEndPairA", 112, 142, 110, "", Boolean(sourceModel.tween));
+    const endPairYLabel = addInspectorLine(content, "timelineEndPairBLabel", "Y", 232, 146, 22, "#bdbdbd");
+    const endPairY = createInspectorTextInput(content, "timelineEndPairB", 254, 142, 110, "", Boolean(sourceModel.tween));
+
+    let disposeColorPicker: (() => void) | null = null;
+    const syncPairToRaw = (a: fgui.GTextInput, b: fgui.GTextInput, raw: fgui.GTextInput): void => {
+        const rest = raw.text.split(",").slice(2);
+        raw.text = [a.text.trim(), b.text.trim(), ...rest].join(",");
+    };
+    const syncRawToPair = (raw: fgui.GTextInput, a: fgui.GTextInput, b: fgui.GTextInput): void => {
+        const parts = raw.text.split(",").map((part) => part.trim());
+        a.text = parts[0] ?? "0";
+        b.text = parts[1] ?? "0";
+    };
+    startPairX.on(Laya.Event.INPUT, options.eventOwner, () => syncPairToRaw(startPairX, startPairY, startInput));
+    startPairY.on(Laya.Event.INPUT, options.eventOwner, () => syncPairToRaw(startPairX, startPairY, startInput));
+    endPairX.on(Laya.Event.INPUT, options.eventOwner, () => syncPairToRaw(endPairX, endPairY, endInput));
+    endPairY.on(Laya.Event.INPUT, options.eventOwner, () => syncPairToRaw(endPairX, endPairY, endInput));
+    const bindTimelineColorPicker = (button: fgui.GButton, input: fgui.GTextInput, ariaLabel: string): void => {
+        button.onClick(options.eventOwner, () => {
+            disposeColorPicker?.();
+            const current = input.text.trim();
+            const initialColor = /^#[0-9a-f]{6}$/i.test(current) ? current : "#ffffff";
+            const dispose = openBrowserColorPicker({
+                initialColor,
+                ariaLabel,
+                onInput: (nextColor) => {
+                    input.text = nextColor;
+                },
+                onClose: () => {
+                    if (disposeColorPicker === dispose) disposeColorPicker = null;
+                },
+            });
+            disposeColorPicker = dispose;
+        });
+    };
+    bindTimelineColorPicker(startColorButton, startInput, "Timeline start color");
+    bindTimelineColorPicker(endColorButton, endInput, "Timeline end color");
 
     addInspectorLine(content, "timelineActionEaseLabel", "Ease", 16, 174, 40, "#bdbdbd");
     const easeInput = createTimelineComboBox(
@@ -221,6 +292,8 @@ export function showTimelineItemEditor(
         getActiveDialog: options.getActiveDialog,
         setActiveDialog: options.setActiveDialog,
         onDispose: () => {
+            disposeColorPicker?.();
+            disposeColorPicker = null;
             activeCurveDialog?.dispose();
             activeCurveDialog = null;
         },
@@ -274,8 +347,36 @@ export function showTimelineItemEditor(
             }
         }
         const soundAction = actionType === 9;
-        startValueLabel.text = soundAction ? "Sound" : "Start value";
-        startInput.visible = !soundAction;
+        const colorAction = actionType === 6;
+        const visibleAction = actionType === 8;
+        const iconAction = actionType === 15;
+        const pairLabels: Record<number, [string, string]> = {
+            0: ["X", "Y"],
+            1: ["W", "H"],
+            2: ["SX", "SY"],
+            3: ["PX", "PY"],
+            13: ["KX", "KY"],
+        };
+        const pairSpec = pairLabels[actionType] || null;
+        const usePairControls = Boolean(pairSpec) && startInput.text.split(",").length <= 2 && endInput.text.split(",").length <= 2;
+
+        startValueLabel.text = soundAction ? "Sound" : iconAction ? "Icon" : "Start value";
+        startInput.visible = !soundAction && !visibleAction && !iconAction && !usePairControls;
+        startColorButton.visible = colorAction;
+        startVisibleToggle.host.visible = visibleAction;
+        if (visibleAction) {
+            startVisibleToggle.button.selected = startInput.text.trim().toLowerCase() !== "false";
+        }
+        startIconInput.visible = iconAction;
+        if (iconAction) startIconInput.title = startInput.text;
+        for (const control of [startPairXLabel, startPairX, startPairYLabel, startPairY]) {
+            control.visible = usePairControls;
+        }
+        if (usePairControls && pairSpec) {
+            startPairXLabel.text = pairSpec[0];
+            startPairYLabel.text = pairSpec[1];
+            syncRawToPair(startInput, startPairX, startPairY);
+        }
         soundInput.visible = soundAction;
         soundVolumeLabel.visible = soundAction;
         soundVolumeInput.visible = soundAction;
@@ -284,10 +385,25 @@ export function showTimelineItemEditor(
         tweenControl.host.grayed = !tweenEnabled;
         tweenControl.host.touchable = tweenEnabled;
         if (!tweenEnabled) tweenControl.button.selected = false;
-        durationInput.editable = tweenEnabled && tweenControl.button.selected;
-        durationInput.grayed = !durationInput.editable;
-        endInput.editable = tweenEnabled && tweenControl.button.selected;
-        endInput.grayed = !endInput.editable;
+        const endActive = tweenEnabled && tweenControl.button.selected;
+        durationInput.editable = endActive;
+        durationInput.grayed = !endActive;
+        endInput.visible = !usePairControls;
+        endInput.editable = endActive;
+        endInput.grayed = !endActive;
+        endColorButton.visible = colorAction && endActive;
+        for (const control of [endPairXLabel, endPairX, endPairYLabel, endPairY]) {
+            control.visible = usePairControls;
+        }
+        endPairX.editable = endActive;
+        endPairX.grayed = !endActive;
+        endPairY.editable = endActive;
+        endPairY.grayed = !endActive;
+        if (usePairControls && pairSpec) {
+            endPairXLabel.text = pairSpec[0];
+            endPairYLabel.text = pairSpec[1];
+            syncRawToPair(endInput, endPairX, endPairY);
+        }
         easeInput.grayed = !tweenEnabled;
         easeInput.touchable = tweenEnabled;
         repeatInput.editable = tweenEnabled;
@@ -382,6 +498,157 @@ export function showTimelineItemEditor(
     options.setActiveDialog(dialog);
     options.setDebugAttribute("data-fairy-editor-timeline-editor", `${transitionName}:${itemIndex}:${mode}`);
     options.setStatus(`${mode === "add" ? "Adding" : "Editing"} ${transitionName} action ${itemIndex}.`);
+}
+
+const TRANSITION_OPTION_IGNORE_DISPLAY_CONTROLLER = 1;
+const TRANSITION_OPTION_AUTO_STOP_DISABLED = 2;
+const TRANSITION_OPTION_AUTO_STOP_AT_END = 4;
+
+export function showTransitionPropertiesEditor(options: TimelineItemEditorContext): void {
+    const { selector, transitionName } = options;
+    if (!selector || !transitionName) {
+        options.setStatus("Transition properties unavailable: select a transition first.");
+        return;
+    }
+    const model = getTransitionModel(
+        options.getWorkingProject(),
+        selector,
+        transitionName,
+    ) as {
+        fps?: number;
+        autoPlay?: boolean;
+        autoPlayTimes?: number;
+        autoPlayDelay?: number;
+        options?: number;
+    } | null;
+    if (!model) {
+        options.setStatus(`Transition "${transitionName}" was not found.`);
+        return;
+    }
+
+    options.getActiveDialog()?.dispose();
+    const dialog = new fgui.Window();
+    dialog.modal = true;
+    dialog.name = "desktopTransitionPropertiesDialog";
+    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+    content.setSize(310, 256);
+    const frame = content.getChild("frame");
+    if (frame) frame.asLabel.title = `过渡属性 — ${transitionName}`;
+    content.getChild("n2").visible = false;
+
+    const panel = fgui.UIPackage.createObject("Builder", "TransitionPropsPanel").asCom;
+    panel.name = "desktopTransitionPropsPanel";
+    panel.setXY(20, 34);
+    content.addChild(panel);
+
+    const frameRate = panel.getChild("frameRate").asComboBox;
+    const currentFps = Math.max(1, Math.round(Number(model.fps ?? 24)));
+    const fpsChoices = [...new Set([24, 30, 60, currentFps])].sort((a, b) => a - b).map(String);
+    frameRate.items = fpsChoices;
+    frameRate.values = fpsChoices;
+    frameRate.selectedIndex = fpsChoices.indexOf(String(currentFps));
+
+    const currentOptions = Number(model.options ?? 0);
+    const ignoreDisplayController = panel.getChild("ignoreDisplayController").asButton;
+    ignoreDisplayController.selected = (currentOptions & TRANSITION_OPTION_IGNORE_DISPLAY_CONTROLLER) !== 0;
+    const autoStop = panel.getChild("autoStop").asButton;
+    autoStop.selected = (currentOptions & TRANSITION_OPTION_AUTO_STOP_DISABLED) === 0;
+    const autoStopAtEnd = panel.getChild("autoStopAtEnd").asComboBox;
+    autoStopAtEnd.selectedIndex = (currentOptions & TRANSITION_OPTION_AUTO_STOP_AT_END) !== 0 ? 1 : 0;
+
+    const autoPlay = panel.getChild("autoPlay").asButton;
+    const autoPlayController = panel.getController("c2");
+    const autoPlayRepeat = panel.getChild("autoPlayRepeat").asLabel;
+    const autoPlayDelay = panel.getChild("autoPlayDelay").asLabel;
+    autoPlay.selected = model.autoPlay === true;
+    autoPlayController.selectedIndex = autoPlay.selected ? 1 : 0;
+    autoPlayRepeat.title = String(model.autoPlayTimes ?? 1);
+    autoPlayDelay.title = String(model.autoPlayDelay ?? 0);
+    const syncAutoStopState = (): void => {
+        autoStopAtEnd.enabled = autoStop.selected;
+        autoStopAtEnd.grayed = !autoStop.selected;
+    };
+    const syncAutoPlayState = (): void => {
+        autoPlayController.selectedIndex = autoPlay.selected ? 1 : 0;
+    };
+    syncAutoStopState();
+    syncAutoPlayState();
+    autoStop.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncAutoStopState);
+    autoPlay.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncAutoPlayState);
+
+    const save = content.getChild("n1").asButton;
+    const cancel = content.getChild("n3").asButton;
+    save.title = "Save";
+    cancel.title = "Cancel";
+    save.setXY(116, 218);
+    save.setSize(80, 22);
+    cancel.setXY(208, 218);
+    cancel.setSize(80, 22);
+
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+    });
+    let saving = false;
+    save.onClick(options.eventOwner, () => void (async () => {
+        if (saving || lifecycle.isDisposed()) return;
+        const nextFps = Number(frameRate.value || frameRate.text);
+        const nextRepeat = Number(autoPlayRepeat.title.trim());
+        const nextDelay = Number(autoPlayDelay.title.trim());
+        if (!Number.isInteger(nextFps) || nextFps < 1 || nextFps > 240) {
+            options.setStatus("Transition FPS must be an integer from 1 to 240.");
+            return;
+        }
+        if (!Number.isInteger(nextRepeat) || nextRepeat < -1) {
+            options.setStatus("Auto-play repeat count must be an integer >= -1.");
+            return;
+        }
+        if (!Number.isFinite(nextDelay) || nextDelay < 0) {
+            options.setStatus("Auto-play delay must be a non-negative number.");
+            return;
+        }
+        let nextOptions = 0;
+        if (ignoreDisplayController.selected) nextOptions |= TRANSITION_OPTION_IGNORE_DISPLAY_CONTROLLER;
+        if (!autoStop.selected) nextOptions |= TRANSITION_OPTION_AUTO_STOP_DISABLED;
+        if (autoStopAtEnd.selectedIndex === 1) nextOptions |= TRANSITION_OPTION_AUTO_STOP_AT_END;
+
+        saving = true;
+        try {
+            const preparation = prepareUpdateTransition(
+                options.getWorkingProject(),
+                selector,
+                transitionName,
+                {
+                    fps: nextFps,
+                    autoPlay: autoPlay.selected,
+                    autoPlayTimes: nextRepeat,
+                    autoPlayDelay: nextDelay,
+                    options: nextOptions,
+                },
+            );
+            const applied = await options.applyPreparation(preparation);
+            if (lifecycle.isDisposed() || !applied) return;
+            options.setDebugAttribute(
+                "data-fairy-editor-transition-props",
+                `${transitionName}:fps=${nextFps}:autoPlay=${autoPlay.selected}:opt=${nextOptions}`,
+            );
+            options.setStatus(`Updated transition ${transitionName} properties (fps=${nextFps}).`);
+            lifecycle.close();
+        } finally {
+            saving = false;
+        }
+    })());
+    cancel.onClick(options.eventOwner, () => {
+        lifecycle.close();
+        options.setStatus("Transition properties edit cancelled.");
+    });
+    dialog.contentPane = content;
+    dialog.show();
+    dialog.centerOn(fgui.GRoot.inst, true);
+    options.setActiveDialog(dialog);
+    options.setDebugAttribute("data-fairy-editor-transition-props-editor", transitionName);
+    options.setStatus(`Editing transition ${transitionName} properties.`);
 }
 
 function formatTransitionActionValue(actionType: number, values: unknown[]): string {

@@ -18,6 +18,7 @@ import {
 } from "./InspectorCommandPanel";
 import { buildSnapshotInspectorPresentation } from "./InspectorPresentation";
 import type { CommonDisplayNodePropsValues } from "../commands/DisplayNodePropsLogic";
+import { readProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 
 interface InspectorSnapshotOptions {
     snapshot: EditorProjectSnapshot;
@@ -33,6 +34,31 @@ interface InspectorSnapshotOptions {
 export type InspectorMultiSelectionValuesResult =
     | { ok: true; values: CommonDisplayNodePropsValues }
     | { ok: false; message: string };
+
+export function resolveAspectLockedSize(
+    currentSize: { width: number; height: number },
+    editedSize: { width: number; height: number },
+    aspectLocked: boolean,
+): { width: number; height: number } {
+    if (!aspectLocked || currentSize.width <= 0 || currentSize.height <= 0) {
+        return { width: editedSize.width, height: editedSize.height };
+    }
+    const widthChanged = editedSize.width !== currentSize.width;
+    const heightChanged = editedSize.height !== currentSize.height;
+    if (widthChanged && !heightChanged && Number.isFinite(editedSize.width) && editedSize.width > 0) {
+        return {
+            width: editedSize.width,
+            height: Math.max(1, Math.round(editedSize.width * currentSize.height / currentSize.width)),
+        };
+    }
+    if (heightChanged && !widthChanged && Number.isFinite(editedSize.height) && editedSize.height > 0) {
+        return {
+            width: Math.max(1, Math.round(editedSize.height * currentSize.width / currentSize.height)),
+            height: editedSize.height,
+        };
+    }
+    return { width: editedSize.width, height: editedSize.height };
+}
 
 export class InspectorController {
     private readonly panel: InspectorCommandPanel;
@@ -107,16 +133,45 @@ export class InspectorController {
         selectedNode: ProjectSnapshotDisplayNode,
     ): SetDisplayNodePropsCommand {
         const props: DisplayNodeEditableProps = {};
+        const name = this.fields.name?.text?.trim();
+        if (name && name !== selectedNode.name) props.name = name;
         const position = {
             x: this.fields.x?.numberValue ?? selectedNode.x,
             y: this.fields.y?.numberValue ?? selectedNode.y,
         };
         if (position.x !== selectedNode.x || position.y !== selectedNode.y) props.position = position;
-        const size = {
+        const aspect = this.fields.aspect?.selected ?? selectedNode.aspect;
+        const rawSize = {
             width: this.fields.width?.numberValue ?? selectedNode.width,
             height: this.fields.height?.numberValue ?? selectedNode.height,
         };
+        const size = selectedNode.type === "GGroup"
+            ? rawSize
+            : resolveAspectLockedSize(
+                { width: selectedNode.width, height: selectedNode.height },
+                rawSize,
+                selectedNode.aspect && aspect,
+            );
         if (size.width !== selectedNode.width || size.height !== selectedNode.height) props.size = size;
+        const visible = this.fields.visible ? !this.fields.visible.selected : selectedNode.visible;
+        if (visible !== selectedNode.visible) props.visible = visible;
+        const tooltips = this.fields.tooltips?.text ?? selectedNode.tooltips;
+        if (tooltips !== selectedNode.tooltips) props.tooltips = tooltips;
+        const customData = this.fields.customData?.text ?? selectedNode.customData;
+        if (customData !== selectedNode.customData) props.customData = customData;
+
+        if (selectedNode.type === "GGroup") {
+            return {
+                kind: "setDisplayNodeProps",
+                selector: {
+                    packageId: selectedPackage.id,
+                    componentResourceId: selectedComponent.id,
+                    displayNodeId: selectedNode.id,
+                },
+                props,
+            };
+        }
+
         const minSize = {
             width: this.fields.minWidth?.numberValue ?? selectedNode.minSize.width,
             height: this.fields.minHeight?.numberValue ?? selectedNode.minSize.height,
@@ -137,10 +192,7 @@ export class InspectorController {
             y: this.fields.skewY?.numberValue ?? selectedNode.skew.y,
         };
         if (skew.x !== selectedNode.skew.x || skew.y !== selectedNode.skew.y) props.skew = skew;
-        const aspect = this.fields.aspect?.selected ?? selectedNode.aspect;
         if (aspect !== selectedNode.aspect) props.aspect = aspect;
-        const visible = this.fields.visible ? !this.fields.visible.selected : selectedNode.visible;
-        if (visible !== selectedNode.visible) props.visible = visible;
         const touchable = this.fields.touchable ? !this.fields.touchable.selected : selectedNode.touchable;
         if (touchable !== selectedNode.touchable) props.touchable = touchable;
         const grayed = this.fields.grayed?.selected ?? selectedNode.grayed;
@@ -149,10 +201,6 @@ export class InspectorController {
         if (alpha !== selectedNode.alpha) props.alpha = alpha;
         const rotation = this.fields.rotation?.numberValue ?? selectedNode.rotation;
         if (rotation !== selectedNode.rotation) props.rotation = rotation;
-        const tooltips = this.fields.tooltips?.text ?? selectedNode.tooltips;
-        if (tooltips !== selectedNode.tooltips) props.tooltips = tooltips;
-        const customData = this.fields.customData?.text ?? selectedNode.customData;
-        if (customData !== selectedNode.customData) props.customData = customData;
         const blendMode = (this.fields.blendMode?.value || selectedNode.blendMode) as ProjectSnapshotDisplayNode["blendMode"];
         if (blendMode !== selectedNode.blendMode) props.blendMode = blendMode;
         const filter = this.fields.filter?.value ?? selectedNode.filter;
@@ -286,6 +334,7 @@ export class InspectorController {
                 relationCount: inspection?.relationCount || 0,
                 gearCount: inspection?.gears.length || 0,
                 actionsEnabled: Boolean(inspection?.duplicateEnabled),
+                quickPresets: readProjectQuickPresets(workingProject),
             });
         } else if (selectedPackage && selectedComponent && selectedNode) {
             this.panel.appendMultiSelectionEditor({

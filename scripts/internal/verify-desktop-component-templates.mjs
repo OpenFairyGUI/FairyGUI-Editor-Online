@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { importTypeScriptModule } from "../import-typescript-module.mjs";
 
 const {
+    collectPackageFolderPaths,
     prepareAddButtonComponent,
     prepareAddComboBoxComponent,
     prepareAddComponent,
@@ -196,6 +197,64 @@ for (const [kind, prepare, input, addedCount] of recipes) {
     assert.equal(restoredPackage.resources.length, baselinePackage.resources.length, `${kind} inverse count`);
     assert(!restoredPackage.resources.some((resource) => resource.name === input.name), `${kind} inverse must remove the main component`);
     assert.equal(baselinePackage.resources.some((resource) => resource.name === input.name), false, `${kind} apply must be immutable`);
+}
+
+const baselineImage = baseline.packages[0].resources.find((resource) => resource.kind === "image");
+assert(baselineImage, "Expected an image resource in baseline package 0.");
+const baselineImageUrl = `ui://${baselinePackageId}${baselineImage.id}`;
+const folderPaths = collectPackageFolderPaths(baseline, baselinePackageId);
+assert.equal(folderPaths[0], "/", "Root folder must always be first.");
+assert(folderPaths.length >= 1);
+
+const imageBackedButton = prepareAddButtonComponent(baseline, { packageId: baselinePackageId }, {
+    name: "VerifyImageButton",
+    path: folderPaths[folderPaths.length - 1],
+    width: 120,
+    height: 40,
+    buttonMode: 0,
+    includeTitle: true,
+    includeIcon: false,
+    autoSize: true,
+    images: { upImage: baselineImageUrl },
+});
+assert.equal(imageBackedButton.ok, true, JSON.stringify(imageBackedButton));
+assert.equal(imageBackedButton.transaction.operation.component.component.displayList[0].kind, "image");
+assert.equal(imageBackedButton.transaction.operation.component.component.displayList[0].resource.resourceId, baselineImage.id);
+const appliedImageBtn = applyUamTransaction(structuredClone(baseline), [imageBackedButton.transaction.operation]);
+const restoredImageBtn = applyUamTransaction(appliedImageBtn, [imageBackedButton.transaction.inverseOperation]);
+assert.equal(
+    restoredImageBtn.packages.find((pkg) => pkg.id === baselinePackageId).resources.length,
+    baseline.packages[0].resources.length,
+);
+
+const imageBackedBar = prepareAddProgressBarComponent(baseline, { packageId: baselinePackageId }, {
+    name: "VerifyImageBar",
+    path: "/",
+    titleType: 1,
+    reverse: false,
+    backgroundImage: baselineImageUrl,
+    barImage: baselineImageUrl,
+});
+assert.equal(imageBackedBar.ok, true, JSON.stringify(imageBackedBar));
+assert.equal(imageBackedBar.transaction.operation.component.component.displayList[0].kind, "image");
+assert.equal(imageBackedBar.transaction.operation.component.component.displayList[1].kind, "image");
+
+if (baseline.packages.length > 1) {
+    const foreignImage = baseline.packages[1].resources.find((resource) => resource.kind === "image");
+    if (foreignImage) {
+        const crossPkgRejected = prepareAddButtonComponent(baseline, { packageId: baselinePackageId }, {
+            name: "VerifyCrossPkgRejected",
+            path: "/",
+            width: 100,
+            height: 40,
+            buttonMode: 0,
+            includeTitle: false,
+            includeIcon: false,
+            images: { upImage: `ui://${baseline.packages[1].id}${foreignImage.id}` },
+        });
+        assert.equal(crossPkgRejected.ok, false);
+        assert.equal(crossPkgRejected.code, "template_cross_package_image_unsupported");
+    }
 }
 
 const editorShell = [

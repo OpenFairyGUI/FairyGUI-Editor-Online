@@ -3,12 +3,25 @@ import type {
     DesktopCanvasCustomArrangeOptions,
 } from "../runtime/DesktopCanvasInteraction";
 import type { DesktopConsoleEntry, DesktopConsoleLevel } from "../runtime/DesktopConsoleLog";
+import {
+    EDITOR_NUMERIC_COMMIT_EVENT,
+    stepEditorNumericValue,
+    type EditorNumericStepOptions,
+} from "../runtime/DesktopNumericStep";
+import {
+    registerEditorResourceDropTarget,
+    resolveEditorResourceUrl,
+    type EditorResourceDescriptor,
+    type EditorResourceUrlResolver,
+} from "../runtime/EditorResourceInputBridge";
 
-export interface EditorNumericInputOptions {
-    integer?: boolean;
-    min?: number;
-    max?: number;
-}
+export type EditorNumericInputOptions = EditorNumericStepOptions;
+export {
+    EDITOR_NUMERIC_COMMIT_EVENT,
+    stepEditorNumericValue,
+    type EditorResourceDescriptor,
+    type EditorResourceUrlResolver,
+};
 
 export class EditorTextInput extends fgui.GLabel {
     private clearButton: fgui.GObject | null = null;
@@ -61,10 +74,107 @@ export class EditorTextInput extends fgui.GLabel {
     }
 }
 
+export class EditorListItemInput extends fgui.GLabel {
+    private editController: fgui.Controller | null = null;
+    private editInput: fgui.GTextInput | null = null;
+    private valueBeforeEdit = "";
+
+    override get title(): string {
+        if (this.editController?.selectedIndex === 1 && this.editInput) {
+            return this.editInput.text;
+        }
+        return super.title;
+    }
+
+    override set title(value: string) {
+        const next = String(value ?? "");
+        super.title = next;
+        if (this.editInput && this.editInput.text !== next) {
+            this.editInput.text = next;
+        }
+    }
+
+    override get text(): string {
+        return this.title;
+    }
+
+    override set text(value: string) {
+        this.title = value;
+    }
+
+    protected override constructExtension(buffer: fgui.ByteBuffer): void {
+        super.constructExtension(buffer);
+        this.editController = this.getController("c1");
+        const inputChild = this.getChild("input");
+        this.editInput = inputChild instanceof fgui.GTextInput ? inputChild : null;
+        if (this.editController && this.editInput) {
+            this.onClick(this, this.beginEdit);
+            this.editInput.on(Laya.Event.INPUT, this, this.onInputChanged);
+            this.editInput.on(Laya.Event.BLUR, this, this.commitEdit);
+            this.editInput.on(Laya.Event.KEY_DOWN, this, this.onInputKeyDown);
+        }
+    }
+
+    override dispose(): void {
+        if (this.editInput) {
+            this.offClick(this, this.beginEdit);
+            this.editInput.off(Laya.Event.INPUT, this, this.onInputChanged);
+            this.editInput.off(Laya.Event.BLUR, this, this.commitEdit);
+            this.editInput.off(Laya.Event.KEY_DOWN, this, this.onInputKeyDown);
+        }
+        super.dispose();
+    }
+
+    private beginEdit(): void {
+        if (!this.editController || !this.editInput) return;
+        if (this.editController.selectedIndex === 1) return;
+        this.valueBeforeEdit = super.title;
+        this.editInput.text = super.title;
+        this.editController.selectedIndex = 1;
+        this.editInput.requestFocus();
+    }
+
+    private onInputChanged(): void {
+        if (!this.editInput) return;
+        super.title = this.editInput.text;
+    }
+
+    private onInputKeyDown(event: Laya.Event): void {
+        if (!this.editController || !this.editInput) return;
+        if (event.key === "Enter") {
+            event.stopPropagation();
+            this.commitEdit();
+        } else if (event.key === "Escape") {
+            event.stopPropagation();
+            this.editInput.text = this.valueBeforeEdit;
+            super.title = this.valueBeforeEdit;
+            this.editController.selectedIndex = 0;
+        }
+    }
+
+    private commitEdit(): void {
+        if (!this.editController || !this.editInput) return;
+        super.title = this.editInput.text;
+        this.editController.selectedIndex = 0;
+    }
+}
+
+interface NumericScrubState {
+    touchId: number;
+    startStageX: number;
+    startValue: number;
+    startText: string;
+    moved: boolean;
+}
+
 export class EditorNumericInput extends EditorTextInput {
     private integer = false;
     private min = Number.NEGATIVE_INFINITY;
     private max = Number.POSITIVE_INFINITY;
+    private step = 0;
+    private prefixLabel: fgui.GObject | null = null;
+    private scrubState: NumericScrubState | null = null;
+    private activeCursor = "";
 
     get optionalNumber(): number | undefined {
         if (!this.trimmedText) return undefined;
@@ -88,11 +198,212 @@ export class EditorNumericInput extends EditorTextInput {
         this.integer = options.integer ?? false;
         this.min = options.min ?? Number.NEGATIVE_INFINITY;
         this.max = options.max ?? Number.POSITIVE_INFINITY;
+        this.step = options.step ?? 0;
         return this;
     }
 
     setNumber(value: number): void {
         this.text = String(value);
+    }
+
+    protected override constructExtension(buffer: fgui.ByteBuffer): void {
+        super.constructExtension(buffer);
+        this.on(Laya.Event.MOUSE_WHEEL, this, this.onNumericMouseWheel);
+        this.on(Laya.Event.MOUSE_DOWN, this, this.onNumericMouseDown);
+        this.prefixLabel = this.getChild("n5");
+        if (this.prefixLabel) {
+            this.prefixLabel.touchable = true;
+            this.prefixLabel.on(Laya.Event.MOUSE_OVER, this, this.onPrefixOver);
+            this.prefixLabel.on(Laya.Event.MOUSE_OUT, this, this.onPrefixOut);
+        }
+    }
+
+    override dispose(): void {
+        this.cancelScrub(false);
+        this.setScrubCursor("");
+        this.off(Laya.Event.MOUSE_WHEEL, this, this.onNumericMouseWheel);
+        this.off(Laya.Event.MOUSE_DOWN, this, this.onNumericMouseDown);
+        if (this.prefixLabel) {
+            this.prefixLabel.off(Laya.Event.MOUSE_OVER, this, this.onPrefixOver);
+            this.prefixLabel.off(Laya.Event.MOUSE_OUT, this, this.onPrefixOut);
+            this.prefixLabel = null;
+        }
+        super.dispose();
+    }
+
+    private isInteractive(): boolean {
+        return this.touchable && !this.grayed && this.input.editable;
+    }
+
+    private getStepOptions(): EditorNumericInputOptions {
+        return {
+            integer: this.integer,
+            min: this.min,
+            max: this.max,
+            step: this.step > 0 ? this.step : undefined,
+        };
+    }
+
+    private onPrefixOver(): void {
+        if (this.isInteractive() && !this.scrubState) this.setScrubCursor("ew-resize");
+    }
+
+    private onPrefixOut(): void {
+        if (!this.scrubState) this.setScrubCursor("");
+    }
+
+    private setScrubCursor(cursor: string): void {
+        if (this.activeCursor === cursor) return;
+        this.activeCursor = cursor;
+        if (typeof document !== "undefined" && document.body) {
+            document.body.style.cursor = cursor;
+        }
+    }
+
+    private onNumericMouseWheel(event: Laya.Event): void {
+        if (!this.isInteractive()) return;
+        const focused = fgui.GRoot.inst.focus === this.input;
+        if (!focused && !event.altKey) return;
+        const delta = Number(event.delta || 0);
+        if (!delta) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const direction = delta < 0 ? 1 : -1;
+        const multiplier = event.shiftKey ? 10 : 1;
+        const current = Number.isFinite(this.numberValue) ? this.numberValue : 0;
+        const next = stepEditorNumericValue(current, direction * multiplier, this.getStepOptions());
+        if (next === current && this.trimmedText !== "") return;
+        this.setNumber(next);
+        this.input.displayObject.event(Laya.Event.INPUT);
+        this.displayObject.event(EDITOR_NUMERIC_COMMIT_EVENT);
+    }
+
+    private onNumericMouseDown(event: Laya.Event): void {
+        if (!this.isInteractive() || event.button !== 0) return;
+        const local = this.globalToLocal(event.stageX, event.stageY);
+        const onPrefix = Boolean(this.prefixLabel && local.x >= 0 && local.x <= 18);
+        if (!onPrefix && !event.altKey) return;
+        event.stopPropagation();
+        const current = Number.isFinite(this.numberValue) ? this.numberValue : 0;
+        this.scrubState = {
+            touchId: event.touchId,
+            startStageX: event.stageX,
+            startValue: current,
+            startText: this.text,
+            moved: false,
+        };
+        this.setScrubCursor("ew-resize");
+        Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onScrubMove);
+        Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onScrubUp);
+        Laya.stage.on(Laya.Event.KEY_DOWN, this, this.onScrubKeyDown);
+    }
+
+    private onScrubMove(event: Laya.Event): void {
+        const state = this.scrubState;
+        if (!state || event.touchId !== state.touchId) return;
+        const dx = event.stageX - state.startStageX;
+        if (!state.moved && Math.abs(dx) < 3) return;
+        state.moved = true;
+        const pixelsPerStep = event.shiftKey ? 1 : 3;
+        const steps = Math.trunc(dx / pixelsPerStep);
+        const next = stepEditorNumericValue(state.startValue, steps, this.getStepOptions());
+        if (this.text !== String(next)) {
+            this.setNumber(next);
+            this.input.displayObject.event(Laya.Event.INPUT);
+        }
+    }
+
+    private onScrubUp(event: Laya.Event): void {
+        const state = this.scrubState;
+        if (!state || event.touchId !== state.touchId) return;
+        const moved = state.moved;
+        const changed = this.text !== state.startText;
+        this.cancelScrub(false);
+        if (moved && changed) {
+            this.displayObject.event(EDITOR_NUMERIC_COMMIT_EVENT);
+        }
+    }
+
+    private onScrubKeyDown(event: Laya.Event): void {
+        if (event.key !== "Escape" || !this.scrubState) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelScrub(true);
+    }
+
+    private cancelScrub(restore: boolean): void {
+        const state = this.scrubState;
+        if (!state) return;
+        this.scrubState = null;
+        this.setScrubCursor("");
+        Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onScrubMove);
+        Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onScrubUp);
+        Laya.stage.off(Laya.Event.KEY_DOWN, this, this.onScrubKeyDown);
+        if (restore) {
+            this.text = state.startText;
+            this.input.displayObject.event(Laya.Event.INPUT);
+        }
+    }
+}
+
+export class EditorResourceInput extends EditorTextInput {
+    private unregisterDropTarget: (() => void) | null = null;
+
+    override get text(): string {
+        return super.text;
+    }
+
+    override set text(value: string) {
+        super.text = value;
+        this.refreshResourceTooltip();
+    }
+
+    override get title(): string {
+        return super.title;
+    }
+
+    override set title(value: string) {
+        super.title = value;
+        this.refreshResourceTooltip();
+    }
+
+    getDropBounds(): { x: number; y: number; width: number; height: number } | null {
+        if (!this.displayObject.displayedInStage || !this.visible || !this.touchable || this.grayed) return null;
+        if (!this.input.editable) return null;
+        const bounds = this.localToGlobalRect(0, 0, this.width, this.height);
+        return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    }
+
+    applyDroppedResourceUrl(url: string): void {
+        this.title = url;
+        this.input.displayObject.event(Laya.Event.INPUT);
+        this.input.displayObject.event(Laya.Event.BLUR);
+    }
+
+    protected override constructExtension(buffer: fgui.ByteBuffer): void {
+        super.constructExtension(buffer);
+        this.unregisterDropTarget = registerEditorResourceDropTarget(this);
+        this.input.on(Laya.Event.INPUT, this, this.refreshResourceTooltip);
+        this.input.on(Laya.Event.BLUR, this, this.refreshResourceTooltip);
+        this.refreshResourceTooltip();
+    }
+
+    override dispose(): void {
+        this.unregisterDropTarget?.();
+        this.unregisterDropTarget = null;
+        this.input.off(Laya.Event.INPUT, this, this.refreshResourceTooltip);
+        this.input.off(Laya.Event.BLUR, this, this.refreshResourceTooltip);
+        super.dispose();
+    }
+
+    refreshResourceTooltip(): void {
+        const raw = this.trimmedText;
+        if (!raw) {
+            this.tooltips = "拖入资源库资源或输入 ui:// 资源 URL";
+            return;
+        }
+        const resolved = resolveEditorResourceUrl(raw);
+        this.tooltips = resolved ? resolved.tooltip : raw;
     }
 }
 
@@ -207,7 +518,9 @@ export function registerEditorUiExtensions(): void {
     fgui.UIObjectFactory.setLoaderExtension(EditorIconLoader);
     fgui.UIObjectFactory.setExtension("ui://Basic/TextInput", EditorTextInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/TextArea", EditorTextInput);
-    fgui.UIObjectFactory.setExtension("ui://Basic/ResourceInput", EditorTextInput);
+    fgui.UIObjectFactory.setExtension("ui://Basic/ResourceInput", EditorResourceInput);
+    fgui.UIObjectFactory.setExtension("ui://Basic/ListItemInput", EditorListItemInput);
+    fgui.UIObjectFactory.setExtension("ui://Basic/ListItemInputCenter", EditorListItemInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/NumericInput", EditorNumericInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/XYInput", EditorNumericInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/TooltipsWin", EditorTooltipsWin);

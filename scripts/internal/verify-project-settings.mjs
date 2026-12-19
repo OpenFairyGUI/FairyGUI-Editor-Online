@@ -9,14 +9,15 @@ import { resolveAuthoringProjectPath, resolveOpenFairyGuiModuleRoot } from "../p
 const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const version = JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version;
-assert.equal(version, "0.2.4");
-const [core, projectIo, backend, web, transactions, languageFiles] = await Promise.all([
+assert.equal(version, "0.10.0");
+const [core, projectIo, backend, web, transactions, languageFiles, quickPresets] = await Promise.all([
     import(pathToFileURL(path.join(moduleRoot, "core/dist/index.js")).href),
     import(pathToFileURL(path.join(moduleRoot, "core/dist/project-io.js")).href),
     import(pathToFileURL(path.join(moduleRoot, "backend/dist/index.mjs")).href),
     import(pathToFileURL(path.join(moduleRoot, "functions/dist/web.js")).href),
     importTypeScriptModule("src/editor/commands/ProjectSettingsTransactions.ts"),
     importTypeScriptModule("src/editor/services/BrowserLanguageFiles.ts"),
+    importTypeScriptModule("src/editor/runtime/ProjectSettingsQuickPresets.ts"),
 ]);
 const storage = new MemoryBrowserStorage();
 storage.importDirectory(path.dirname(projectPath));
@@ -217,6 +218,31 @@ assert(missingOnlyCopy.includes("pkgcomponent-list-0-0"));
 assert(!missingOnlyCopy.includes("pkgcomponent-obsolete"));
 const extraCopy = languageFiles.formatBrowserLanguageAuditCopyText("Extra Check", languageAudit, "extra");
 assert(extraCopy.includes("[冗余] pkgcomponent-obsolete"));
+
+const parsedQuick = quickPresets.readProjectQuickPresets({
+    settings: {
+        common: {
+            fontSizeScheme: ["标题 28", "14", "无效 abc"],
+            fontScheme: ["主字体 Microsoft YaHei", "Arial"],
+            colorScheme: ["主色 #f0a", "警告 #FF3344", "错误 not-a-color"],
+        },
+    },
+});
+assert.deepEqual(parsedQuick.fontSizes, [
+    { label: "标题 (28)", value: "28" },
+    { label: "14 px", value: "14" },
+]);
+assert.deepEqual(parsedQuick.fonts, [
+    { label: "主字体 (Microsoft YaHei)", value: "Microsoft YaHei" },
+    { label: "Arial", value: "Arial" },
+]);
+assert.deepEqual(parsedQuick.colors, [
+    { label: "主色 (#ff00aa)", value: "#ff00aa" },
+    { label: "警告 (#ff3344)", value: "#ff3344" },
+]);
+assert.equal(quickPresets.PROJECT_SETTINGS_TAB_PAGES.branch, "7");
+assert.equal(quickPresets.PROJECT_SETTINGS_TAB_PAGES.i18n, "6");
+assert.equal(quickPresets.PROJECT_SETTINGS_TAB_PAGES.adaptation, "4");
 
 const report = {
     ok: true,

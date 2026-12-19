@@ -15,6 +15,9 @@ const {
 const { createTransactionSaveTarget } = await importTypeScriptModule(
     "src/editor/services/BrowserLiveSessionBridge.ts",
 );
+const resourceHelpers = await importTypeScriptModule(
+    "src/editor/runtime/ResourceEditorHelpers.ts",
+);
 const authoringProjectDirectory = path.dirname(resolveAuthoringProjectPath());
 const fontBytes = new Uint8Array(readFileSync(path.join(authoringProjectDirectory, "assets/Basics/font/BMFontTest.fnt")));
 const textureBytes = new Uint8Array(readFileSync(path.join(authoringProjectDirectory, "assets/Basics/font/BMFontTest_atlas.png")));
@@ -203,6 +206,21 @@ const invalidPages = prepareImportBitmapFontResources(
 );
 assert.equal(invalidPages.ok, false);
 assert.equal(invalidPages.code, "unsupported_bitmap_font_pages");
+
+const createdChar = resourceHelpers.createBitmapFontCharRecord("9", "img_9", 24, 1, -2);
+assert.equal(createdChar.ok, true);
+assert.deepEqual(createdChar.record, { id: 57, imageId: "img_9", xoffset: 1, yoffset: -2, xadvance: 24 });
+assert.equal(resourceHelpers.createBitmapFontCharRecord("ab", "img_9", 24).ok, false);
+const formattedFnt = resourceHelpers.formatBitmapFontDocument({
+    size: 32,
+    defaultAdvance: 24,
+    resizable: true,
+    colored: false,
+    chars: [createdChar.record],
+});
+assert(formattedFnt.includes("info creator=UIBuilder size=32 resizable=true"));
+assert(formattedFnt.includes("common xadvance=24"));
+assert(formattedFnt.includes("char id=57 img=img_9 xoffset=1 yoffset=-2 xadvance=24"));
 
 console.log(JSON.stringify({
     ok: true,

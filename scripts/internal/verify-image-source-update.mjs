@@ -11,11 +11,12 @@ const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const projectDir = path.dirname(projectPath);
 const fairyPath = path.basename(projectPath);
 const importFile = (filePath) => import(pathToFileURL(filePath).href);
-const [core, projectIo, backend, transactions] = await Promise.all([
+const [core, projectIo, backend, transactions, resourceHelpers] = await Promise.all([
     importFile(path.join(moduleRoot, "core/dist/index.js")),
     importFile(path.join(moduleRoot, "core/dist/project-io.js")),
     importFile(path.join(moduleRoot, "backend/dist/index.mjs")),
     importTypeScriptModule("src/editor/commands/ResourceTransactions.ts"),
+    importTypeScriptModule("src/editor/runtime/ResourceEditorHelpers.ts"),
 ]);
 
 const storage = new MemoryBrowserStorage();
@@ -334,6 +335,48 @@ assert.deepEqual(restoredImage.image, originalImageProps);
 assert.deepEqual(restoredImage.metadata, originalMetadata);
 assert.equal(restoredImage.fileName, originalFileName);
 
+const disableTrimProps = {
+    ...transactions.readImageResourceProps(restoredImage),
+    disableTrim: true,
+};
+const disableTrimPreparation = transactions.prepareSetImageResourceProps(restored, selector, disableTrimProps);
+assert.equal(disableTrimPreparation.ok, true, JSON.stringify(disableTrimPreparation));
+assert.equal(disableTrimPreparation.transaction.operation.props.disableTrim, true);
+const disableTrimApplied = await runtime.applyTransaction({
+    sessionId: opened.data.sessionId,
+    expectedRevision: undoSaved.data.revision,
+    operations: [disableTrimPreparation.transaction.operation],
+});
+assert.equal(disableTrimApplied.ok, true, JSON.stringify(disableTrimApplied));
+const disableTrimSaved = await runtime.saveSession({
+    sessionId: opened.data.sessionId,
+    expectedRevision: disableTrimApplied.data.revision,
+});
+assert.equal(disableTrimSaved.ok, true, JSON.stringify(disableTrimSaved));
+const disableTrimReloaded = await readProject();
+const disableTrimImage = disableTrimReloaded.packages
+    .find((pkg) => pkg.id === selector.packageId)
+    ?.resources.find((resource) => resource.id === selector.resourceId);
+assert.equal(disableTrimImage?.kind, "image");
+assert.equal(disableTrimImage.image.disableTrim, true);
+const disableTrimUndone = await runtime.applyTransaction({
+    sessionId: opened.data.sessionId,
+    expectedRevision: disableTrimSaved.data.revision,
+    operations: [disableTrimPreparation.transaction.inverseOperation],
+});
+assert.equal(disableTrimUndone.ok, true, JSON.stringify(disableTrimUndone));
+const disableTrimUndoSaved = await runtime.saveSession({
+    sessionId: opened.data.sessionId,
+    expectedRevision: disableTrimUndone.data.revision,
+});
+assert.equal(disableTrimUndoSaved.ok, true, JSON.stringify(disableTrimUndoSaved));
+const disableTrimRestored = await readProject();
+const disableTrimRestoredImage = disableTrimRestored.packages
+    .find((pkg) => pkg.id === selector.packageId)
+    ?.resources.find((resource) => resource.id === selector.resourceId);
+assert.equal(disableTrimRestoredImage?.kind, "image");
+assert.deepEqual(disableTrimRestoredImage.image, originalImageProps);
+
 const dialogSource = readFileSync("src/editor/dialogs/ResourceEditors.ts", "utf8");
 for (const snippet of [
     "prepareSafeSvgImage",
@@ -351,7 +394,8 @@ for (const snippet of [
     "the PNG is fully transparent",
     "transparent edge bounds are unchanged",
     "await encodeCanvasPng(cropped",
-    "disableTrim.enabled = false",
+    "disableTrim.enabled = true",
+    "disableTrim.selected = current.disableTrim === true",
 ]) {
     assert(dialogSource.includes(snippet), `Missing Image dialog behavior: ${snippet}`);
 }
@@ -384,6 +428,20 @@ assert(
         && bridgeSource.includes("cloneJson(projectedProject)"),
     "The live bridge must project byte replacement inverse before backend apply.",
 );
+
+const fitLayout = resourceHelpers.computeImagePreviewLayout(500, 400, 1000, 500, 0);
+assert.equal(fitLayout.scale, 0.5);
+assert.equal(fitLayout.drawWidth, 500);
+assert.equal(fitLayout.drawHeight, 250);
+const zoom4xLayout = resourceHelpers.computeImagePreviewLayout(500, 400, 200, 150, 3);
+assert.equal(zoom4xLayout.scale, 4);
+assert.equal(zoom4xLayout.drawWidth, 800);
+assert.equal(zoom4xLayout.drawHeight, 600);
+assert.equal(zoom4xLayout.canvasWidth, 800);
+const clampedLeft = resourceHelpers.clampScale9GridDrag("left", 90, { top: 10, bottom: 10, left: 10, right: 20 }, 100, 100);
+assert.equal(clampedLeft.left, 79, "Left guide must leave at least 1px center width.");
+const clampedBottom = resourceHelpers.clampScale9GridDrag("bottom", 5, { top: 30, bottom: 10, left: 10, right: 10 }, 100, 100);
+assert.equal(clampedBottom.bottom, 69, "Bottom guide must leave at least 1px center height.");
 
 console.log(JSON.stringify({
     ok: true,

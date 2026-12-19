@@ -252,13 +252,16 @@ export class ResourcePreviewController {
         return true;
     }
 
+    refreshComponentPreview(): void {
+        if (!this.activeComponent) return;
+        const { projectId, pkg, component } = this.activeComponent;
+        this.showComponent(projectId, pkg, component);
+    }
+
     private toggleComponentPreview(): void {
         const enabled = !this.getComponentPreviewEnabled();
         this.setComponentPreviewEnabled(enabled);
-        if (this.activeComponent) {
-            const { projectId, pkg, component } = this.activeComponent;
-            this.showComponent(projectId, pkg, component);
-        }
+        this.refreshComponentPreview();
     }
 
     private showOptionsMenu(): void {

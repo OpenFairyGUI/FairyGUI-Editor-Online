@@ -62,6 +62,7 @@ import {
 } from "../dialogs/TextGraphPropertyEditors";
 import {
     showTimelineItemEditor,
+    showTransitionPropertiesEditor,
     type TimelineItemEditorContext,
 } from "../dialogs/TimelineItemEditor";
 import type {
@@ -233,6 +234,10 @@ export class AuthoringDialogController {
         itemIndex: number,
     ): void {
         showTimelineItemEditor(this.createTimelineItemEditorContext(), mode, sourceModel, itemIndex);
+    }
+
+    showTransitionPropertiesEditor(): void {
+        showTransitionPropertiesEditor(this.createTimelineItemEditorContext());
     }
 
     showImageEditor(): void {

@@ -1,5 +1,6 @@
 import type { HighRiskTransactionPreparation } from "../commands/AuthoringTransactionTypes";
 import {
+    collectPackageFolderPaths,
     prepareAddButtonComponent,
     prepareAddComboBoxComponent,
     prepareAddLabelComponent,
@@ -8,7 +9,9 @@ import {
     prepareAddScrollBarComponent,
     prepareAddSliderComponent,
     prepareAddWindowFrameComponent,
+    type ButtonStateResourceUrls,
 } from "../commands/PackageComponentTransactions";
+import { addDialogBackground, createInspectorButton, disposePopupMenu } from "../ui/EditorFormControls";
 
 export type ComponentTemplateEditorContext = {
     packageId: string | null;
@@ -24,6 +27,12 @@ export type ComponentTemplateEditorContext = {
     eventOwner: object;
 };
 
+type TemplateResourceSlotConfig = {
+    childName: string;
+    kinds: Array<"image" | "component">;
+    hint?: string;
+};
+
 type TemplateDialogOptions = {
     templateKind: string;
     dialogResource: string;
@@ -31,6 +40,14 @@ type TemplateDialogOptions = {
     cancelChild?: string;
     nameChild?: string;
     pathChild?: string;
+    pathBrowseChild?: string;
+    resourceSlots?: TemplateResourceSlotConfig[];
+    wizard?: {
+        controllerName: string;
+        prevChild: string;
+        nextChild: string;
+        getSteps(content: fgui.GComponent): number[];
+    };
     configure?(content: fgui.GComponent): void;
     prepare(content: fgui.GComponent, name: string, path: string): HighRiskTransactionPreparation;
 };
@@ -40,8 +57,8 @@ export function showLabelTemplateEditor(options: ComponentTemplateEditorContext)
         templateKind: "Label",
         dialogResource: "CreateLabelDialog",
         submitChild: "n6",
+        pathBrowseChild: "n14",
         configure: (content) => {
-            content.getChild("n14").visible = false;
             const widthInput = getEmbeddedTextInput(content, "n8");
             const heightInput = getEmbeddedTextInput(content, "n10");
             widthInput.text = "400";
@@ -70,22 +87,15 @@ export function showButtonTemplateEditor(options: ComponentTemplateEditorContext
         cancelChild: "n14",
         nameChild: "n2",
         pathChild: "n16",
+        pathBrowseChild: "n17",
+        resourceSlots: [
+            { childName: "n7", kinds: ["image"], hint: "拖入或右键选择正常状态图片（可选）" },
+            { childName: "n8", kinds: ["image"], hint: "拖入或右键选择按下状态图片（可选）" },
+            { childName: "n9", kinds: ["image"], hint: "拖入或右键选择悬浮状态图片（可选）" },
+            { childName: "n10", kinds: ["image"], hint: "拖入或右键选择按下悬浮图片（可选）" },
+        ],
         configure: (content) => {
-            content.setSize(407, 240);
-            content.getChild("frame").asCom.setSize(407, 240);
             content.getController("c1").selectedIndex = 1;
-            hideChildren(content, [
-                "n23", "n22", "n25", "n26", "n27", "n17",
-                "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10",
-            ]);
-            const positions: Record<string, [number, number]> = {
-                n19: [134, 60], n20: [211, 62], n21: [230, 60], n28: [6, 94],
-                mode: [90, 92], n11: [90, 121], n12: [209, 121], n15: [6, 150],
-                n16: [90, 148], n13: [108, 197], n14: [226, 197],
-            };
-            for (const [childName, [x, y]] of Object.entries(positions)) {
-                content.getChild(childName)?.setXY(x, y);
-            }
             const widthInput = getEmbeddedTextInput(content, "n19");
             const heightInput = getEmbeddedTextInput(content, "n21");
             widthInput.text = "200";
@@ -110,6 +120,8 @@ export function showButtonTemplateEditor(options: ComponentTemplateEditorContext
                 buttonMode: Number(content.getChild("mode").asComboBox.value),
                 includeTitle: content.getChild("n11").asButton.selected,
                 includeIcon: content.getChild("n12").asButton.selected,
+                autoSize: content.getController("c1").selectedIndex === 0,
+                images: readButtonSlots(content, "n7", "n8", "n9", "n10"),
             },
         ),
     });
@@ -119,13 +131,35 @@ export function showComboBoxTemplateEditor(options: ComponentTemplateEditorConte
     showTemplateDialog(options, {
         templateKind: "ComboBox",
         dialogResource: "CreateComboBoxDialog",
-        submitChild: "n18",
-        configure: (content) => {
-            content.getController("c1").selectedIndex = 0;
-            content.getChild("n18").asButton.title = "Create";
+        submitChild: "n6",
+        pathBrowseChild: "n14",
+        resourceSlots: [
+            { childName: "n23", kinds: ["image"], hint: "按钮正常状态图片（可选）" },
+            { childName: "n24", kinds: ["image"], hint: "按钮按下状态图片（可选）" },
+            { childName: "n25", kinds: ["image"], hint: "按钮悬浮状态图片（可选）" },
+            { childName: "n26", kinds: ["image"], hint: "按钮按下悬浮图片（可选）" },
+            { childName: "n38", kinds: ["image"], hint: "弹出面板背景图片（可选）" },
+            { childName: "n53", kinds: ["image"], hint: "列表项正常图片（可选）" },
+            { childName: "n54", kinds: ["image"], hint: "列表项按下图片（可选）" },
+            { childName: "n55", kinds: ["image"], hint: "列表项悬浮图片（可选）" },
+            { childName: "n56", kinds: ["image"], hint: "列表项按下悬浮图片（可选）" },
+        ],
+        wizard: {
+            controllerName: "c1",
+            prevChild: "n63",
+            nextChild: "n18",
+            getSteps: () => [0, 1, 2, 3],
         },
-        prepare: (_content, name, path) => prepareAddComboBoxComponent(
-            options.getWorkingProject(), { packageId: options.packageId! }, { name, path },
+        prepare: (content, name, path) => prepareAddComboBoxComponent(
+            options.getWorkingProject(),
+            { packageId: options.packageId! },
+            {
+                name,
+                path,
+                buttonImages: readButtonSlots(content, "n23", "n24", "n25", "n26"),
+                backgroundImage: readResourceSlot(content, "n38"),
+                itemImages: readButtonSlots(content, "n53", "n54", "n55", "n56"),
+            },
         ),
     });
 }
@@ -135,8 +169,12 @@ export function showProgressBarTemplateEditor(options: ComponentTemplateEditorCo
         templateKind: "ProgressBar",
         dialogResource: "CreateProgressBarDialog",
         submitChild: "n6",
+        pathBrowseChild: "n14",
+        resourceSlots: [
+            { childName: "n38", kinds: ["image"], hint: "拖入或右键选择进度条背景图片（可选）" },
+            { childName: "n83", kinds: ["image"], hint: "拖入或右键选择进度条伸缩图片（可选）" },
+        ],
         configure: (content) => {
-            hideChildren(content, ["n36", "n38", "n82", "n83"]);
             const titleType = content.getChild("titleType").asComboBox;
             titleType.items = ["None", "Percent", "Value / Max", "Value", "Max"];
             titleType.values = ["0", "1", "2", "3", "4"];
@@ -150,6 +188,8 @@ export function showProgressBarTemplateEditor(options: ComponentTemplateEditorCo
                 path,
                 titleType: Number(content.getChild("titleType").asComboBox.value),
                 reverse: content.getChild("reverse").asButton.selected,
+                backgroundImage: readResourceSlot(content, "n38"),
+                barImage: readResourceSlot(content, "n83"),
             },
         ),
     });
@@ -159,10 +199,23 @@ export function showSliderTemplateEditor(options: ComponentTemplateEditorContext
     showTemplateDialog(options, {
         templateKind: "Slider",
         dialogResource: "CreateSliderDialog",
-        submitChild: "n18",
+        submitChild: "n6",
+        pathBrowseChild: "n14",
+        resourceSlots: [
+            { childName: "n38", kinds: ["image"], hint: "滑动条背景图片（可选）" },
+            { childName: "n84", kinds: ["image"], hint: "滑动条伸缩部分图片（可选）" },
+            { childName: "n75", kinds: ["image"], hint: "滑块正常状态图片（可选）" },
+            { childName: "n76", kinds: ["image"], hint: "滑块按下状态图片（可选）" },
+            { childName: "n77", kinds: ["image"], hint: "滑块悬浮状态图片（可选）" },
+            { childName: "n78", kinds: ["image"], hint: "滑块按下悬浮图片（可选）" },
+        ],
+        wizard: {
+            controllerName: "c1",
+            prevChild: "n63",
+            nextChild: "n18",
+            getSteps: () => [0, 1, 2, 3],
+        },
         configure: (content) => {
-            content.getController("c1").selectedIndex = 0;
-            content.getChild("n18").asButton.title = "Create";
             const titleType = content.getChild("titleType").asComboBox;
             titleType.items = ["None", "Percent", "Value / Max", "Value", "Max"];
             titleType.values = ["0", "1", "2", "3", "4"];
@@ -176,6 +229,9 @@ export function showSliderTemplateEditor(options: ComponentTemplateEditorContext
                 path,
                 orientation: content.getController("c4").selectedIndex,
                 titleType: Number(content.getChild("titleType").asComboBox.value),
+                backgroundImage: readResourceSlot(content, "n38"),
+                barImage: readResourceSlot(content, "n84"),
+                gripImages: readButtonSlots(content, "n75", "n76", "n77", "n78"),
             },
         ),
     });
@@ -185,10 +241,28 @@ export function showScrollBarTemplateEditor(options: ComponentTemplateEditorCont
     showTemplateDialog(options, {
         templateKind: "ScrollBar",
         dialogResource: "CreateScrollBarDialog",
-        submitChild: "n18",
-        configure: (content) => {
-            content.getController("c1").selectedIndex = 0;
-            content.getChild("n18").asButton.title = "Create";
+        submitChild: "n6",
+        pathBrowseChild: "n14",
+        resourceSlots: [
+            { childName: "n23", kinds: ["image"], hint: "箭头1 正常状态图片（可选）" },
+            { childName: "n24", kinds: ["image"], hint: "箭头1 按下状态图片（可选）" },
+            { childName: "n25", kinds: ["image"], hint: "箭头1 悬浮状态图片（可选）" },
+            { childName: "n26", kinds: ["image"], hint: "箭头1 按下悬浮图片（可选）" },
+            { childName: "n53", kinds: ["image"], hint: "箭头2 正常状态图片（可选）" },
+            { childName: "n54", kinds: ["image"], hint: "箭头2 按下状态图片（可选）" },
+            { childName: "n55", kinds: ["image"], hint: "箭头2 悬浮状态图片（可选）" },
+            { childName: "n56", kinds: ["image"], hint: "箭头2 按下悬浮图片（可选）" },
+            { childName: "n38", kinds: ["image"], hint: "滚动条背景图片（可选）" },
+            { childName: "n75", kinds: ["image"], hint: "把手正常状态图片（可选）" },
+            { childName: "n76", kinds: ["image"], hint: "把手按下状态图片（可选）" },
+            { childName: "n77", kinds: ["image"], hint: "把手悬浮状态图片（可选）" },
+            { childName: "n78", kinds: ["image"], hint: "把手按下悬浮图片（可选）" },
+        ],
+        wizard: {
+            controllerName: "c1",
+            prevChild: "n63",
+            nextChild: "n18",
+            getSteps: (content) => (content.getChild("n66").asButton.selected ? [0, 3, 4] : [0, 1, 2, 3, 4]),
         },
         prepare: (content, name, path) => prepareAddScrollBarComponent(
             options.getWorkingProject(),
@@ -198,6 +272,10 @@ export function showScrollBarTemplateEditor(options: ComponentTemplateEditorCont
                 path,
                 orientation: content.getController("c4").selectedIndex,
                 includeArrows: !content.getChild("n66").asButton.selected,
+                arrow1Images: readButtonSlots(content, "n23", "n24", "n25", "n26"),
+                arrow2Images: readButtonSlots(content, "n53", "n54", "n55", "n56"),
+                backgroundImage: readResourceSlot(content, "n38"),
+                gripImages: readButtonSlots(content, "n75", "n76", "n77", "n78"),
             },
         ),
     });
@@ -208,8 +286,12 @@ export function showWindowFrameTemplateEditor(options: ComponentTemplateEditorCo
         templateKind: "WindowFrame",
         dialogResource: "CreateWindowFrameDialog",
         submitChild: "n6",
+        pathBrowseChild: "n14",
+        resourceSlots: [
+            { childName: "n38", kinds: ["image"], hint: "拖入或右键选择窗口背景图片（可选）" },
+            { childName: "n105", kinds: ["component", "image"], hint: "拖入或右键选择关闭按钮组件或图片（可选）" },
+        ],
         configure: (content) => {
-            hideChildren(content, ["n36", "n38", "n104", "n105"]);
             content.getChild("n107").asButton.selected = true;
             content.getChild("n108").asButton.selected = false;
         },
@@ -223,6 +305,8 @@ export function showWindowFrameTemplateEditor(options: ComponentTemplateEditorCo
                     ? "text"
                     : content.getChild("n108").asButton.selected ? "graph" : "none",
                 includeCloseButton: true,
+                backgroundImage: readResourceSlot(content, "n38"),
+                closeButtonResource: readResourceSlot(content, "n105"),
             },
         ),
     });
@@ -233,12 +317,23 @@ export function showPopupMenuTemplateEditor(options: ComponentTemplateEditorCont
         templateKind: "PopupMenu",
         dialogResource: "CreatePopupMenuDialog",
         submitChild: "n6",
-        configure: (content) => hideChildren(content, [
-            "n36", "n38", "n93", "n94", "n95", "n96",
-            "n97", "n98", "n99", "n100", "n101", "n102", "n103",
-        ]),
-        prepare: (_content, name, path) => prepareAddPopupMenuComponent(
-            options.getWorkingProject(), { packageId: options.packageId! }, { name, path },
+        pathBrowseChild: "n14",
+        resourceSlots: [
+            { childName: "n38", kinds: ["image"], hint: "拖入或右键选择菜单背景图片（可选）" },
+            { childName: "n97", kinds: ["image"], hint: "菜单项正常状态图片（可选）" },
+            { childName: "n98", kinds: ["image"], hint: "菜单项按下状态图片（可选）" },
+            { childName: "n99", kinds: ["image"], hint: "菜单项悬浮状态图片（可选）" },
+            { childName: "n100", kinds: ["image"], hint: "菜单项按下悬浮图片（可选）" },
+        ],
+        prepare: (content, name, path) => prepareAddPopupMenuComponent(
+            options.getWorkingProject(),
+            { packageId: options.packageId! },
+            {
+                name,
+                path,
+                backgroundImage: readResourceSlot(content, "n38"),
+                itemImages: readButtonSlots(content, "n97", "n98", "n99", "n100"),
+            },
         ),
     });
 }
@@ -248,11 +343,13 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
         options.setStatus(`${config.templateKind} creation requires a selected package and connected browser live session.`);
         return;
     }
+    const packageId = options.packageId;
     options.getActiveDialog()?.dispose();
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = `desktopCreate${config.templateKind}Dialog`;
     const content = fgui.UIPackage.createObject("Builder", config.dialogResource).asCom;
+    addDialogBackground(content);
     dialog.contentPane = content;
     content.getChild("frame").asLabel.title = `Create ${config.templateKind} in ${options.packageName}`;
     const nameInput = getEmbeddedTextInput(content, config.nameChild || "n3");
@@ -263,12 +360,61 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
     pathInput.editable = true;
     config.configure?.(content);
 
-    const close = (): void => {
-        dialog.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    let activePopup: fgui.PopupMenu | null = null;
+    const clearActivePopup = (): void => {
+        disposePopupMenu(activePopup);
+        activePopup = null;
     };
-    content.getChild(config.cancelChild || "n7").asButton.onClick(options.eventOwner, close);
-    content.getChild(config.submitChild).asButton.onClick(options.eventOwner, async () => {
+
+    const browseButton = config.pathBrowseChild ? content.getChild(config.pathBrowseChild)?.asButton : null;
+    if (browseButton) {
+        browseButton.visible = true;
+        browseButton.tooltips = "从当前资源包现有文件夹中选择目标路径";
+        browseButton.onClick(options.eventOwner, () => {
+            clearActivePopup();
+            const menu = new fgui.PopupMenu();
+            activePopup = menu;
+            const folderPaths = collectPackageFolderPaths(options.getWorkingProject(), packageId);
+            for (const folderPath of folderPaths) {
+                menu.addItem(folderPath, () => {
+                    pathInput.text = folderPath;
+                });
+            }
+            menu.show(browseButton);
+        });
+    }
+
+    for (const slot of config.resourceSlots || []) {
+        const slotHost = content.getChild(slot.childName)?.asCom;
+        if (!slotHost) continue;
+        slotHost.visible = true;
+        const slotInput = slotHost.getChild("title")?.asTextInput;
+        if (slotInput) {
+            slotInput.editable = true;
+            slotInput.promptText = slot.hint || "拖入资源或右键选择";
+        }
+        slotHost.tooltips = `${slot.hint || "拖入资源库资源"}（右键可从当前包选择）`;
+        slotHost.on(Laya.Event.RIGHT_MOUSE_DOWN, options.eventOwner, () => {
+            clearActivePopup();
+            const menu = new fgui.PopupMenu();
+            activePopup = menu;
+            menu.addItem("清空（使用默认占位图形）", () => {
+                if (slotInput) slotInput.text = "";
+            });
+            const candidates = collectPackageResourcesByKinds(options.getWorkingProject(), packageId, slot.kinds);
+            if (candidates.length > 0) {
+                menu.addSeperator();
+                for (const candidate of candidates.slice(0, 60)) {
+                    menu.addItem(candidate.label, () => {
+                        if (slotInput) slotInput.text = candidate.url;
+                    });
+                }
+            }
+            menu.show(slotHost);
+        });
+    }
+
+    const submit = async (): Promise<void> => {
         const preparation = config.prepare(content, nameInput.text, pathInput.text);
         const operation = preparation.ok ? preparation.transaction.operation : null;
         const componentId = operation?.kind === "addComponent"
@@ -277,19 +423,112 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
         if (!await options.applyPreparation(preparation)) return;
         close();
         options.onApplied(componentId, config.templateKind);
+    };
+
+    if (config.wizard) {
+        const wizard = config.wizard;
+        const controller = content.getController(wizard.controllerName);
+        controller.selectedIndex = 0;
+        const prevBtn = content.getChild(wizard.prevChild)?.asButton;
+        const nextBtn = content.getChild(wizard.nextChild)?.asButton;
+        const submitBtn = content.getChild(config.submitChild)?.asButton;
+        const quickCreateBtn = createInspectorButton(
+            content,
+            "templateQuickCreate",
+            "直接创建",
+            14,
+            submitBtn ? submitBtn.y : content.height - 40,
+            84,
+        );
+        quickCreateBtn.tooltips = "跳过图片配置步骤，立即使用默认样式创建";
+        quickCreateBtn.onClick(options.eventOwner, () => void submit());
+        const syncQuickCreate = (): void => {
+            const steps = wizard.getSteps(content);
+            quickCreateBtn.visible = controller.selectedIndex !== steps[steps.length - 1];
+        };
+        controller.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncQuickCreate);
+        syncQuickCreate();
+        nextBtn?.onClick(options.eventOwner, () => {
+            const steps = wizard.getSteps(content);
+            const currentPos = steps.indexOf(controller.selectedIndex);
+            const nextStep = currentPos >= 0 && currentPos + 1 < steps.length
+                ? steps[currentPos + 1]
+                : steps[steps.length - 1];
+            controller.selectedIndex = nextStep;
+        });
+        prevBtn?.onClick(options.eventOwner, () => {
+            const steps = wizard.getSteps(content);
+            const currentPos = steps.indexOf(controller.selectedIndex);
+            const prevStep = currentPos > 0 ? steps[currentPos - 1] : steps[0];
+            controller.selectedIndex = prevStep;
+        });
+    }
+
+    const close = (): void => {
+        clearActivePopup();
+        if (!dialog.isDisposed) dialog.dispose();
+        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    };
+    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+        clearActivePopup();
+        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     });
+    content.getChild(config.cancelChild || "n7").asButton.onClick(options.eventOwner, close);
+    content.getChild(config.submitChild).asButton.onClick(options.eventOwner, () => void submit());
     options.setActiveDialog(dialog);
     dialog.show();
+    dialog.centerOn(fgui.GRoot.inst, true);
     nameInput.requestFocus();
     options.setDebugAttribute("data-fairy-editor-component-template-dialog", `${config.templateKind}:open`);
     options.setStatus(`Editing ${config.templateKind} component recipe.`);
+}
+
+function readResourceSlot(content: fgui.GComponent, childName: string): string {
+    return content.getChild(childName)?.asCom?.getChild("title")?.asTextInput?.text.trim() || "";
+}
+
+function readButtonSlots(
+    content: fgui.GComponent,
+    upChild: string,
+    downChild: string,
+    overChild: string,
+    selectedOverChild: string,
+): ButtonStateResourceUrls {
+    return {
+        upImage: readResourceSlot(content, upChild),
+        downImage: readResourceSlot(content, downChild),
+        overImage: readResourceSlot(content, overChild),
+        selectedOverImage: readResourceSlot(content, selectedOverChild),
+    };
+}
+
+function collectPackageResourcesByKinds(
+    workingProject: unknown,
+    packageId: string,
+    kinds: Array<"image" | "component">,
+): Array<{ label: string; url: string }> {
+    const project = workingProject as {
+        packages?: Array<{
+            id?: string;
+            resources?: Array<{ id?: string; name?: string; kind?: string; path?: string }>;
+        }>;
+    } | null;
+    const pkg = project?.packages?.find((candidate) => candidate.id === packageId);
+    if (!pkg?.resources) return [];
+    const allowed = new Set<string>(kinds);
+    return pkg.resources
+        .filter((resource) => resource.id && resource.kind && allowed.has(resource.kind))
+        .map((resource) => ({
+            label: `${resource.path && resource.path !== "/" ? resource.path : ""}${resource.name || resource.id} (${resource.kind})`,
+            url: `ui://${packageId}${resource.id}`,
+        }));
 }
 
 function getEmbeddedTextInput(content: fgui.GComponent, childName: string): fgui.GTextInput {
     return content.getChild(childName).asCom.getChild("title").asTextInput;
 }
 
-function hideChildren(content: fgui.GComponent, childNames: string[]): void {
+export function hideChildren(content: fgui.GComponent, childNames: string[]): void {
     for (const childName of childNames) {
         const child = content.getChild(childName);
         if (child) child.visible = false;

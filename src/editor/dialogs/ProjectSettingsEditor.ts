@@ -34,9 +34,18 @@ import {
     addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
+    disposePopupMenu,
+    openBrowserColorPicker,
     setActionEnabled,
     setOverflowText,
 } from "../ui/EditorFormControls";
+import {
+    PROJECT_SETTINGS_PAGE_TO_TAB,
+    PROJECT_SETTINGS_TAB_PAGES,
+    normalizeHexColor,
+    type ProjectSettingsTabId,
+} from "../runtime/ProjectSettingsQuickPresets";
+import { requestNestedEditorConfirm, requestNestedEditorTextInput } from "./EditorDialogs";
 
 type JsonObject = Record<string, unknown>;
 
@@ -52,6 +61,8 @@ export interface ProjectSettingsEditorContext {
         write(path: string, content: string): Promise<void>;
     }) => Promise<void>): Promise<void>;
     setStatus(message: string): void;
+    setDebugAttribute?: (name: string, value: string) => void;
+    initialTab?: ProjectSettingsTabId;
     eventOwner: object;
 }
 
@@ -217,12 +228,24 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
             : project.packages!.filter((pkg) => packageIds.has(String(pkg.id || ""))).map((pkg) => pkg.name || pkg.id).join(", ");
     };
     renderPackagePrompt();
-    content.getChild("choosePkgs").asButton.onClick(options.eventOwner, () => {
-        const answer = window.prompt(
-            `输入要导出的包名，用逗号分隔。\n可用：${[...packageNames.keys()].join(", ")}`,
+    content.getChild("choosePkgs").asButton.onClick(options.eventOwner, () => void (async () => {
+        const answer = await requestNestedEditorTextInput(
+            { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+            "desktopStringsChoosePackagesDialog",
+            "选择导出包",
+            `输入要导出的包名（逗号分隔）。可用：${[...packageNames.keys()].join(", ")}`,
             [...packageNames.entries()].filter(([, id]) => packageIds.has(id)).map(([name]) => name).join(", "),
+            "确定",
+            (value) => {
+                const names = value.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+                const ids = names.map((name) => packageNames.get(name)).filter((id): id is string => Boolean(id));
+                if (!ids.length || ids.length !== names.length) {
+                    return "Package selection contains an unknown package name.";
+                }
+                return null;
+            },
         );
-        if (answer === null) return;
+        if (answer === null || dialog.isDisposed) return;
         const names = answer.split(/[,，]/).map((value) => value.trim()).filter(Boolean);
         const ids = names.map((name) => packageNames.get(name)).filter((id): id is string => Boolean(id));
         if (!ids.length || ids.length !== names.length) {
@@ -232,7 +255,7 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
         packageIds.clear();
         ids.forEach((id) => packageIds.add(id));
         renderPackagePrompt();
-    });
+    })());
 
     let importFile: File | null = null;
     let importedValues = new Map<string, string>();
@@ -496,6 +519,11 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
         projectId?: string;
         projectType?: number | string;
         branches?: string[];
+        packages?: Array<{
+            id?: string;
+            name?: string;
+            resources?: Array<{ id?: string; name?: string; kind?: string }>;
+        }>;
         settings?: JsonObject;
     }) | null;
     if (!project?.settings) {
@@ -510,7 +538,15 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     const content = fgui.UIPackage.createObject("Builder", "ProjectSettingsDialog").asCom;
     addDialogBackground(content);
     dialog.contentPane = content;
-    content.getController("c1").selectedIndex = 0;
+    const tabController = content.getController("c1");
+    const initialTab: ProjectSettingsTabId = options.initialTab || "basic";
+    tabController.selectedPageId = PROJECT_SETTINGS_TAB_PAGES[initialTab];
+    const updateTabDebugAttr = (): void => {
+        const activeTab = PROJECT_SETTINGS_PAGE_TO_TAB[tabController.selectedPageId] || "basic";
+        options.setDebugAttribute?.("data-fairy-editor-project-settings-tab", activeTab);
+    };
+    tabController.on(fgui.Events.STATE_CHANGED, options.eventOwner, updateTabDebugAttr);
+    updateTabDebugAttr();
     const settings = structuredClone(project.settings);
     const common = object(settings.common);
     const adaptation = object(settings.adaptation);
@@ -529,9 +565,66 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     projectType.enabled = false;
 
     const commonPanel = content.getChild("common").asCom;
-    label(commonPanel, "fontName").title = String(common.font ?? "");
+    const fontNameField = label(commonPanel, "fontName");
+    fontNameField.title = String(common.font ?? "");
     label(commonPanel, "fontSize").title = String(common.fontSize ?? 12);
-    label(commonPanel, "textColor").title = String(common.textColor ?? "#000000");
+    let currentTextColor = normalizeHexColor(common.textColor) || "#000000";
+    const textColorButton = commonPanel.getChild("textColor").asButton;
+    const textColorSwatch = textColorButton.getChild("n1")?.asGraph || null;
+    const syncTextColorSwatch = (hex: string): void => {
+        currentTextColor = hex;
+        if (textColorSwatch) textColorSwatch.fillColor = hex;
+        textColorButton.title = hex;
+        textColorButton.tooltips = `默认字体颜色：${hex}（点击取色）`;
+    };
+    syncTextColorSwatch(currentTextColor);
+    let disposeCommonColorPicker: (() => void) | null = null;
+    let disposeQuickColorPicker: (() => void) | null = null;
+    let commonFontMenu: fgui.PopupMenu | null = null;
+    textColorButton.onClick(options.eventOwner, () => {
+        disposeCommonColorPicker?.();
+        const dispose = openBrowserColorPicker({
+            initialColor: currentTextColor,
+            ariaLabel: "Project default text color",
+            dataAttributes: { "data-fairy-editor-project-text-color": "common" },
+            onInput: (nextColor) => syncTextColorSwatch(nextColor),
+            onChange: (nextColor) => syncTextColorSwatch(nextColor),
+            onClose: () => {
+                if (disposeCommonColorPicker === dispose) disposeCommonColorPicker = null;
+            },
+        });
+        disposeCommonColorPicker = dispose;
+    });
+    const chooseFontButton = commonPanel.getChild("chooseFont");
+    if (chooseFontButton) {
+        chooseFontButton.tooltips = "选择工程位图字体或常用字体";
+        chooseFontButton.onClick(options.eventOwner, () => {
+            disposePopupMenu(commonFontMenu);
+            const menu = new fgui.PopupMenu();
+            commonFontMenu = menu;
+            const liveProject = options.getWorkingProject() as {
+                packages?: Array<{
+                    id?: string;
+                    name?: string;
+                    resources?: Array<{ id?: string; name?: string; kind?: string }>;
+                }>;
+            } | null;
+            for (const pkg of liveProject?.packages || []) {
+                for (const res of pkg.resources || []) {
+                    if (res.kind !== "font" || !pkg.id || !res.id) continue;
+                    menu.addItem(`${pkg.name || pkg.id}/${res.name || res.id}`, () => {
+                        fontNameField.title = `ui://${pkg.id}${res.id}`;
+                    });
+                }
+            }
+            for (const systemFont of ["Arial", "Microsoft YaHei", "PingFang SC", "SimHei", "Helvetica"]) {
+                menu.addItem(`系统字体：${systemFont}`, () => {
+                    fontNameField.title = systemFont;
+                });
+            }
+            menu.show(chooseFontButton);
+        });
+    }
     commonPanel.getChild("pivot").asComboBox.value = String(common.pivot ?? "default");
     const scrollBars = object(common.scrollBars);
     const scrollDisplay = commonPanel.getChild("scrollBarDisplay").asComboBox;
@@ -550,6 +643,28 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     setScheme("fontSizeScheme", common.fontSizeScheme);
     setScheme("fontScheme", common.fontScheme);
     setScheme("colorScheme", common.colorScheme);
+    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 348, 355, 84);
+    quickPickColorButton.tooltips = "使用取色器向颜色快捷方案追加一行记录";
+    quickPickColorButton.onClick(options.eventOwner, () => {
+        disposeQuickColorPicker?.();
+        const dispose = openBrowserColorPicker({
+            initialColor: currentTextColor,
+            ariaLabel: "Quick color scheme entry",
+            dataAttributes: { "data-fairy-editor-project-quick-color": "append" },
+            onInput: () => undefined,
+            onChange: (nextColor) => {
+                if (dialog.isDisposed) return;
+                const field = quickPanel.getChild("colorScheme").asLabel;
+                const existingLines = field.title.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+                existingLines.push(`颜色${existingLines.length + 1} ${nextColor}`);
+                field.title = existingLines.join("\n");
+            },
+            onClose: () => {
+                if (disposeQuickColorPicker === dispose) disposeQuickColorPicker = null;
+            },
+        });
+        disposeQuickColorPicker = dispose;
+    });
 
     const adaptationPanel = content.getChild("adaptation").asCom;
     adaptationPanel.getChild("scaleMode").asComboBox.value = String(adaptation.scaleMode ?? "ConstantPixelSize");
@@ -600,12 +715,28 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
 
     const branchPanel = content.getChild("branch").asCom;
     const branchList = branchPanel.getChild("branches").asList;
-    const branches = project.branches || [];
-    fillRows(branchList, branches.map((branchName) => ({ branchName })));
-    const runBranch = async (preparation: HighRiskTransactionPreparation): Promise<void> => {
+    const getLiveBranches = (): string[] => {
+        const liveProject = options.getWorkingProject() as { branches?: unknown } | null;
+        return Array.isArray(liveProject?.branches) ? liveProject.branches.map(String) : [];
+    };
+    const refreshBranchList = (selectedName?: string): void => {
+        const currentBranches = getLiveBranches();
+        fillRows(branchList, currentBranches.map((branchName) => ({ branchName })));
+        if (selectedName) {
+            const index = currentBranches.indexOf(selectedName);
+            if (index >= 0) branchList.selectedIndex = index;
+        }
+        options.setDebugAttribute?.("data-fairy-editor-project-branches-count", String(currentBranches.length));
+    };
+    refreshBranchList();
+    const runBranch = async (
+        preparation: HighRiskTransactionPreparation,
+        nextSelectedBranch?: string,
+    ): Promise<void> => {
         if (!await options.applyPreparation(preparation)) return;
-        dialog.dispose();
-        options.setStatus("Branch lifecycle applied. Reopen Project Settings to continue.");
+        if (dialog.isDisposed) return;
+        refreshBranchList(nextSelectedBranch);
+        options.setStatus("项目分支列表已原地更新。");
     };
     const requestBranchName = (title: string, prompt: string, placeholder: string): Promise<string | null> =>
         new Promise((resolve) => {
@@ -638,22 +769,34 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
             input.requestFocus();
         });
     branchPanel.getChild("addBranch").asButton.onClick(options.eventOwner, () => void (async () => {
-        const suggestion = nextProjectBranchName(branches);
+        const suggestion = nextProjectBranchName(getLiveBranches());
         const name = await requestBranchName("Create branch", `Branch name (suggested: ${suggestion})`, suggestion);
-        if (name) await runBranch(prepareAddProjectBranch(options.getWorkingProject(), name));
+        if (name && !dialog.isDisposed) {
+            await runBranch(prepareAddProjectBranch(options.getWorkingProject(), name), name);
+        }
     })());
     branchPanel.getChild("editBranch").asButton.onClick(options.eventOwner, () => void (async () => {
-        const current = branches[branchList.selectedIndex];
+        const current = getLiveBranches()[branchList.selectedIndex];
         if (!current) return;
         const next = await requestBranchName("Rename branch", `Rename ${current}`, current);
-        if (next && current !== next) await runBranch(prepareRenameProjectBranch(options.getWorkingProject(), current, next));
-    })());
-    branchPanel.getChild("removeBranch").asButton.onClick(options.eventOwner, () => {
-        const current = readRows(branchList, ["branchName"])[branchList.selectedIndex]?.branchName;
-        if (current && window.confirm(`Remove branch ${current}? Referenced branch data will be rejected by preflight.`)) {
-            void runBranch(prepareRemoveProjectBranch(options.getWorkingProject(), current));
+        if (next && current !== next && !dialog.isDisposed) {
+            await runBranch(prepareRenameProjectBranch(options.getWorkingProject(), current, next), next);
         }
-    });
+    })());
+    branchPanel.getChild("removeBranch").asButton.onClick(options.eventOwner, () => void (async () => {
+        const current = readRows(branchList, ["branchName"])[branchList.selectedIndex]?.branchName;
+        if (!current) return;
+        const confirmed = await requestNestedEditorConfirm(
+            { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+            "desktopRemoveBranchConfirmDialog",
+            "Remove branch",
+            `Remove branch ${current}? Referenced branch data will be rejected by preflight.`,
+            "Remove",
+            "Cancel",
+        );
+        if (!confirmed || dialog.isDisposed) return;
+        await runBranch(prepareRemoveProjectBranch(options.getWorkingProject(), current));
+    })());
 
     const i18nPanel = content.getChild("i18n").asCom;
     const languageList = i18nPanel.getChild("langs").asList;
@@ -763,7 +906,17 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
             const path = normalizeBrowserLanguagePath(rawPath);
             await options.runWorkspaceTextFileTask(async (files) => {
                 const existing = await files.read(path);
-                if (existing !== null && !window.confirm(`Replace ${path} with fresh source-language values?`)) return;
+                if (existing !== null) {
+                    const confirmed = await requestNestedEditorConfirm(
+                        { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+                        "desktopReplaceLanguageFileConfirmDialog",
+                        "Replace language file",
+                        `Replace ${path} with fresh source-language values?`,
+                        "Replace",
+                        "Cancel",
+                    );
+                    if (!confirmed || dialog.isDisposed) return;
+                }
                 const result = await writeLanguageFile(files, path, false);
                 options.setStatus(`Generated ${result.count} language entries in ${result.path}. Click Save for Folder write-back.`);
             });
@@ -820,9 +973,9 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
         }
         settings.common = {
             ...common,
-            font: label(commonPanel, "fontName").title.trim(),
+            font: fontNameField.title.trim(),
             fontSize,
-            textColor: label(commonPanel, "textColor").title.trim(),
+            textColor: currentTextColor,
             pivot: commonPanel.getChild("pivot").asComboBox.value,
             scrollBars: {
                 ...scrollBars,
@@ -866,6 +1019,12 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     content.getChild("apply").asButton.onClick(options.eventOwner, () => void commit(false));
     content.getChild("cancel").asButton.onClick(options.eventOwner, () => dialog.dispose());
     dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+        disposeCommonColorPicker?.();
+        disposeCommonColorPicker = null;
+        disposeQuickColorPicker?.();
+        disposeQuickColorPicker = null;
+        disposePopupMenu(commonFontMenu);
+        commonFontMenu = null;
         setLanguageAuditChildDialog(null);
         if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     });

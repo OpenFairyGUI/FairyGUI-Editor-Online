@@ -5,6 +5,7 @@ import {
     insertControllerPageDraft,
     moveControllerActionDraft,
     moveControllerPageDraft,
+    prepareRemoveController,
     prepareUpdateControllerModel,
     removeControllerActionDraft,
     removeControllerPageDraft,
@@ -23,6 +24,7 @@ import {
     setOverflowButtonTitle,
     setOverflowText,
 } from "../ui/EditorFormControls";
+import { requestNestedEditorConfirm } from "./EditorDialogs";
 
 export type ControllerEditorContext = {
     getSelectedComponentSelector(): EditorComponentSelector | null;
@@ -48,7 +50,7 @@ interface ControllerEditorModel {
     exported: boolean;
     homePageType: "default" | "specific" | "branch" | "variable";
     homePage: string;
-    pages: Array<{ id: string; name: string }>;
+    pages: Array<{ id: string; name: string; remark: string }>;
     actions: ControllerActionModel[];
 }
 interface ControllerActionModel {
@@ -563,19 +565,17 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     aliasInput.editable = true;
     aliasInput.text = model.alias;
     content.getChild("exported").asButton.selected = model.exported;
-    for (const childName of [
-        "deleteController",
-        "buttonTemplate",
-    ]) {
-        const child = content.getChild(childName);
-        if (child) child.visible = false;
+    const deleteControllerButton = content.getChild("deleteController")?.asButton || null;
+    if (deleteControllerButton) {
+        deleteControllerButton.visible = true;
+        deleteControllerButton.tooltips = "删除当前控制器（会级联清理相关齿轮绑定）";
     }
+    const buttonTemplate = content.getChild("buttonTemplate");
+    if (buttonTemplate) buttonTemplate.visible = false;
     for (const childName of ["n104", "n105"]) {
         const child = content.getChild(childName);
-        if (child) child.visible = false;
+        if (child) child.visible = true;
     }
-    const pageHeader = content.getChild("n103");
-    if (pageHeader) pageHeader.setSize(310, pageHeader.height);
     content.getChild("n39").text = "Alias";
     content.getChild("n115").text = "Home";
     const homePageType = content.getChild("homePageType").asComboBox;
@@ -646,8 +646,11 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     ]?.id || model.pages[0].id;
     const capturePageNames = (): void => {
         for (let index = 0; index < Math.min(pageList.numChildren, model.pages.length); index += 1) {
-            model.pages[index].name = pageList.getChildAt(index).asCom
-                .getChild("name").asCom.getChild("input").text;
+            const row = pageList.getChildAt(index).asCom;
+            model.pages[index].name = row.getChild("name").asCom.getChild("input").text;
+            const remarkHost = row.getChild("remark")?.asCom;
+            const remarkInput = remarkHost?.getChild("input");
+            if (remarkInput) model.pages[index].remark = remarkInput.text;
         }
     };
     const renderPages = (): void => {
@@ -659,14 +662,31 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
             row.setSize(pageList.width - 2, 20);
             row.getChild("index").text = String(index);
             const nameHost = row.getChild("name").asCom;
-            nameHost.setSize(row.width - 47, 20);
+            const remarkHost = row.getChild("remark")?.asCom || null;
+            const separator = row.getChild("n14");
+            const availableWidth = Math.max(120, row.width - 47);
+            if (remarkHost) {
+                const nameWidth = Math.max(72, Math.floor(availableWidth * 0.52));
+                const remarkWidth = Math.max(48, availableWidth - nameWidth - 4);
+                nameHost.setSize(nameWidth, 20);
+                if (separator) {
+                    separator.visible = true;
+                    separator.x = nameHost.x + nameWidth + 1;
+                }
+                remarkHost.visible = true;
+                remarkHost.x = nameHost.x + nameWidth + 4;
+                remarkHost.setSize(remarkWidth, 20);
+                remarkHost.getController("c1").selectedIndex = 1;
+                const remarkInput = remarkHost.getChild("input").asTextInput;
+                remarkInput.text = page.remark || "";
+                remarkInput.editable = true;
+            } else {
+                nameHost.setSize(availableWidth, 20);
+                if (separator) separator.visible = false;
+            }
             nameHost.getController("c1").selectedIndex = 1;
             nameHost.getChild("input").asTextInput.text = page.name;
             nameHost.getChild("input").asTextInput.editable = true;
-            const separator = row.getChild("n14");
-            const remark = row.getChild("remark");
-            if (separator) separator.visible = false;
-            if (remark) remark.visible = false;
         }
         const selectedIndex = Math.max(
             0,
@@ -840,6 +860,34 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     moveDownActionButton.onClick(options.eventOwner, () => moveAction(1));
 
     let saving = false;
+    if (deleteControllerButton) {
+        deleteControllerButton.onClick(options.eventOwner, () => void (async () => {
+            if (saving || controllerLifecycle.isDisposed()) return;
+            const confirmed = await requestNestedEditorConfirm(
+                { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+                "desktopDeleteControllerConfirmDialog",
+                "删除控制器",
+                `确认删除控制器 "${controllerName}"？\n依赖该控制器的齿轮绑定将被一并清理（可用撤销恢复）。`,
+                "删除",
+                "取消",
+            );
+            if (!confirmed || saving || controllerLifecycle.isDisposed()) return;
+            saving = true;
+            try {
+                const applied = await options.applyPreparation(prepareRemoveController(
+                    options.getWorkingProject(),
+                    selector,
+                    controllerName,
+                ));
+                if (controllerLifecycle.isDisposed() || !applied) return;
+                options.setSelectedControllerName("");
+                options.setDebugAttribute("data-fairy-editor-controller-editor", `deleted:${controllerName}`);
+                controllerLifecycle.close();
+            } finally {
+                saving = false;
+            }
+        })());
+    }
     content.getChild("save").asButton.onClick(options.eventOwner, () => {
         if (saving || controllerLifecycle.isDisposed()) return;
         saving = true;

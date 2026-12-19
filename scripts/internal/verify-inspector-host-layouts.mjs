@@ -1,8 +1,23 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { importTypeScriptModule } from "../import-typescript-module.mjs";
 
-const { InspectorController } = await importTypeScriptModule("src/editor/ui/InspectorController.ts");
+const {
+    InspectorController,
+    resolveAspectLockedSize,
+} = await importTypeScriptModule("src/editor/ui/InspectorController.ts");
 const { normalizeProjectSnapshot } = await importTypeScriptModule("src/editor/services/ProjectSnapshotLoader.ts");
+const { stepEditorNumericValue } = await importTypeScriptModule("src/editor/runtime/DesktopNumericStep.ts");
+const {
+    applyDisplayNodeProps,
+    createInverseDisplayNodeProps,
+    validateSetDisplayNodeProps,
+} = await importTypeScriptModule("src/editor/commands/DisplayNodePropsLogic.ts");
+const { prepareGroupDisplayNodes } = await importTypeScriptModule(
+    "src/editor/commands/HighRiskAuthoringTransactions.ts",
+);
 
 const legacySnapshot = {
     project: {},
@@ -200,7 +215,129 @@ assert.deepEqual(inspector.readMultiSelectionValues(), {
     message: "Multi-selection width and height must be greater than zero.",
 });
 
+// Pillar C: BasicPropsPanel name edit, aspectLocked linkage, GGroup basic subset, numeric stepping
+assert.deepEqual(
+    resolveAspectLockedSize({ width: 200, height: 100 }, { width: 300, height: 100 }, true),
+    { width: 300, height: 150 },
+    "Aspect-locked width edit must proportionally update height.",
+);
+assert.deepEqual(
+    resolveAspectLockedSize({ width: 200, height: 100 }, { width: 200, height: 50 }, true),
+    { width: 100, height: 50 },
+    "Aspect-locked height edit must proportionally update width.",
+);
+assert.deepEqual(
+    resolveAspectLockedSize({ width: 200, height: 100 }, { width: 300, height: 100 }, false),
+    { width: 300, height: 100 },
+    "Unlocked width edit must leave height unchanged.",
+);
+assert.equal(stepEditorNumericValue(10, 3, { integer: true, min: 0 }), 13);
+assert.equal(stepEditorNumericValue(0.1, 2, { min: 0, max: 1 }), 0.2);
+assert.equal(stepEditorNumericValue(0.95, 4, { min: 0, max: 1 }), 1);
+assert.equal(stepEditorNumericValue(2, -5, { min: 0 }), 0);
+
+const groupInspector = new InspectorController({}, () => undefined, () => undefined);
+Object.assign(groupInspector.fields, {
+    name: { text: "btnGroup" },
+    x: { numberValue: 50 },
+    y: { numberValue: 60 },
+    width: { numberValue: 120 },
+    height: { numberValue: 80 },
+    visible: { selected: true },
+    scaleX: { numberValue: 2 },
+    rotation: { numberValue: 45 },
+    pivotX: { numberValue: 0.5 },
+});
+const groupNode = {
+    ...textNode,
+    id: "g1",
+    name: "n1",
+    type: "GGroup",
+    x: 10,
+    y: 20,
+    width: 100,
+    height: 40,
+    visible: true,
+};
+assert.deepEqual(
+    groupInspector.createDisplayNodeCommand({ id: "package" }, { id: "component" }, groupNode).props,
+    {
+        name: "btnGroup",
+        position: { x: 50, y: 60 },
+        size: { width: 120, height: 80 },
+        visible: false,
+    },
+    "GGroup BasicPropsPanel command must only emit group-supported fields (name, position, size, visible).",
+);
+
+const renameSnapshot = {
+    packages: [{
+        id: "package",
+        components: [{ id: "component", children: [textNode] }],
+    }],
+};
+const renameCmd = {
+    kind: "setDisplayNodeProps",
+    selector: { packageId: "package", componentResourceId: "component", displayNodeId: "node" },
+    props: { name: "title" },
+};
+assert.equal(validateSetDisplayNodeProps(renameSnapshot, renameCmd), null);
+assert.equal(
+    validateSetDisplayNodeProps(renameSnapshot, { ...renameCmd, props: { name: "   " } })?.code,
+    "invalid_name",
+);
+const mutableNode = structuredClone({ ...textNode, name: "n0" });
+const inverseName = createInverseDisplayNodeProps(mutableNode, { name: "title" });
+applyDisplayNodeProps(mutableNode, { name: "title" });
+assert.equal(mutableNode.name, "title");
+applyDisplayNodeProps(mutableNode, inverseName);
+assert.equal(mutableNode.name, "n0");
+
+// Verify live OpenFairyGUI 0.10.0 UAM accepts BasicPropsPanel name edit and GGroup basic subset
+const baselineReport = JSON.parse(await readFile(
+    path.resolve("assets/resources/editor/runtime/uam-baseline.json"),
+    "utf8",
+));
+const { applyUamTransaction } = await import(pathToFileURL(path.resolve(
+    "assets/resources/editor/runtime/openfairygui-backend-browser.js",
+)).href);
+const liveOwner = { packageId: "rbw1tv9t", componentResourceId: "kcy10" };
+const renamedProject = applyUamTransaction(structuredClone(baselineReport.uamProject), [{
+    opId: "op-rename-basic",
+    kind: "setDisplayNodeProps",
+    selector: { ...liveOwner, displayNodeId: "n12" },
+    props: { name: "title" },
+}]);
+const findLiveNode = (project, id) => project.packages.find((pkg) => pkg.id === liveOwner.packageId).resources
+    .find((resource) => resource.id === liveOwner.componentResourceId).component.displayList
+    .find((node) => node.id === id);
+assert.equal(findLiveNode(renamedProject, "n12").name, "title");
+
+const groupPrep = prepareGroupDisplayNodes(baselineReport.uamProject, [
+    { ...liveOwner, displayNodeId: "n8" },
+    { ...liveOwner, displayNodeId: "n9" },
+]);
+assert.equal(groupPrep.ok, true);
+const projectWithGroup = applyUamTransaction(structuredClone(baselineReport.uamProject), groupPrep.transaction.operations);
+const liveGroupId = groupPrep.transaction.operation.node.id;
+const editedGroupProject = applyUamTransaction(structuredClone(projectWithGroup), [{
+    opId: "op-group-basic",
+    kind: "setDisplayNodeProps",
+    selector: { ...liveOwner, displayNodeId: liveGroupId },
+    props: {
+        name: "panelGroup",
+        position: { x: 42, y: 84 },
+        size: { width: 160, height: 90 },
+        visible: false,
+    },
+}]);
+const liveGroup = findLiveNode(editedGroupProject, liveGroupId);
+assert.equal(liveGroup.name, "panelGroup");
+assert.deepEqual(liveGroup.position, { x: 42, y: 84 });
+assert.deepEqual(liveGroup.size, { width: 160, height: 90 });
+assert.equal(liveGroup.visible, false);
+
 console.log(JSON.stringify({
     ok: true,
-    inspectorReaders: 4,
+    inspectorReaders: 10,
 }));

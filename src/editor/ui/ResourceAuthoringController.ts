@@ -1,4 +1,5 @@
 import {
+    getProjectResourceUrl,
     parseMovieClipJta,
     parseMovieClipSpriteSheetDescriptor,
     prepareAddBinaryResource,
@@ -481,9 +482,15 @@ export class ResourceAuthoringController {
         smoothing.selectedIndex = first.smoothing ? 1 : 0;
         const qualityOption = content.getChild("qualityOption").asComboBox;
         qualityOption.items = ["默认", "使用原始数据", "自定义"];
-        qualityOption.values = ["default", "source", "custom"];
-        qualityOption.value = first.qualityOption || "custom";
-        content.getChild("quality").asLabel.title = String(first.quality);
+        qualityOption.values = ["", "source", "custom"];
+        qualityOption.selectedIndex = Math.max(0, qualityOption.values.indexOf(first.qualityOption));
+        const qualityInput = content.getChild("quality").asLabel;
+        qualityInput.title = String(first.quality);
+        const syncMultiQualityEnabled = (): void => {
+            qualityInput.enabled = qualityOption.value === "custom";
+        };
+        qualityOption.on(fgui.Events.STATE_CHANGED, this, syncMultiQualityEnabled);
+        syncMultiQualityEnabled();
         const duplicatePadding = content.getChild("duplicatePadding").asComboBox;
         duplicatePadding.items = ["否", "是"];
         duplicatePadding.values = ["0", "1"];
@@ -498,8 +505,13 @@ export class ResourceAuthoringController {
         let multiBusy = false;
         content.getChild("n21").asButton.onClick(this, () => {
             if (multiBusy || multiLifecycle.isDisposed()) return;
-            const quality = Number(content.getChild("quality").asLabel.title);
-            if (content.getChild("cb2").asButton.selected && (!Number.isInteger(quality) || quality < 0 || quality > 100)) {
+            const quality = Number(qualityInput.title);
+            const customQualitySelected = qualityOption.value === "custom";
+            if (
+                content.getChild("cb2").asButton.selected
+                && customQualitySelected
+                && (!Number.isInteger(quality) || quality < 0 || quality > 100)
+            ) {
                 this.setStatus("Image quality must be an integer from 0 to 100.");
                 return;
             }
@@ -513,7 +525,7 @@ export class ResourceAuthoringController {
                         : current.scaleOption,
                     smoothing: content.getChild("cb1").asButton.selected ? smoothing.selectedIndex === 1 : current.smoothing,
                     qualityOption: content.getChild("cb2").asButton.selected ? qualityOption.value : current.qualityOption,
-                    quality: content.getChild("cb2").asButton.selected ? quality : current.quality,
+                    quality: content.getChild("cb2").asButton.selected && customQualitySelected ? quality : current.quality,
                     textureSetMode: content.getChild("cb3").asButton.selected ? atlas.value : current.textureSetMode,
                     duplicatePadding: content.getChild("cb4").asButton.selected
                         ? duplicatePadding.selectedIndex === 1
@@ -968,7 +980,7 @@ export class ResourceAuthoringController {
                     {
                         fileName: `${resourceName}.fnt`,
                         sourceBytes: new TextEncoder().encode(
-                            `info face="${resourceName.replaceAll('"', "'")}" size=16 bold=0 italic=0 charset="" unicode=1 stretchH=100 smooth=1 aa=1 padding=0,0,0,0 spacing=0,0\n`
+                            `info creator=UIBuilder size=16 resizable=false colored=false\n`
                             + `common lineHeight=16 base=12 scaleW=1 scaleH=1 pages=1 packed=0\n`
                             + `page id=0 file="${resourceName}.png"\n`
                             + `chars count=1\n`
@@ -1402,6 +1414,19 @@ export class ResourceAuthoringController {
             this.addMenuItem(menu, "desktopMenuFindReferences", "查找引用…", () => {
                 this.showProjectReferencesForCurrentSelection();
             });
+            if (selectedPackage) {
+                const resourceUrl = getProjectResourceUrl({
+                    packageId: selectedPackage.id,
+                    resourceId: selectedResource.id,
+                });
+                const resourceName = selectedResource.name || selectedResource.id;
+                this.addMenuItem(menu, "desktopMenuCopyResourceUrl", "复制 URL", () => {
+                    this.copyLibraryText(resourceUrl, "资源 URL", `url:${resourceUrl}`);
+                });
+                this.addMenuItem(menu, "desktopMenuCopyResourceName", "复制名称", () => {
+                    this.copyLibraryText(resourceName, "资源名称", `name:${resourceName}`);
+                });
+            }
         }
         if (selectedComponent) {
             menu.addSeperator();
@@ -1799,14 +1824,52 @@ export class ResourceAuthoringController {
             "Move",
         );
         if (path === null) return;
-        await this.applyAuthoringPreparation(this.combineResourcePreparations(
-            `Move ${selectors.length} resources to ${path}`,
+        await this.moveResourcesToPath(selectors, path);
+    }
+
+    async moveResourcesToPath(selectors: EditorResourceSelector[], toPath: string): Promise<boolean> {
+        if (selectors.length === 0) return false;
+        const preparation = this.combineResourcePreparations(
+            `Move ${selectors.length} resource${selectors.length === 1 ? "" : "s"} to ${toPath}`,
             selectors.map((selector) => prepareResourceMove(
                 this.liveSessionBridge.getWorkingProject(),
                 selector,
-                path,
+                toPath,
             )),
-        ));
+        );
+        const applied = await this.applyAuthoringPreparation(preparation);
+        this.setDebugAttribute("data-fairy-editor-library-drag", applied ? "moved" : "failed");
+        return applied;
+    }
+
+    private copyLibraryText(value: string, label: string, debugValue: string): void {
+        const finish = (ok: boolean): void => {
+            this.setDebugAttribute("data-fairy-editor-library-copy", debugValue);
+            this.setStatus(ok ? `已复制${label}：${value}` : `${label}：${value}`);
+        };
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(value).then(() => finish(true), () => finish(this.copyViaFallback(value)));
+            return;
+        }
+        finish(this.copyViaFallback(value));
+    }
+
+    private copyViaFallback(value: string): boolean {
+        if (typeof document === "undefined" || !document.body) return false;
+        const textarea = document.createElement("textarea");
+        textarea.value = value;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        let copied = false;
+        try {
+            copied = document.execCommand("copy");
+        } catch {
+            copied = false;
+        }
+        document.body.removeChild(textarea);
+        return copied;
     }
 
     async duplicateSelectedResources(selectors: EditorResourceSelector[]): Promise<void> {

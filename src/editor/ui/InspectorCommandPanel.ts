@@ -14,6 +14,8 @@ import {
     setActionEnabled,
     setOverflowButtonTitle,
 } from "./EditorFormControls";
+import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
+import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 import type { EditorNumericInput, EditorTextInput } from "./EditorUiExtensions";
 
 const INSPECTOR_LINE_HEIGHT = 18;
@@ -40,6 +42,7 @@ export type InspectorPanelAction =
     | "display:gears";
 
 type InspectorPanelFields = {
+    name: fgui.GComboBox | null;
     x: EditorNumericInput | null;
     y: EditorNumericInput | null;
     width: EditorNumericInput | null;
@@ -97,6 +100,7 @@ type CommandEditorOptions = {
     relationCount: number;
     gearCount: number;
     actionsEnabled: boolean;
+    quickPresets?: ProjectQuickPresets;
 };
 
 type MultiSelectionEditorOptions = {
@@ -106,6 +110,7 @@ type MultiSelectionEditorOptions = {
 
 function createFields(): InspectorPanelFields {
     return {
+        name: null,
         x: null,
         y: null,
         width: null,
@@ -174,6 +179,9 @@ export class InspectorCommandPanel {
     fields = createFields();
     private disposeTextColorPicker: (() => void) | null = null;
     private textFontMenu: fgui.PopupMenu | null = null;
+    private textFontSizeMenu: fgui.PopupMenu | null = null;
+    private textColorPresetMenu: fgui.PopupMenu | null = null;
+    private pivotPresetPopup: fgui.GComponent | null = null;
     private readonly sectionPanels = new Set<fgui.GComponent>();
 
     constructor(
@@ -187,6 +195,11 @@ export class InspectorCommandPanel {
         this.disposeTextColorPicker = null;
         disposePopupMenu(this.textFontMenu);
         this.textFontMenu = null;
+        disposePopupMenu(this.textFontSizeMenu);
+        this.textFontSizeMenu = null;
+        disposePopupMenu(this.textColorPresetMenu);
+        this.textColorPresetMenu = null;
+        this.disposePivotPresetPopup();
         for (const panel of this.sectionPanels) {
             if (!panel.parent) panel.dispose();
         }
@@ -379,8 +392,71 @@ export class InspectorCommandPanel {
         });
     }
 
+    private bindNumericCommit(numeric: EditorNumericInput | null): void {
+        if (!numeric) return;
+        this.bindInputCommit(numeric.input);
+        numeric.displayObject.on(EDITOR_NUMERIC_COMMIT_EVENT, this, this.emit, ["command:apply"]);
+    }
+
     private bindStateCommit(target: fgui.GObject | fgui.Controller | null): void {
         target?.on(fgui.Events.STATE_CHANGED, this, this.emit, ["command:apply"]);
+    }
+
+    private disposePivotPresetPopup(): void {
+        if (!this.pivotPresetPopup) return;
+        if (this.pivotPresetPopup.parent) fgui.GRoot.inst.hidePopup(this.pivotPresetPopup);
+        this.pivotPresetPopup.dispose();
+        this.pivotPresetPopup = null;
+    }
+
+    private showPivotPresetPopup(anchor: fgui.GObject): void {
+        this.disposePivotPresetPopup();
+        const popup = new fgui.GComponent();
+        popup.name = "inspectorPivotPresetPopup";
+        popup.setSize(126, 98);
+        const bg = new fgui.GGraph();
+        bg.setSize(126, 98);
+        bg.drawRect(1, "#5c5c5c", "#2d2d2d");
+        popup.addChild(bg);
+        const presets: Array<{ label: string; x: number; y: number }> = [
+            { label: "↖", x: 0, y: 0 },
+            { label: "↑", x: 0.5, y: 0 },
+            { label: "↗", x: 1, y: 0 },
+            { label: "←", x: 0, y: 0.5 },
+            { label: "●", x: 0.5, y: 0.5 },
+            { label: "→", x: 1, y: 0.5 },
+            { label: "↙", x: 0, y: 1 },
+            { label: "↓", x: 0.5, y: 1 },
+            { label: "↘", x: 1, y: 1 },
+        ];
+        const currentX = this.fields.pivotX?.numberValue ?? 0;
+        const currentY = this.fields.pivotY?.numberValue ?? 0;
+        presets.forEach((preset, index) => {
+            const col = index % 3;
+            const row = Math.floor(index / 3);
+            const button = createInspectorButton(
+                popup,
+                `pivotPreset_${col}_${row}`,
+                preset.label,
+                6 + col * 39,
+                6 + row * 30,
+                36,
+            );
+            button.setSize(36, 26);
+            button.tooltips = `轴心 (${preset.x}, ${preset.y})`;
+            if (Math.abs(currentX - preset.x) < 0.001 && Math.abs(currentY - preset.y) < 0.001) {
+                button.titleColor = "#6db8ff";
+            }
+            button.onClick(this, () => {
+                this.fields.pivotX?.setNumber(preset.x);
+                this.fields.pivotY?.setNumber(preset.y);
+                this.setDebugAttribute("data-fairy-editor-pivot-preset", `${preset.x},${preset.y}`);
+                this.disposePivotPresetPopup();
+                this.emit("command:apply");
+            });
+        });
+        this.pivotPresetPopup = popup;
+        fgui.GRoot.inst.showPopup(popup, anchor);
     }
 
     appendCommandEditor(options: CommandEditorOptions): void {
@@ -415,67 +491,124 @@ export class InspectorCommandPanel {
             this.list.addChild(infoPanel);
         }
 
-        if (!groupEditable) {
-            const basicPanel = fgui.UIPackage.createObject("Builder", "BasicPropsPanel").asCom;
-            basicPanel.name = "commandBasicPanel";
-            const name = basicPanel.getChild("name").asComboBox;
-            name.text = selectedNode.name || selectedNode.id;
-            name.touchable = false;
-            name.grayed = true;
-            this.fields.x = configurePanelNumericInput(basicPanel, "x", selectedNode.x, liveSession);
-            this.fields.y = configurePanelNumericInput(basicPanel, "y", selectedNode.y, liveSession);
-            this.fields.width = configurePanelNumericInput(basicPanel, "width", selectedNode.width, liveSession, { min: 0 });
-            this.fields.height = configurePanelNumericInput(basicPanel, "height", selectedNode.height, liveSession, { min: 0 });
-            this.fields.minWidth = configurePanelNumericInput(basicPanel, "minWidth", selectedNode.minSize.width, liveSession, { min: 0 });
-            this.fields.minHeight = configurePanelNumericInput(basicPanel, "minHeight", selectedNode.minSize.height, liveSession, { min: 0 });
-            this.fields.maxWidth = configurePanelNumericInput(basicPanel, "maxWidth", selectedNode.maxSize.width, liveSession, { min: 0 });
-            this.fields.maxHeight = configurePanelNumericInput(basicPanel, "maxHeight", selectedNode.maxSize.height, liveSession, { min: 0 });
-            this.fields.scaleX = configurePanelNumericInput(basicPanel, "scaleX", selectedNode.scale.x, liveSession);
-            this.fields.scaleY = configurePanelNumericInput(basicPanel, "scaleY", selectedNode.scale.y, liveSession);
-            this.fields.skewX = configurePanelNumericInput(basicPanel, "skewX", selectedNode.skew.x, liveSession);
-            this.fields.skewY = configurePanelNumericInput(basicPanel, "skewY", selectedNode.skew.y, liveSession);
-            this.fields.pivotX = configurePanelNumericInput(basicPanel, "pivotX", selectedNode.pivotX, liveSession && pivotEditable, { min: 0, max: 1 });
-            this.fields.pivotY = configurePanelNumericInput(basicPanel, "pivotY", selectedNode.pivotY, liveSession && pivotEditable, { min: 0, max: 1 });
-            this.fields.alpha = configurePanelNumericInput(basicPanel, "alpha", selectedNode.alpha, liveSession, { min: 0, max: 1 });
-            this.fields.rotation = configurePanelNumericInput(basicPanel, "rotation", selectedNode.rotation, liveSession);
-            this.fields.aspect = configurePanelButton(basicPanel, "aspectLocked", "保持比例", selectedNode.aspect, liveSession);
-            this.fields.visible = configurePanelButton(basicPanel, "visible", "不可见", !selectedNode.visible, liveSession);
-            this.fields.grayed = configurePanelButton(basicPanel, "grayed", "变灰", selectedNode.grayed, liveSession);
-            this.fields.touchable = configurePanelButton(basicPanel, "touchable", "不可触摸", !selectedNode.touchable, liveSession);
-            this.fields.pivotAnchor = configurePanelButton(
-                basicPanel,
-                "anchor",
-                "同时作为锚点",
-                selectedNode.pivotAsAnchor,
-                liveSession && pivotAnchorEditable,
-            );
-            const useSourceSize = basicPanel.getChild("useSourceSize");
-            useSourceSize.visible = true;
-            useSourceSize.touchable = liveSession && Boolean(selectedNode.src);
-            useSourceSize.grayed = !useSourceSize.touchable;
-            useSourceSize.tooltips = selectedNode.src ? "恢复为资源原始尺寸" : "当前对象没有源资源。";
-            if (useSourceSize.touchable) this.bind(useSourceSize.asButton, "command:sourceSize");
-            basicPanel.getController("showRestrictSize").selectedIndex = (
-                selectedNode.minSize.width
-                || selectedNode.minSize.height
-                || selectedNode.maxSize.width
-                || selectedNode.maxSize.height
-            ) ? 1 : 0;
-            this.appendSection("Basic", "基本属性", basicPanel, lineWidth);
-            for (const input of [
-                this.fields.x, this.fields.y, this.fields.width, this.fields.height,
-                this.fields.minWidth, this.fields.minHeight, this.fields.maxWidth, this.fields.maxHeight,
-                this.fields.scaleX, this.fields.scaleY, this.fields.skewX, this.fields.skewY,
-                this.fields.pivotX, this.fields.pivotY, this.fields.alpha, this.fields.rotation,
-            ]) this.bindInputCommit(input?.input || null);
-            for (const button of [
-                this.fields.aspect, this.fields.visible, this.fields.grayed,
-                this.fields.touchable, this.fields.pivotAnchor,
-            ]) this.bindStateCommit(button);
+        const basicPanel = fgui.UIPackage.createObject("Builder", "BasicPropsPanel").asCom;
+        basicPanel.name = "commandBasicPanel";
+        const nameCombo = basicPanel.getChild("name").asComboBox;
+        const presetNames = [
+            "title", "icon", "button", "bar", "bar_v", "grip",
+            "arrow1", "arrow2", "frame", "closeButton", "dragArea", "contentArea", "mask",
+        ];
+        nameCombo.items = presetNames;
+        nameCombo.values = presetNames;
+        nameCombo.text = selectedNode.name || selectedNode.id;
+        nameCombo.touchable = liveSession;
+        nameCombo.grayed = !liveSession;
+        const nameTitle = nameCombo.getChild("title") as EditorTextInput | null;
+        if (nameTitle?.input) {
+            nameTitle.input.editable = liveSession;
+            this.bindInputCommit(nameTitle.input);
+        }
+        this.bindStateCommit(nameCombo);
+        this.fields.name = nameCombo;
+
+        const nonGroupEditable = liveSession && !groupEditable;
+        this.fields.x = configurePanelNumericInput(basicPanel, "x", selectedNode.x, liveSession);
+        this.fields.y = configurePanelNumericInput(basicPanel, "y", selectedNode.y, liveSession);
+        this.fields.width = configurePanelNumericInput(basicPanel, "width", selectedNode.width, liveSession, { min: 0 });
+        this.fields.height = configurePanelNumericInput(basicPanel, "height", selectedNode.height, liveSession, { min: 0 });
+        this.fields.minWidth = configurePanelNumericInput(basicPanel, "minWidth", selectedNode.minSize.width, nonGroupEditable, { min: 0 });
+        this.fields.minHeight = configurePanelNumericInput(basicPanel, "minHeight", selectedNode.minSize.height, nonGroupEditable, { min: 0 });
+        this.fields.maxWidth = configurePanelNumericInput(basicPanel, "maxWidth", selectedNode.maxSize.width, nonGroupEditable, { min: 0 });
+        this.fields.maxHeight = configurePanelNumericInput(basicPanel, "maxHeight", selectedNode.maxSize.height, nonGroupEditable, { min: 0 });
+        this.fields.scaleX = configurePanelNumericInput(basicPanel, "scaleX", selectedNode.scale.x, nonGroupEditable, { step: 0.1 });
+        this.fields.scaleY = configurePanelNumericInput(basicPanel, "scaleY", selectedNode.scale.y, nonGroupEditable, { step: 0.1 });
+        this.fields.skewX = configurePanelNumericInput(basicPanel, "skewX", selectedNode.skew.x, nonGroupEditable);
+        this.fields.skewY = configurePanelNumericInput(basicPanel, "skewY", selectedNode.skew.y, nonGroupEditable);
+        this.fields.pivotX = configurePanelNumericInput(basicPanel, "pivotX", selectedNode.pivotX, liveSession && pivotEditable, { min: 0, max: 1, step: 0.05 });
+        this.fields.pivotY = configurePanelNumericInput(basicPanel, "pivotY", selectedNode.pivotY, liveSession && pivotEditable, { min: 0, max: 1, step: 0.05 });
+        this.fields.alpha = configurePanelNumericInput(basicPanel, "alpha", selectedNode.alpha, nonGroupEditable, { min: 0, max: 1, step: 0.05 });
+        this.fields.rotation = configurePanelNumericInput(basicPanel, "rotation", selectedNode.rotation, nonGroupEditable);
+        this.fields.aspect = configurePanelButton(basicPanel, "aspectLocked", "保持比例", selectedNode.aspect, nonGroupEditable);
+        this.fields.visible = configurePanelButton(basicPanel, "visible", "不可见", !selectedNode.visible, liveSession);
+        this.fields.grayed = configurePanelButton(basicPanel, "grayed", "变灰", selectedNode.grayed, nonGroupEditable);
+        this.fields.touchable = configurePanelButton(basicPanel, "touchable", "不可触摸", !selectedNode.touchable, nonGroupEditable);
+        this.fields.pivotAnchor = configurePanelButton(
+            basicPanel,
+            "anchor",
+            "同时作为锚点",
+            selectedNode.pivotAsAnchor,
+            liveSession && pivotAnchorEditable,
+        );
+        const pivotPresetButton = basicPanel.getChild("n55");
+        if (pivotPresetButton) {
+            const pivotPresetEnabled = liveSession && pivotEditable;
+            pivotPresetButton.visible = !groupEditable;
+            pivotPresetButton.touchable = pivotPresetEnabled;
+            pivotPresetButton.grayed = !pivotPresetEnabled;
+            pivotPresetButton.tooltips = pivotPresetEnabled
+                ? "常用轴心预设 (3×3 九宫格)"
+                : "当前对象不支持轴心编辑。";
+            if (pivotPresetEnabled) {
+                pivotPresetButton.onClick(this, () => this.showPivotPresetPopup(pivotPresetButton));
+            }
+        }
+        if (groupEditable) {
+            for (const hiddenName of ["n39", "pivotX", "pivotY", "anchor", "showRestrictSize"]) {
+                const child = basicPanel.getChild(hiddenName);
+                if (child) child.visible = false;
+            }
+        }
+        const useSourceSize = basicPanel.getChild("useSourceSize");
+        useSourceSize.visible = !groupEditable;
+        useSourceSize.touchable = nonGroupEditable && Boolean(selectedNode.src);
+        useSourceSize.grayed = !useSourceSize.touchable;
+        useSourceSize.tooltips = selectedNode.src ? "恢复为资源原始尺寸" : "当前对象没有源资源。";
+        if (useSourceSize.touchable) this.bind(useSourceSize.asButton, "command:sourceSize");
+        basicPanel.getController("showRestrictSize").selectedIndex = !groupEditable && (
+            selectedNode.minSize.width
+            || selectedNode.minSize.height
+            || selectedNode.maxSize.width
+            || selectedNode.maxSize.height
+        ) ? 1 : 0;
+        this.appendSection("Basic", "基本属性", basicPanel, lineWidth);
+
+        if (!groupEditable && selectedNode.width > 0 && selectedNode.height > 0) {
+            const ratio = selectedNode.width / selectedNode.height;
+            const syncHeightFromWidth = (): void => {
+                if (!this.fields.aspect?.selected || !this.fields.width || !this.fields.height) return;
+                const nextWidth = this.fields.width.numberValue;
+                if (!Number.isFinite(nextWidth) || nextWidth <= 0) return;
+                this.fields.height.setNumber(Math.max(1, Math.round(nextWidth / ratio)));
+            };
+            const syncWidthFromHeight = (): void => {
+                if (!this.fields.aspect?.selected || !this.fields.width || !this.fields.height) return;
+                const nextHeight = this.fields.height.numberValue;
+                if (!Number.isFinite(nextHeight) || nextHeight <= 0) return;
+                this.fields.width.setNumber(Math.max(1, Math.round(nextHeight * ratio)));
+            };
+            this.fields.width.input.on(Laya.Event.INPUT, this, syncHeightFromWidth);
+            this.fields.height.input.on(Laya.Event.INPUT, this, syncWidthFromHeight);
         }
 
+        for (const input of [
+            this.fields.x, this.fields.y, this.fields.width, this.fields.height,
+            this.fields.minWidth, this.fields.minHeight, this.fields.maxWidth, this.fields.maxHeight,
+            this.fields.scaleX, this.fields.scaleY, this.fields.skewX, this.fields.skewY,
+            this.fields.pivotX, this.fields.pivotY, this.fields.alpha, this.fields.rotation,
+        ]) this.bindNumericCommit(input);
+        for (const button of [
+            this.fields.aspect, this.fields.visible, this.fields.grayed,
+            this.fields.touchable, this.fields.pivotAnchor,
+        ]) this.bindStateCommit(button);
+
         if (textEditable) {
-            const textPanel = this.appendTextEditor(selectedPackage, selectedNode, liveSession, lineWidth);
+            const textPanel = this.appendTextEditor(
+                selectedPackage,
+                selectedNode,
+                liveSession,
+                lineWidth,
+                options.quickPresets,
+            );
             this.appendSection("Text", "文本", textPanel, lineWidth);
         } else if (imageEditable) {
             const image = selectedNode.imageProperties;
@@ -572,7 +705,7 @@ export class InspectorCommandPanel {
             "data-fairy-editor-inspector-sections",
             [
                 selectedNode.src ? "info" : "",
-                groupEditable ? "" : "basic",
+                "basic",
                 textEditable ? "text" : imageEditable || movieClipEditable || graphEditable || groupEditable || loaderEditable || loader3DEditable || listEditable || componentInstanceEditable ? "type" : "",
                 componentCustomPropertiesEditable ? "custom" : "",
                 "gear", "relation",
@@ -587,6 +720,7 @@ export class InspectorCommandPanel {
         selectedNode: ProjectSnapshotDisplayNode,
         editable: boolean,
         lineWidth: number,
+        quickPresets?: ProjectQuickPresets,
     ): fgui.GComponent {
         const panel = fgui.UIPackage.createObject("Builder", "TextPropsPanel").asCom;
         panel.name = "commandTextPanel";
@@ -670,8 +804,8 @@ export class InspectorCommandPanel {
             const input = field.getTextField();
             if (input instanceof fgui.GTextInput) this.bindInputCommit(input);
         }
-        this.bindInputCommit(leading.input);
-        this.bindInputCommit(letterSpacing.input);
+        this.bindNumericCommit(leading);
+        this.bindNumericCommit(letterSpacing);
         for (const button of [
             textEditor.ubbEnabled, textEditor.varsEnabled, textEditor.singleLine,
             textEditor.bold, textEditor.italic, textEditor.underline, textEditor.strike,
@@ -681,7 +815,8 @@ export class InspectorCommandPanel {
         this.bindStateCommit(textEditor.align);
         this.bindStateCommit(textEditor.verticalAlign);
 
-        colorButton.onClick(this, () => {
+        let suppressColorButtonClick = false;
+        const openColorPickerDialog = (): void => {
             this.disposeTextColorPicker?.();
             const dispose = openBrowserColorPicker({
                 initialColor: textEditor.color,
@@ -700,12 +835,63 @@ export class InspectorCommandPanel {
                 },
             });
             this.disposeTextColorPicker = dispose;
+        };
+        const colorPresetArrow = colorButton.getChild("arrow");
+        if (colorPresetArrow) {
+            colorPresetArrow.tooltips = "颜色快捷预设（来自项目设置 → 快捷菜单）";
+            colorPresetArrow.onClick(this, (event?: Laya.Event) => {
+                event?.stopPropagation?.();
+                suppressColorButtonClick = true;
+                disposePopupMenu(this.textColorPresetMenu);
+                const menu = new fgui.PopupMenu();
+                this.textColorPresetMenu = menu;
+                const presets = quickPresets?.colors.length
+                    ? quickPresets.colors
+                    : [
+                        { label: "纯黑 (#000000)", value: "#000000" },
+                        { label: "纯白 (#ffffff)", value: "#ffffff" },
+                        { label: "暖灰 (#bdbdbd)", value: "#bdbdbd" },
+                        { label: "强调蓝 (#3399ff)", value: "#3399ff" },
+                        { label: "警示红 (#e06c75)", value: "#e06c75" },
+                        { label: "成功绿 (#6cc070)", value: "#6cc070" },
+                    ];
+                for (const preset of presets) {
+                    menu.addItem(preset.label, () => {
+                        textEditor.color = preset.value;
+                        colorSwatch.fillColor = preset.value;
+                        colorButton.tooltips = `文本颜色：${preset.value}`;
+                        this.setDebugAttribute("data-fairy-editor-quick-color", preset.value);
+                        this.emit("command:apply");
+                    });
+                }
+                menu.addSeperator();
+                menu.addItem("打开浏览器取色器…", openColorPickerDialog);
+                menu.show(colorPresetArrow);
+            });
+        }
+        colorButton.onClick(this, () => {
+            if (suppressColorButtonClick) {
+                suppressColorButtonClick = false;
+                return;
+            }
+            openColorPickerDialog();
         });
         const fontControl = panel.getChild("font").asCom;
-        const showFontMenu = (anchor: fgui.GObject): void => {
+        const showFontMenu = (anchor: fgui.GObject, preferPresets: boolean): void => {
             disposePopupMenu(this.textFontMenu);
             const menu = new fgui.PopupMenu();
             this.textFontMenu = menu;
+            const fontPresets = quickPresets?.fonts || [];
+            if (preferPresets && fontPresets.length > 0) {
+                for (const preset of fontPresets) {
+                    menu.addItem(preset.label, () => {
+                        textEditor.font.title = preset.value;
+                        this.setDebugAttribute("data-fairy-editor-quick-font", preset.value);
+                        this.emit("command:apply");
+                    });
+                }
+                menu.addSeperator();
+            }
             const manual = menu.addItem("系统 / 自定义（手动输入）", () => undefined);
             manual.enabled = false;
             for (const resource of selectedPackage.resources) {
@@ -716,11 +902,48 @@ export class InspectorCommandPanel {
                     this.emit("command:apply");
                 });
             }
+            if (!preferPresets && fontPresets.length > 0) {
+                menu.addSeperator();
+                for (const preset of fontPresets) {
+                    menu.addItem(`预设：${preset.label}`, () => {
+                        textEditor.font.title = preset.value;
+                        this.setDebugAttribute("data-fairy-editor-quick-font", preset.value);
+                        this.emit("command:apply");
+                    });
+                }
+            }
             menu.show(anchor);
         };
-        for (const name of ["chooseFont", "preset"]) {
-            const child = fontControl.getChild(name);
-            child?.onClick(this, () => showFontMenu(child));
+        const chooseFontChild = fontControl.getChild("chooseFont");
+        chooseFontChild?.onClick(this, () => showFontMenu(chooseFontChild, false));
+        const fontPresetChild = fontControl.getChild("preset");
+        if (fontPresetChild) {
+            fontPresetChild.tooltips = "字体快捷预设（来自项目设置 → 快捷菜单）";
+            fontPresetChild.onClick(this, () => showFontMenu(fontPresetChild, true));
+        }
+        const fontSizeControl = panel.getChild("fontSize").asCom;
+        const fontSizePresetButton = fontSizeControl.getChild("btn");
+        if (fontSizePresetButton) {
+            fontSizePresetButton.tooltips = "字号快捷预设（来自项目设置 → 快捷菜单）";
+            fontSizePresetButton.onClick(this, () => {
+                disposePopupMenu(this.textFontSizeMenu);
+                const menu = new fgui.PopupMenu();
+                this.textFontSizeMenu = menu;
+                const sizePresets = quickPresets?.fontSizes.length
+                    ? quickPresets.fontSizes
+                    : [12, 14, 16, 18, 20, 24, 28, 32, 36, 48].map((size) => ({
+                        label: `${size} px`,
+                        value: String(size),
+                    }));
+                for (const preset of sizePresets) {
+                    menu.addItem(preset.label, () => {
+                        textEditor.fontSize.title = preset.value;
+                        this.setDebugAttribute("data-fairy-editor-quick-font-size", preset.value);
+                        this.emit("command:apply");
+                    });
+                }
+                menu.show(fontSizePresetButton);
+            });
         }
         return panel;
     }
@@ -789,7 +1012,7 @@ export class InspectorCommandPanel {
             this.fields.rotation,
         ]) {
             if (input && !input.text) input.promptText = "混合/保持";
-            this.bindInputCommit(input?.input || null);
+            this.bindNumericCommit(input);
         }
         this.fields.multiVisible = createSharedBooleanCombo("multiSelectionVisible", "可见", 32, selectedNodes.map((node) => node.visible));
         this.fields.multiTouchable = createSharedBooleanCombo("multiSelectionTouchable", "可触摸", 58, selectedNodes.map((node) => node.touchable));

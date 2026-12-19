@@ -35,7 +35,22 @@ import type { ImageResourceEditableProps } from "../model/EditorCommand";
 import type { ProjectSnapshotPackage, ProjectSnapshotResource } from "../model/ProjectSnapshot";
 import { pickBrowserFile, pickBrowserFiles } from "../services/BrowserProjectImport";
 import { createStoredZipBlob } from "../services/BrowserProjectStorage";
-import { addDialogBackground, bindModalDialogLifecycle } from "../ui/EditorFormControls";
+import {
+    addDialogBackground,
+    addInspectorLine,
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    createInspectorTextInput,
+    createTimelineComboBox,
+} from "../ui/EditorFormControls";
+import {
+    clampScale9GridDrag,
+    computeImagePreviewLayout,
+    createBitmapFontCharRecord,
+    formatBitmapFontDocument,
+    type Scale9GridInsets,
+} from "../runtime/ResourceEditorHelpers";
+import { requestNestedEditorConfirm } from "./EditorDialogs";
 
 export type ResourceEditorContext = {
     resource: ProjectSnapshotResource | null;
@@ -166,27 +181,149 @@ export function showImageEditor(options: ResourceEditorContext): void {
         && sourceWithinPixelLimit,
     );
     const cutAlpha = content.getChild("cutAlpha").asButton;
-    const disableTrim = content.getChild("disableTrim");
-    disableTrim.enabled = false;
-    disableTrim.tooltips = "Disable Trim is read-only in this editor version.";
+    const disableTrim = content.getChild("disableTrim").asButton;
+    disableTrim.enabled = true;
+    disableTrim.selected = current.disableTrim === true;
+    disableTrim.tooltips = "Keep transparent edge pixels instead of trimming this image during atlas packing.";
 
     let previewUrl = "";
     let preview: fgui.GLoader | null = null;
+    const previewHost = content.getChild("imageContainer").asCom;
+    const zoomController = content.getController("c2");
+    const previewCanvas = new fgui.GComponent();
+    previewCanvas.name = "imagePreviewCanvas";
+    previewCanvas.setSize(previewHost.width, previewHost.height);
+    previewHost.addChild(previewCanvas);
     if (liveResource.sourceBytes instanceof Uint8Array) {
         previewUrl = URL.createObjectURL(new Blob(
             [new Uint8Array(liveResource.sourceBytes)],
             { type: detectImageMimeType(liveResource.sourceBytes) },
         ));
-        const previewHost = content.getChild("imageContainer").asCom;
         preview = new fgui.GLoader();
         preview.name = "imageResourcePreview";
-        preview.setSize(previewHost.width, previewHost.height);
-        preview.fill = fgui.LoaderFillType.Scale;
-        preview.shrinkOnly = true;
+        preview.fill = fgui.LoaderFillType.ScaleFree;
+        preview.shrinkOnly = false;
         preview.touchable = false;
         preview.url = previewUrl;
-        previewHost.addChild(preview);
+        previewCanvas.addChild(preview);
     }
+
+    type Scale9Edge = "top" | "bottom" | "left" | "right";
+    const guideHandles: Record<Scale9Edge, { host: fgui.GComponent; line: fgui.GGraph }> = {
+        top: createScale9Guide("scale9GuideTop", true),
+        bottom: createScale9Guide("scale9GuideBottom", true),
+        left: createScale9Guide("scale9GuideLeft", false),
+        right: createScale9Guide("scale9GuideRight", false),
+    };
+    for (const edge of ["top", "bottom", "left", "right"] as const) {
+        previewCanvas.addChild(guideHandles[edge].host);
+    }
+
+    let currentLayout = computeImagePreviewLayout(previewHost.width, previewHost.height, Math.max(1, width), Math.max(1, height), zoomController ? zoomController.selectedIndex : 0);
+    let draggingEdge: Scale9Edge | null = null;
+    const readInsetsFromInputs = (): Scale9GridInsets => ({
+        top: Math.max(0, Math.round(Number(grid0.title.trim()) || 0)),
+        bottom: Math.max(0, Math.round(Number(grid1.title.trim()) || 0)),
+        left: Math.max(0, Math.round(Number(grid2.title.trim()) || 0)),
+        right: Math.max(0, Math.round(Number(grid3.title.trim()) || 0)),
+    });
+    const writeInsetsToInputs = (insets: Scale9GridInsets): void => {
+        grid0.title = String(insets.top);
+        grid1.title = String(insets.bottom);
+        grid2.title = String(insets.left);
+        grid3.title = String(insets.right);
+    };
+    const renderPreviewAndGuides = (): void => {
+        const zoomIndex = zoomController ? zoomController.selectedIndex : 0;
+        currentLayout = computeImagePreviewLayout(
+            previewHost.width,
+            previewHost.height,
+            Math.max(1, width),
+            Math.max(1, height),
+            zoomIndex,
+        );
+        previewCanvas.setSize(currentLayout.canvasWidth, currentLayout.canvasHeight);
+        if (preview) {
+            preview.setXY(currentLayout.offsetX, currentLayout.offsetY);
+            preview.setSize(currentLayout.drawWidth, currentLayout.drawHeight);
+        }
+        const showGuides = scaleController.selectedIndex === 1 && width > 1 && height > 1;
+        const insets = readInsetsFromInputs();
+        const clampedTop = Math.max(0, Math.min(height, insets.top));
+        const clampedBottom = Math.max(0, Math.min(height, insets.bottom));
+        const clampedLeft = Math.max(0, Math.min(width, insets.left));
+        const clampedRight = Math.max(0, Math.min(width, insets.right));
+        const topY = currentLayout.offsetY + Math.round(clampedTop * currentLayout.scale);
+        const bottomY = currentLayout.offsetY + Math.round((height - clampedBottom) * currentLayout.scale);
+        const leftX = currentLayout.offsetX + Math.round(clampedLeft * currentLayout.scale);
+        const rightX = currentLayout.offsetX + Math.round((width - clampedRight) * currentLayout.scale);
+
+        const placeHorizontal = (edge: "top" | "bottom", y: number): void => {
+            const handle = guideHandles[edge];
+            handle.host.visible = showGuides;
+            handle.host.setXY(currentLayout.offsetX, y - 5);
+            handle.host.setSize(currentLayout.drawWidth, 10);
+            handle.line.setXY(0, 4);
+            handle.line.setSize(currentLayout.drawWidth, 2);
+            handle.line.fillColor = draggingEdge === edge ? "#ffde59" : "#33d6ff";
+        };
+        const placeVertical = (edge: "left" | "right", x: number): void => {
+            const handle = guideHandles[edge];
+            handle.host.visible = showGuides;
+            handle.host.setXY(x - 5, currentLayout.offsetY);
+            handle.host.setSize(10, currentLayout.drawHeight);
+            handle.line.setXY(4, 0);
+            handle.line.setSize(2, currentLayout.drawHeight);
+            handle.line.fillColor = draggingEdge === edge ? "#ffde59" : "#33d6ff";
+        };
+        placeHorizontal("top", topY);
+        placeHorizontal("bottom", bottomY);
+        placeVertical("left", leftX);
+        placeVertical("right", rightX);
+        options.setDebugAttribute(
+            "data-fairy-editor-image-zoom",
+            `${["fit", "100%", "200%", "400%"][zoomIndex] || "fit"}:${currentLayout.drawWidth}x${currentLayout.drawHeight}`,
+        );
+        if (showGuides) {
+            options.setDebugAttribute(
+                "data-fairy-editor-image-scale9-guide",
+                `${clampedLeft},${clampedTop},${Math.max(0, width - clampedLeft - clampedRight)},${Math.max(0, height - clampedTop - clampedBottom)}`,
+            );
+        }
+    };
+    const onGuideStageMove = (): void => {
+        if (!draggingEdge || disposed || width <= 1 || height <= 1) return;
+        const point = previewCanvas.globalToLocal(Laya.stage.mouseX, Laya.stage.mouseY);
+        const imageCoord = draggingEdge === "left" || draggingEdge === "right"
+            ? (point.x - currentLayout.offsetX) / currentLayout.scale
+            : (point.y - currentLayout.offsetY) / currentLayout.scale;
+        const next = clampScale9GridDrag(draggingEdge, imageCoord, readInsetsFromInputs(), width, height);
+        writeInsetsToInputs(next);
+        renderPreviewAndGuides();
+    };
+    const stopGuideDrag = (): void => {
+        if (!draggingEdge) return;
+        draggingEdge = null;
+        Laya.stage.off(Laya.Event.MOUSE_MOVE, options.eventOwner, onGuideStageMove);
+        Laya.stage.off(Laya.Event.MOUSE_UP, options.eventOwner, stopGuideDrag);
+        renderPreviewAndGuides();
+    };
+    for (const edge of ["top", "bottom", "left", "right"] as const) {
+        guideHandles[edge].host.on(Laya.Event.MOUSE_DOWN, options.eventOwner, (event?: Laya.Event) => {
+            event?.stopPropagation?.();
+            if (scaleController.selectedIndex !== 1 || width <= 1 || height <= 1) return;
+            draggingEdge = edge;
+            renderPreviewAndGuides();
+            Laya.stage.on(Laya.Event.MOUSE_MOVE, options.eventOwner, onGuideStageMove);
+            Laya.stage.on(Laya.Event.MOUSE_UP, options.eventOwner, stopGuideDrag);
+        });
+    }
+    for (const gridField of [grid0, grid1, grid2, grid3]) {
+        const textField = gridField.getTextField();
+        textField?.on(Laya.Event.INPUT, options.eventOwner, renderPreviewAndGuides);
+        textField?.on(Laya.Event.BLUR, options.eventOwner, renderPreviewAndGuides);
+    }
+    zoomController?.on(fgui.Events.STATE_CHANGED, options.eventOwner, renderPreviewAndGuides);
 
     let busy = false;
     let disposed = false;
@@ -211,6 +348,7 @@ export function showImageEditor(options: ResourceEditorContext): void {
             quality: customQuality,
             smoothing: smoothing.selected,
             duplicatePadding: duplicatePadding.selected,
+            ...(disableTrim.selected ? { disableTrim: true } : {}),
             scaleOption,
             scale9Grid: scaleOption === 1
                 ? [left, top, width - left - right, height - top - bottom]
@@ -224,6 +362,7 @@ export function showImageEditor(options: ResourceEditorContext): void {
         && left.quality === right.quality
         && left.smoothing === right.smoothing
         && left.duplicatePadding === right.duplicatePadding
+        && Boolean(left.disableTrim) === Boolean(right.disableTrim)
         && left.scaleOption === right.scaleOption
         && left.tileGridIndice === right.tileGridIndice
         && JSON.stringify(left.scale9Grid) === JSON.stringify(right.scale9Grid)
@@ -241,8 +380,12 @@ export function showImageEditor(options: ResourceEditorContext): void {
                 ? "Alpha crop is disabled for scale9 and tiled images. Apply None before cropping."
                 : "Alpha crop requires a hydrated PNG within the browser byte and pixel limits.";
     };
-    scaleController.on(fgui.Events.STATE_CHANGED, options.eventOwner, refreshCutAlphaState);
+    scaleController.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+        refreshCutAlphaState();
+        renderPreviewAndGuides();
+    });
     refreshCutAlphaState();
+    renderPreviewAndGuides();
     const apply = async (close: boolean): Promise<void> => {
         if (busy || disposed) return;
         busy = true;
@@ -457,6 +600,7 @@ export function showImageEditor(options: ResourceEditorContext): void {
         setActiveDialog: options.setActiveDialog,
         onDispose: () => {
             disposed = true;
+            stopGuideDrag();
             if (preview) preview.url = "";
             if (previewUrl) {
                 releaseLayaObjectUrl(previewUrl);
@@ -569,10 +713,6 @@ export function showFontEditor(options: ResourceEditorContext): void {
         return;
     }
     const font = parseBitmapFont(source);
-    if (font.chars.length === 0) {
-        options.setStatus("Font editor unavailable: the FNT file has no character records.");
-        return;
-    }
 
     options.getActiveDialog()?.dispose();
     const dialog = new fgui.Window();
@@ -586,7 +726,7 @@ export function showFontEditor(options: ResourceEditorContext): void {
 
     const list = content.getChild("list").asList;
     list.removeChildrenToPool();
-    for (const character of font.chars) {
+    const appendFontCharRow = (character: BitmapFontChar): void => {
         const row = list.addItemFromPool().asCom;
         row.data = character;
         row.getChild("res").text = character.imageId
@@ -599,6 +739,9 @@ export function showFontEditor(options: ResourceEditorContext): void {
         row.getChild("xoffset").text = String(character.xoffset);
         row.getChild("yoffset").text = String(character.yoffset);
         row.getChild("xadvance").text = String(character.xadvance);
+    };
+    for (const character of font.chars) {
+        appendFontCharRow(character);
     }
 
     const size = content.getChild("size").asLabel;
@@ -624,11 +767,96 @@ export function showFontEditor(options: ResourceEditorContext): void {
     content.getChild("fontTexture").enabled = false;
     const preview = new fgui.GLoader();
     const previewHost = content.getChild("imageContainer").asCom;
+    if (!font.ttf) previewHost.setSize(previewHost.width, Math.min(previewHost.height, 274));
     preview.touchable = false;
     preview.fill = fgui.LoaderFillType.Scale;
     preview.shrinkOnly = true;
     preview.setSize(previewHost.width, previewHost.height);
     previewHost.addChild(preview);
+    let addCharDialog: fgui.Window | null = null;
+    const closeAddCharDialog = (): void => {
+        if (addCharDialog && !addCharDialog.isDisposed) addCharDialog.dispose();
+        addCharDialog = null;
+    };
+    if (!font.ttf) {
+        const addCharButton = createInspectorButton(content, "addFontChar", "添加字符…", 508, 334, 92);
+        addCharButton.tooltips = "将当前资源包中的图片绑定为位图字体字形";
+        addCharButton.onClick(options.eventOwner, () => {
+            const imageResources = selectedPackage.resources.filter((candidate) => candidate.type === "ImageResource");
+            if (imageResources.length === 0) {
+                options.setStatus("当前包没有可用图片资源，请先导入图片再添加字形。");
+                return;
+            }
+            closeAddCharDialog();
+            const childDialog = new fgui.Window();
+            childDialog.modal = true;
+            childDialog.name = "desktopAddFontCharDialog";
+            const childContent = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+            childContent.setSize(380, 236);
+            childDialog.contentPane = childContent;
+            childContent.getChild("frame").asLabel.title = "添加位图字体字形";
+            childContent.getChild("n1").visible = false;
+            childContent.getChild("n2").visible = false;
+            childContent.getChild("n3").visible = false;
+
+            addInspectorLine(childContent, "addFontCharLbl", "字符", 16, 40, 68, "#bdbdbd");
+            const charInput = createInspectorTextInput(childContent, "addFontCharInput", 88, 38, 84, "", true);
+            charInput.promptText = "单字符，如 0";
+            addInspectorLine(childContent, "addFontImgLbl", "图片资源", 16, 72, 68, "#bdbdbd");
+            const imageItems = imageResources.map((candidate) => (
+                candidate.width && candidate.height
+                    ? `${candidate.name || candidate.id} (${candidate.width}×${candidate.height})`
+                    : (candidate.name || candidate.id)
+            ));
+            const imageValues = imageResources.map((candidate) => candidate.id);
+            const imageCombo = createTimelineComboBox(childContent, "addFontImageCombo", 88, 70, 272, imageItems, imageValues, 0);
+            addInspectorLine(childContent, "addFontOffLbl", "偏移 X/Y", 16, 106, 68, "#bdbdbd");
+            const xOffInput = createInspectorTextInput(childContent, "addFontXOffInput", 88, 104, 72, "0", true);
+            const yOffInput = createInspectorTextInput(childContent, "addFontYOffInput", 172, 104, 72, "0", true);
+            addInspectorLine(childContent, "addFontAdvLbl", "占位宽度", 16, 138, 68, "#bdbdbd");
+            const firstWidth = imageResources[0]?.width || font.xadvance || 0;
+            const advInput = createInspectorTextInput(childContent, "addFontAdvInput", 88, 136, 96, String(firstWidth), true);
+            const errorLine = addInspectorLine(childContent, "addFontCharError", "", 16, 168, 348, "#ff9b9b");
+            imageCombo.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+                const picked = imageResources.find((candidate) => candidate.id === imageCombo.value);
+                if (picked?.width) advInput.text = String(picked.width);
+            });
+            const okButton = createInspectorButton(childContent, "addFontCharOk", "添加", 198, 196, 76);
+            const cancelButton = createInspectorButton(childContent, "addFontCharCancel", "取消", 284, 196, 76);
+            const childLifecycle = bindModalDialogLifecycle(childDialog, {
+                eventOwner: options.eventOwner,
+                onDispose: () => {
+                    if (addCharDialog === childDialog) addCharDialog = null;
+                },
+            });
+            okButton.onClick(options.eventOwner, () => {
+                const parsed = createBitmapFontCharRecord(
+                    charInput.text,
+                    imageCombo.value,
+                    Number(advInput.text.trim() || "0"),
+                    Number(xOffInput.text.trim() || "0"),
+                    Number(yOffInput.text.trim() || "0"),
+                );
+                if (!parsed.ok) {
+                    errorLine.text = parsed.message;
+                    return;
+                }
+                appendFontCharRow(parsed.record);
+                list.selectedIndex = list.numChildren - 1;
+                showPreview(findResource(options.getWorkingProject(), {
+                    packageId: selectedPackage.id,
+                    resourceId: parsed.record.imageId,
+                }));
+                options.setDebugAttribute("data-fairy-editor-font-char-added", `${parsed.record.id}:${parsed.record.imageId}`);
+                childLifecycle.close();
+            });
+            cancelButton.onClick(options.eventOwner, childLifecycle.close);
+            addCharDialog = childDialog;
+            childDialog.show();
+            childDialog.centerOn(fgui.GRoot.inst, true);
+            charInput.requestFocus();
+        });
+    }
     let previewUrl = "";
     const showPreview = (candidate: ReturnType<typeof findResource>): void => {
         preview.url = "";
@@ -688,7 +916,7 @@ export function showFontEditor(options: ResourceEditorContext): void {
             const fontSize = readInteger(size.title, "Font size");
             const defaultAdvance = readInteger(xadvance.title, "Default advance");
             if (fontSize === null || defaultAdvance === null) return;
-            const charLines: string[] = [];
+            const charRecords: BitmapFontChar[] = [];
             for (let index = 0; index < list.numChildren; index += 1) {
                 const row = list.getChildAt(index).asCom;
                 const original = row.data as BitmapFontChar;
@@ -696,20 +924,24 @@ export function showFontEditor(options: ResourceEditorContext): void {
                 const xoffsetValue = readInteger(row.getChild("xoffset").text, "X offset");
                 const yoffsetValue = readInteger(row.getChild("yoffset").text, "Y offset");
                 const advanceValue = readInteger(row.getChild("xadvance").text, "Character advance");
-                if (!character || xoffsetValue === null || yoffsetValue === null || advanceValue === null) return;
-                charLines.push(
-                    `char id=${character.codePointAt(0)} img=${original.imageId}`
-                    + ` xoffset=${xoffsetValue} yoffset=${yoffsetValue} xadvance=${advanceValue}`,
-                );
+                const codePoint = character ? character.codePointAt(0) : undefined;
+                if (!codePoint || xoffsetValue === null || yoffsetValue === null || advanceValue === null) return;
+                charRecords.push({
+                    id: codePoint,
+                    imageId: original.imageId,
+                    xoffset: xoffsetValue,
+                    yoffset: yoffsetValue,
+                    xadvance: advanceValue,
+                });
             }
-            nextSource = [
-                `info creator=UIBuilder${fontSize ? ` size=${fontSize}` : ""}`
-                    + `${resizable.selected ? " resizable=true" : ""}`
-                    + `${colored.selected ? " colored=true" : ""}`,
-                ...(defaultAdvance ? [`common xadvance=${defaultAdvance}`] : []),
-                ...charLines,
-                "",
-            ].join(source.includes("\r\n") ? "\r\n" : "\n");
+            nextSource = formatBitmapFontDocument({
+                size: fontSize,
+                defaultAdvance,
+                resizable: resizable.selected,
+                colored: colored.selected,
+                chars: charRecords,
+                lineEnding: source.includes("\r\n") ? "\r\n" : "\n",
+            });
         }
         if (nextSource === source) {
             options.setStatus("Font properties are unchanged.");
@@ -739,6 +971,7 @@ export function showFontEditor(options: ResourceEditorContext): void {
         getActiveDialog: options.getActiveDialog,
         setActiveDialog: options.setActiveDialog,
         onDispose: () => {
+            closeAddCharDialog();
             preview.url = "";
             if (previewUrl) {
                 releaseLayaObjectUrl(previewUrl);
@@ -957,14 +1190,19 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
             frameDelays: [...frameDelays],
         };
     };
-    const confirmFrameCountChange = (nextFrameCount: number): boolean => {
+    const confirmFrameCountChange = async (nextFrameCount: number): Promise<boolean> => {
         if (nextFrameCount === frameDelays.length) return true;
         const detail = nextFrameCount > frameDelays.length
             ? `${nextFrameCount - frameDelays.length} new frame delay(s) will start at 0.`
             : `${frameDelays.length - nextFrameCount} trailing frame delay(s) will be removed.`;
-        return window.confirm(
+        return requestNestedEditorConfirm(
+            { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+            "desktopMovieClipReplaceConfirmDialog",
+            "Replace MovieClip frames",
             `Replace ${frameDelays.length} MovieClip frames with ${nextFrameCount}?\n\n`
             + `Existing delays are preserved by frame index. ${detail}`,
+            "Replace",
+            "Cancel",
         );
     };
     const applyReplacement = async (
@@ -1030,10 +1268,11 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
                     frames.push(prepared);
                 }
                 if (cleaned) return;
-                if (!confirmFrameCountChange(frames.length)) {
-                    options.setStatus("MovieClip frame replacement cancelled.");
+                if (!await confirmFrameCountChange(frames.length)) {
+                    if (!cleaned) options.setStatus("MovieClip frame replacement cancelled.");
                     return;
                 }
+                if (cleaned) return;
                 await applyReplacement(
                     prepareReplaceMovieClipResource(
                         options.getWorkingProject(),
@@ -1094,10 +1333,11 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
                     throw new Error(`Sprite Sheet must contain 1 to ${MAX_MOVIECLIP_FRAME_COUNT} frames.`);
                 }
                 if (cleaned) return;
-                if (!confirmFrameCountChange(parsed.frames.length)) {
-                    options.setStatus("MovieClip Sprite Sheet replacement cancelled.");
+                if (!await confirmFrameCountChange(parsed.frames.length)) {
+                    if (!cleaned) options.setStatus("MovieClip Sprite Sheet replacement cancelled.");
                     return;
                 }
+                if (cleaned) return;
                 const frames = await prepareMovieClipSpriteSheetFrames(images[0], parsed.frames, () => cleaned);
                 if (cleaned) return;
                 await applyReplacement(
@@ -1193,6 +1433,24 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
         `${resource.id}:${movieClip.frames.length}:cropped=${croppedCount}`,
     );
     options.setStatus(`Editing MovieClip ${resource.name || resource.id}.`);
+}
+
+function createScale9Guide(name: string, horizontal: boolean): { host: fgui.GComponent; line: fgui.GGraph } {
+    const host = new fgui.GComponent();
+    host.name = name;
+    host.opaque = true;
+    host.tooltips = horizontal ? "拖动调整水平九宫格分割线" : "拖动调整垂直九宫格分割线";
+    const hitArea = new fgui.GGraph();
+    hitArea.name = `${name}_hit`;
+    hitArea.drawRect(0, "#00000000", "#01000000");
+    hitArea.addRelation(host, fgui.RelationType.Size);
+    host.addChild(hitArea);
+    const line = new fgui.GGraph();
+    line.name = `${name}_line`;
+    line.touchable = false;
+    line.drawRect(0, "#00000000", "#33d6ff");
+    host.addChild(line);
+    return { host, line };
 }
 
 function detectImageMimeType(bytes: Uint8Array): string {
