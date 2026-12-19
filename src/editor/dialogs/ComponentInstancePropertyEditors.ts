@@ -1,3 +1,4 @@
+import { findComponent } from "../commands/AuthoringTransactionSupport";
 import type {
     ComponentControllerPageOverride,
     ComponentCustomPropertyDefinition,
@@ -6,7 +7,11 @@ import type {
     ComponentInstanceEditableProperties,
 } from "../model/EditorCommand";
 import {
+    addDialogBackground,
     addInspectorLine,
+    bindDropdownPickerButton,
+    bindFontSizePresetButton,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
     openBrowserColorPicker,
@@ -83,13 +88,13 @@ export function showComponentCustomPropertyValuesEditor(
     content.addChild(panel);
 
     const buttonY = contentHeight - 36;
-    const applyButton = createInspectorButton(content, "componentCustomPropertiesApply", "Apply", 20, buttonY, 80);
+    const applyButton = createInspectorButton(content, "componentCustomPropertiesApply", "应用", 20, buttonY, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, buttonY);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, buttonY);
     closeButton.setSize(80, 22);
     content.setChildIndex(applyButton, content.numChildren - 1);
@@ -247,6 +252,21 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         }
     };
 
+    const pickerDisposers: Array<() => void> = [];
+    const ownerComponent = findComponent(options.getWorkingProject(), selector);
+    const getControllerOptions = () => (ownerComponent?.controllers || [])
+        .map((controller) => String(controller?.name || ""))
+        .filter(Boolean)
+        .map((name) => ({ label: name, value: name }));
+    const getControllerPageOptions = (controllerName: string) => {
+        const controller = (ownerComponent?.controllers || [])
+            .find((candidate) => String(candidate?.name || "") === controllerName);
+        return (controller?.pages || []).map((page, index) => ({
+            label: `${page.id || index}: ${page.name || `第 ${index + 1} 页`}`,
+            value: String(page.id ?? index),
+        }));
+    };
+
     switch (initial.extensionType) {
         case "Button":
             panel.getChild("selected").asButton.selected = initial.checked;
@@ -256,6 +276,10 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             bindTitleColor(initial.titleColor || "", 168, 100, 96);
             panel.getChild("titleFontSizeSet").asButton.selected = initial.titleFontSize > 0;
             setLabel("titleFontSize", initial.titleFontSize || 12);
+            pickerDisposers.push(bindFontSizePresetButton(panel.getChild("titleFontSize"), {
+                eventOwner: options.eventOwner,
+                onSelect: () => { panel.getChild("titleFontSizeSet").asButton.selected = true; },
+            }));
             setLabel("icon", initial.icon);
             setLabel("selectedIcon", initial.selectedIcon);
             panel.getChild("soundSet").asButton.selected = Boolean(initial.sound);
@@ -263,6 +287,23 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             setLabel("volume", initial.soundVolumeScale * 100);
             setLabel("controller", initial.controller);
             setLabel("page", initial.page);
+            pickerDisposers.push(bindDropdownPickerButton(panel.getChild("controller"), {
+                eventOwner: options.eventOwner,
+                getOptions: getControllerOptions,
+                getValue: () => label("controller").title.trim(),
+                onSelect: (value) => {
+                    label("controller").title = value;
+                    if (!value) label("page").title = "";
+                },
+                tooltips: "选择关联控制器",
+            }));
+            pickerDisposers.push(bindDropdownPickerButton(panel.getChild("page"), {
+                eventOwner: options.eventOwner,
+                getOptions: () => getControllerPageOptions(label("controller").title.trim()),
+                getValue: () => label("page").title.trim(),
+                onSelect: (value) => { label("page").title = value; },
+                tooltips: "选择关联控制器页面",
+            }));
             break;
         case "Label":
             setLabel("title", initial.title);
@@ -270,11 +311,15 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             bindTitleColor(initial.titleColor || "", 166, 50, 98);
             panel.getChild("titleFontSizeSet").asButton.selected = initial.titleFontSize > 0;
             setLabel("titleFontSize", initial.titleFontSize || 12);
+            pickerDisposers.push(bindFontSizePresetButton(panel.getChild("titleFontSize"), {
+                eventOwner: options.eventOwner,
+                onSelect: () => { panel.getChild("titleFontSizeSet").asButton.selected = true; },
+            }));
             setLabel("icon", initial.icon);
             panel.getChild("inputEdit").visible = false;
             setLabel("sound", initial.sound);
             setLabel("volume", initial.soundVolumeScale * 100);
-            addInspectorLine(content, "componentInstancePromptLabel", "Prompt", 20, panel.y + panel.height + 4, 55, "#bdbdbd");
+            addInspectorLine(content, "componentInstancePromptLabel", "提示文本", 20, panel.y + panel.height + 4, 55, "#bdbdbd");
             promptInput = createInspectorTextInput(
                 content,
                 "componentInstancePrompt",
@@ -291,13 +336,20 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
             bindTitleColor(initial.titleColor || "", 196, 48, 68);
             const direction = panel.getChild("direction").asComboBox;
-            direction.items = ["Auto", "Down", "Up"];
+            direction.items = ["自动", "向下", "向上"];
             direction.values = ["0", "1", "2"];
             direction.selectedIndex = initial.popupDirection;
             setLabel("sound", initial.sound);
             setLabel("volume", initial.soundVolumeScale * 100);
             setLabel("visibleItemCount", initial.visibleItemCount);
             setLabel("selectionController", initial.selectionController);
+            pickerDisposers.push(bindDropdownPickerButton(panel.getChild("selectionController"), {
+                eventOwner: options.eventOwner,
+                getOptions: getControllerOptions,
+                getValue: () => label("selectionController").title.trim(),
+                onSelect: (value) => { label("selectionController").title = value; },
+                tooltips: "选择联动控制器",
+            }));
             panel.getChild("n77").asButton.onClick(options.eventOwner, () => {
                 showComponentInstanceComboItemsEditor(options, comboItems, (items) => {
                     comboItems = items;
@@ -322,14 +374,15 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             break;
     }
 
+    addDialogBackground(content);
     const buttonY = contentHeight - 36;
-    const applyButton = createInspectorButton(content, "componentInstanceApply", "Apply", 20, buttonY, 80);
+    const applyButton = createInspectorButton(content, "componentInstanceApply", "应用", 20, buttonY, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, buttonY);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, buttonY);
     closeButton.setSize(80, 22);
     content.setChildIndex(applyButton, content.numChildren - 1);
@@ -519,16 +572,22 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             busy = false;
         }
     };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        closeColorPicker?.();
-        closeColorPicker = null;
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            closeColorPicker?.();
+            closeColorPicker = null;
+            for (const dispose of pickerDisposers) dispose();
+            pickerDisposers.length = 0;
+        },
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
-        options.setStatus(`${initial.extensionType} instance properties edit cancelled.`);
-        dialog.dispose();
+        options.setStatus(`已取消编辑 ${initial.extensionType} 实例属性。`);
+        lifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();

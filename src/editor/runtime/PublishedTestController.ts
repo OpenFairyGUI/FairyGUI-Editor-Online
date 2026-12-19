@@ -47,6 +47,7 @@ export class PublishedTestController {
         screenMatch: "",
     };
     private previewOriginalSize = { width: 1, height: 1 };
+    private zoomMultiplier = 1;
     private debugMenu: fgui.PopupMenu | null = null;
     private tooltipsVisible = false;
     private active = false;
@@ -64,30 +65,49 @@ export class PublishedTestController {
         return this.active;
     }
 
+    getZoom(): number {
+        return this.zoomMultiplier;
+    }
+
+    setZoom(zoom: number): void {
+        const next = Math.max(0.25, Math.min(8, Number.isFinite(zoom) && zoom > 0 ? zoom : 1));
+        this.zoomMultiplier = next;
+        if (this.active) this.layoutPreview();
+    }
+
+    playTransition(transitionName: string): boolean {
+        const transition = this.previewRoot?.getTransition(transitionName);
+        if (!transition) return false;
+        transition.play();
+        this.context.setDebugAttribute("data-fairy-editor-test-transition", transitionName);
+        this.context.setStatus(`已在运行测试中播放动效：${transitionName}。`);
+        return true;
+    }
+
     start(): void {
         const pkg = this.context.getSelectedPackage();
         const component = this.context.getSelectedComponent();
         if (!pkg || !component) {
-            this.context.setStatus("Runtime test unavailable: open a component first.");
+            this.context.setStatus("无法启动运行测试：请先打开一个组件。");
             return;
         }
         if (this.context.isDirty()) {
-            this.context.setStatus("Runtime test blocked: Save and Publish the current authoring changes first.");
+            this.context.setStatus("运行测试已阻止：请先保存并发布当前编辑更改。");
             return;
         }
         if (this.context.requiresRuntimePublish()) {
-            this.context.setStatus("Runtime test blocked: Publish the saved workspace first.");
+            this.context.setStatus("运行测试已阻止：请先发布已保存的工作区。");
             return;
         }
         if (!fgui.UIPackage.getByName(pkg.name)) {
-            this.context.setStatus(`Runtime test unavailable: published package ${pkg.name} is not loaded.`);
+            this.context.setStatus(`无法启动运行测试：已发布资源包 ${pkg.name} 尚未加载。`);
             return;
         }
 
         const created = fgui.UIPackage.createObject(pkg.name, component.name);
         if (!created?.asCom) {
             created?.dispose();
-            this.context.setStatus(`Runtime test unavailable: ${pkg.name}/${component.name} is not a published component.`);
+            this.context.setStatus(`无法启动运行测试：${pkg.name}/${component.name} 不是已发布的组件。`);
             return;
         }
 
@@ -109,7 +129,7 @@ export class PublishedTestController {
         this.context.setDebugAttribute("data-fairy-editor-test-mode", "running");
         this.context.setDebugAttribute("data-fairy-editor-test-component", `${pkg.id}/${component.id}`);
         this.context.setDebugAttribute("data-fairy-editor-test-runtime", "published");
-        this.context.setStatus(`Runtime test started: ${pkg.name}/${component.name}. F5 reloads; Escape exits.`);
+        this.context.setStatus(`运行测试已启动：${pkg.name}/${component.name}（F5 重载，Esc 退出）。`);
     }
 
     reload(): void {
@@ -127,7 +147,7 @@ export class PublishedTestController {
         this.context.setDebugAttribute("data-fairy-editor-test-component", "");
         this.context.setDebugAttribute("data-fairy-editor-test-runtime", "");
         this.context.setDebugAttribute("data-fairy-editor-test-viewport", "");
-        if (updateStatus) this.context.setStatus("Runtime test stopped.");
+        if (updateStatus) this.context.setStatus("已退出运行测试。");
     }
 
     layout(): void {
@@ -161,7 +181,10 @@ export class PublishedTestController {
         controllerList.selectionMode = fgui.ListSelectionMode.None;
         controllerList.layout = fgui.ListLayoutType.SingleRow;
         controllerList.columnGap = 2;
-        this.view.getChild("contentScaler").tooltips = "Open Project Settings for adaptation settings.";
+        this.view.getChild("contentScaler").tooltips = "打开项目设置以配置屏幕适配与设计分辨率";
+        this.view.getChild("adaptation").tooltips = "启用/关闭屏幕适配缩放";
+        this.view.getChild("landscape").tooltips = "横屏方向";
+        this.view.getChild("portrait").tooltips = "竖屏方向";
         this.loadViewportState();
     }
 
@@ -229,14 +252,14 @@ export class PublishedTestController {
         }
         for (const transition of inspection?.transitions || []) {
             const item = list.addItemFromPool().asButton;
-            this.setControllerItemTitle(item, `Play ${transition.name}`);
+            this.setControllerItemTitle(item, `播放 ${transition.name}`);
             item.data = { kind: "transition", name: transition.name } satisfies PublishedTestItemData;
         }
         const popup = list.addItemFromPool().asButton;
-        this.setControllerItemTitle(popup, "Popup");
+        this.setControllerItemTitle(popup, "弹出菜单");
         popup.data = { kind: "popup" } satisfies PublishedTestItemData;
         const tooltips = list.addItemFromPool().asButton;
-        this.setControllerItemTitle(tooltips, "Tooltips");
+        this.setControllerItemTitle(tooltips, "提示框");
         tooltips.data = { kind: "tooltips" } satisfies PublishedTestItemData;
         fitSingleRowButtons(list);
         list.visible = true;
@@ -252,15 +275,13 @@ export class PublishedTestController {
             const controller = this.previewRoot?.getController(data.name);
             if (!controller || data.pageCount === 0) return;
             controller.selectedIndex = (controller.selectedIndex + 1) % data.pageCount;
-            this.setControllerItemTitle(itemObject.asButton, `${data.name}: Page ${controller.selectedIndex + 1}`);
+            this.setControllerItemTitle(itemObject.asButton, `${data.name}: 第 ${controller.selectedIndex + 1} 页`);
             fitSingleRowButtons(itemObject.parent.asList);
             this.context.setDebugAttribute("data-fairy-editor-test-controller", `${data.name}:${controller.selectedIndex}`);
             return;
         }
         if (data?.kind === "transition") {
-            this.previewRoot?.getTransition(data.name)?.play();
-            this.context.setDebugAttribute("data-fairy-editor-test-transition", data.name);
-            this.context.setStatus(`Runtime test transition played: ${data.name}.`);
+            this.playTransition(data.name);
             return;
         }
         if (data?.kind === "popup") {
@@ -282,11 +303,12 @@ export class PublishedTestController {
         );
         root.setScale(1, 1);
         root.setSize(viewport.contentWidth, viewport.contentHeight);
-        const renderScale = Math.min(
+        const fitScale = Math.min(
             1,
             Math.max(1, this.container.width - 24) / viewport.viewportWidth,
             Math.max(1, this.container.height - 24) / viewport.viewportHeight,
         );
+        const renderScale = Math.max(0.1, fitScale * this.zoomMultiplier);
         const viewportWidth = Math.max(1, Math.floor(viewport.viewportWidth * renderScale));
         const viewportHeight = Math.max(1, Math.floor(viewport.viewportHeight * renderScale));
         this.viewportHost.setSize(viewportWidth, viewportHeight);
@@ -328,7 +350,7 @@ export class PublishedTestController {
         this.view.getChild("screenMatch").tooltips = this.view.getChild("screenMatch").asComboBox.text;
         this.saveViewportState();
         this.layoutPreview();
-        this.context.setStatus(`Runtime test viewport: ${this.viewportState.deviceName}, ${this.viewportState.orientation}.`);
+        this.context.setStatus(`测试视口：${this.viewportState.deviceName}，${this.viewportState.orientation === "portrait" ? "竖屏" : "横屏"}。`);
     }
 
     private syncViewportControls(): void {
@@ -348,8 +370,8 @@ export class PublishedTestController {
         screenMatch.tooltips = screenMatch.text;
         this.view.getController("orientation").setSelectedIndex(this.viewportState.orientation === "portrait" ? 1 : 0);
         this.view.getChild("contentScaler").tooltips = settings.designResolutionX > 0 && settings.designResolutionY > 0
-            ? `Published design resolution: ${settings.designResolutionX}x${settings.designResolutionY}. Open Project Settings.`
-            : "Published design resolution is unset. Open Project Settings.";
+            ? `设计分辨率：${settings.designResolutionX}×${settings.designResolutionY}（点击打开项目设置）`
+            : "尚未设置设计分辨率（点击打开项目设置）";
     }
 
     private loadViewportState(): void {
@@ -378,26 +400,26 @@ export class PublishedTestController {
     private showPopup(anchor: fgui.GObject): void {
         disposePopupMenu(this.debugMenu);
         const menu = new fgui.PopupMenu();
-        menu.addItem(`Device: ${this.viewportState.deviceName}`);
-        menu.addItem(`Orientation: ${this.viewportState.orientation}`);
-        menu.addItem(`Screen match: ${this.viewportState.screenMatch || "none"}`);
+        menu.addItem(`设备：${this.viewportState.deviceName}`);
+        menu.addItem(`方向：${this.viewportState.orientation === "portrait" ? "竖屏" : "横屏"}`);
+        menu.addItem(`适配模式：${this.viewportState.screenMatch || "无"}`);
         this.debugMenu = menu;
         menu.show(anchor);
         this.context.setDebugAttribute("data-fairy-editor-test-popup", "open");
-        this.context.setStatus("Runtime test popup opened; click outside to dismiss.");
+        this.context.setStatus("已打开测试弹出菜单，点击空白处关闭。");
     }
 
     private toggleTooltips(anchor: fgui.GObject): void {
         this.tooltipsVisible = !this.tooltipsVisible;
         if (this.tooltipsVisible) {
-            fgui.GRoot.inst.showTooltips(`Runtime tooltip: ${this.viewportState.deviceName}`);
+            fgui.GRoot.inst.showTooltips(`运行测试提示：${this.viewportState.deviceName}`);
         } else {
             fgui.GRoot.inst.hideTooltips();
         }
-        this.setControllerItemTitle(anchor.asButton, this.tooltipsVisible ? "Hide Tooltips" : "Tooltips");
+        this.setControllerItemTitle(anchor.asButton, this.tooltipsVisible ? "隐藏提示框" : "提示框");
         fitSingleRowButtons(anchor.parent.asList);
         this.context.setDebugAttribute("data-fairy-editor-test-tooltips", this.tooltipsVisible ? "visible" : "hidden");
-        this.context.setStatus(`Runtime test tooltips ${this.tooltipsVisible ? "shown" : "hidden"}.`);
+        this.context.setStatus(this.tooltipsVisible ? "已显示运行测试提示框。" : "已隐藏运行测试提示框。");
     }
 
     private hideOverlays(): void {

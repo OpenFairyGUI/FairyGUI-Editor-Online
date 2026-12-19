@@ -53,7 +53,7 @@ type ControllerPanelItemData =
     | { kind: "page"; controllerName: string; pageIndex: number; pageId: string; pageLabel: string; pageCount: number }
     | { kind: "edit"; sourceName: string }
     | { kind: "create" }
-    | { kind: "duplicate"; sourceName: string };
+    | { kind: "addMenu"; sourceName: string };
 
 interface ControllerTimelineAuthoringOptions {
     documentView: fgui.GComponent;
@@ -75,7 +75,8 @@ interface ControllerTimelineAuthoringOptions {
     setConsoleVisible: (visible: boolean) => void;
     getLeftDockVisible: () => boolean;
     setLeftDockVisible: (visible: boolean) => void;
-    setLeftTopPanelMode: (mode: "transition") => void;
+    showTransitionPanel: () => void;
+    playTestTransition?: (transitionName: string) => boolean;
     showEditorWorkspace: () => void;
     layout: () => void;
     saveLayout: () => void;
@@ -95,7 +96,9 @@ export class ControllerTimelineAuthoringController {
     private readonly timelinePanel: TimelinePanelController;
     private readonly previewControllerPages = new Map<string, number>();
     private controllerPageMenu: fgui.PopupMenu | null = null;
+    private controllerAddMenu: fgui.PopupMenu | null = null;
     private copiedTimelineItem: TransitionItemModel | null = null;
+    private testModeActive = false;
 
     constructor(private readonly options: ControllerTimelineAuthoringOptions) {
         this.panels = { document: options.documentView };
@@ -133,6 +136,8 @@ export class ControllerTimelineAuthoringController {
     dispose(): void {
         disposePopupMenu(this.controllerPageMenu);
         this.controllerPageMenu = null;
+        disposePopupMenu(this.controllerAddMenu);
+        this.controllerAddMenu = null;
         this.previewControllerPages.clear();
         this.timelinePanel.dispose();
         this.options.documentView.getChild("editingTransBar").offClick(this, this.onEditingTransitionBarClick);
@@ -155,6 +160,17 @@ export class ControllerTimelineAuthoringController {
     getSelectedTimelineItemIndex(): number { return this.timelinePanel.getSelectedItemIndex(); }
     setSelectedTimelineItemIndex(index: number): void { this.timelinePanel.setSelectedItemIndex(index); }
     setKeyboardActive(active: boolean): void { this.timelinePanel.setKeyboardActive(active); }
+    stopPlaybackAndClearOverrides(): void {
+        this.timelinePanel.stopPlayback(true);
+        this.timelinePanel.setKeyboardActive(false);
+        const selector = this.getSelectedComponentSelector();
+        this.runtimePreview.setPreviewTransitionOverrides(selector?.componentResourceId || "", null);
+    }
+    setTestMode(active: boolean): void {
+        this.testModeActive = active;
+        this.transitionListView.getController("testMode").selectedIndex = active ? 1 : 0;
+        this.populateTransitionList();
+    }
     fitLayout(): void {
         fitSingleRowButtons(this.options.documentView.getChild("controllerPanel").asCom.getChild("list").asList);
     }
@@ -165,7 +181,6 @@ export class ControllerTimelineAuthoringController {
     private set consoleVisible(visible: boolean) { this.options.setConsoleVisible(visible); }
     private get leftDockVisible(): boolean { return this.options.getLeftDockVisible(); }
     private set leftDockVisible(visible: boolean) { this.options.setLeftDockVisible(visible); }
-    private set leftTopPanelMode(mode: "transition") { this.options.setLeftTopPanelMode(mode); }
     private getSelectedComponentSelector(): EditorComponentSelector | null {
         return this.options.getSelectedComponentSelector();
     }
@@ -260,14 +275,14 @@ export class ControllerTimelineAuthoringController {
 
         const sourceName = this.selectedControllerName || controllers[0]?.name || "";
         const add = list.addItemFromPool().asButton;
-        sizeButtonToTitle(add, controllers.length > 0 ? "+ 复制控制器" : "+ 控制器", 82);
+        sizeButtonToTitle(add, "+ 控制器", 72);
         add.setSize(add.width, 23);
         add.enabled = liveSession && Boolean(selector);
         add.tooltips = controllers.length > 0
-            ? "复制当前控制器。"
-            : "创建包含两个页面的控制器。";
+            ? "新建空白控制器，或复制当前控制器。"
+            : "创建包含两个页面的新控制器。";
         add.data = sourceName
-            ? { kind: "duplicate", sourceName } satisfies ControllerPanelItemData
+            ? { kind: "addMenu", sourceName } satisfies ControllerPanelItemData
             : { kind: "create" } satisfies ControllerPanelItemData;
         add.offClick(this, this.onControllerPanelItemClick);
         add.onClick(this, this.onControllerPanelItemClick, [add]);
@@ -330,7 +345,9 @@ export class ControllerTimelineAuthoringController {
             title.touchable = false;
             item.data = { name: transition.name };
             item.selected = transition.name === this.selectedTransitionName;
-            item.tooltips = "Double-click to edit this transition timeline.";
+            item.tooltips = this.testModeActive
+                ? "双击在运行测试中播放此动效。"
+                : "双击打开此动效的时间轴编辑器。";
             item.off(Laya.Event.DOUBLE_CLICK, this, this.openTransitionFromList);
             item.on(Laya.Event.DOUBLE_CLICK, this, this.openTransitionFromList, [transition.name]);
         }
@@ -349,7 +366,7 @@ export class ControllerTimelineAuthoringController {
         );
         const rename = this.transitionListView.getChild("rename").asButton;
         this.setActionEnabled(rename, liveSession && Boolean(this.selectedTransitionName));
-        rename.tooltips = "Rename this transition and retarget its references.";
+        rename.tooltips = "重命名动效并自动更新引用。";
         this.setDebugAttribute("data-fairy-editor-transition-list-count", String(transitions.length));
         this.setDebugAttribute(
             "data-fairy-editor-transition-list-selection",
@@ -398,7 +415,7 @@ export class ControllerTimelineAuthoringController {
             : this.runtimePreview.playFirstTransition();
         if (result.ok) {
             this.setDebugAttribute("data-fairy-editor-preview-transition", "played");
-            this.setStatus(`Runtime preview transition played: ${result.transitionName}.`);
+            this.setStatus(`已播放运行时动效：${result.transitionName}。`);
             return;
         }
         if (this.selectedTransitionName && this.timelinePanel.togglePlay()) {
@@ -407,7 +424,7 @@ export class ControllerTimelineAuthoringController {
             return;
         }
         this.setDebugAttribute("data-fairy-editor-preview-transition", "unavailable");
-        this.setStatus("Runtime preview has no published transition to play.");
+        this.setStatus("当前组件没有可播放的动效。");
     }
 
     private applyTimelineScrubPreview(frame: number | null): void {
@@ -471,7 +488,7 @@ export class ControllerTimelineAuthoringController {
             this.leftDockVisible = true;
             this.saveDesktopLayoutState();
         }
-        this.leftTopPanelMode = "transition";
+        this.options.showTransitionPanel();
         this.populateTransitionList();
         this.layout();
     }
@@ -486,6 +503,11 @@ export class ControllerTimelineAuthoringController {
     }
 
     private openTransitionFromList(transitionName: string): void {
+        if (this.testModeActive) {
+            this.selectedTransitionName = transitionName;
+            this.options.playTestTransition?.(transitionName);
+            return;
+        }
         const selector = this.getSelectedComponentSelector();
         const exists = selector && inspectComponent(
             this.liveSessionBridge.getWorkingProject(),
@@ -505,7 +527,7 @@ export class ControllerTimelineAuthoringController {
     private async createTransitionFromList(): Promise<void> {
         const selector = this.getSelectedComponentSelector();
         if (!selector) {
-            this.setStatus("Create transition requires a selected component.");
+            this.setStatus("新建动效需要先打开一个组件。");
             return;
         }
         const preparation = prepareCreateTransition(
@@ -543,13 +565,13 @@ export class ControllerTimelineAuthoringController {
         const transitionName = this.selectedTransitionName;
         if (!selector || !transitionName) return;
         this.setDebugAttribute("data-fairy-editor-transition-list-rename", "open");
-        this.setStatus(`Rename transition ${transitionName}.`);
+        this.setStatus(`正在重命名动效 ${transitionName}。`);
         const renamedValue = await this.authoringDialogs.requestTextInput(
             "desktopRenameTransitionDialog",
-            "Rename transition",
-            `Rename ${transitionName}`,
-            "",
-            "Rename",
+            "重命名动效",
+            `重命名 ${transitionName}`,
+            transitionName,
+            "重命名",
             (value) => {
                 const candidate = prepareRenameTransition(
                     this.liveSessionBridge.getWorkingProject(),
@@ -558,7 +580,7 @@ export class ControllerTimelineAuthoringController {
                     value,
                 );
                 if (candidate.ok === false) {
-                    this.setStatus(`Transition rename unavailable: ${candidate.code}. ${candidate.message}`);
+                    this.setStatus(`无法重命名动效：${candidate.message}`);
                     return candidate.message;
                 }
                 return null;
@@ -566,7 +588,7 @@ export class ControllerTimelineAuthoringController {
         );
         if (renamedValue === null) {
             this.setDebugAttribute("data-fairy-editor-transition-list-rename", "cancelled");
-            this.setStatus("Transition rename cancelled.");
+            this.setStatus("已取消重命名动效。");
             return;
         }
         const preparation = prepareRenameTransition(
@@ -594,17 +616,17 @@ export class ControllerTimelineAuthoringController {
         );
         const preparationIdentity = this.liveSessionBridge.captureSessionIdentity();
         if (preparation.ok === false) {
-            this.setStatus(`Operation unavailable: ${preparation.code}. ${preparation.message}`);
+            this.setStatus(`操作不可用：${preparation.message}`);
             return;
         }
         this.authoringDialogs.showConfirmation(
             "desktopRemoveTransitionConfirmDialog",
-            "Remove transition",
-            `Remove ${this.selectedTransitionName}? This change is undoable before Save.`,
-            "Remove",
+            "删除动效",
+            `确定删除动效“${this.selectedTransitionName}”？保存前可撤销。`,
+            "删除",
             "data-fairy-editor-transition-list-remove-confirmation",
-            "Confirm transition removal.",
-            "Transition removal cancelled.",
+            "请确认删除动效。",
+            "已取消删除动效。",
             () => void this.applyAuthoringPreparation(preparation, preparationIdentity),
         );
     }
@@ -618,12 +640,27 @@ export class ControllerTimelineAuthoringController {
             this.authoringDialogs.showControllerEditor(data.sourceName);
             return;
         }
-        if (data.kind === "duplicate") {
-            void this.applyAuthoringPreparation(prepareAddController(
-                this.liveSessionBridge.getWorkingProject(),
-                selector,
-                data.sourceName,
-            ));
+        if (data.kind === "addMenu") {
+            disposePopupMenu(this.controllerAddMenu);
+            const menu = new fgui.PopupMenu();
+            this.controllerAddMenu = menu;
+            menu.addItem("新建空白控制器", () => {
+                const preparation = prepareCreateController(
+                    this.liveSessionBridge.getWorkingProject(),
+                    selector,
+                );
+                const operation = preparation.ok ? preparation.transaction.operation : null;
+                if (operation?.kind === "addController") this.selectedControllerName = operation.selector.controllerName;
+                void this.applyAuthoringPreparation(preparation);
+            });
+            menu.addItem(`复制当前控制器 (${data.sourceName})`, () => {
+                void this.applyAuthoringPreparation(prepareAddController(
+                    this.liveSessionBridge.getWorkingProject(),
+                    selector,
+                    data.sourceName,
+                ));
+            });
+            menu.show(itemObject);
             return;
         }
         if (data.kind === "create") {

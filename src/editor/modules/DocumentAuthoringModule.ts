@@ -88,6 +88,17 @@ export class EditorDocumentAuthoring {
                 this.close(tab);
                 this.events?.closeDocument(tab, event);
             },
+            closeOtherDocuments: (tab) => {
+                this.activate(tab);
+                this.closeOthers();
+                this.events?.activateDocument(tab);
+            },
+            closeAllDocuments: () => {
+                this.closeAll();
+                const fallback = this.getActiveTab();
+                if (fallback) this.events?.activateDocument(fallback);
+                else this.events?.closeDocument({ packageId: this.packageId, componentId: "" });
+            },
             changeGroupPathDepth: (depth) => {
                 if (this.changeGroupPathDepth(depth)) this.events?.changeGroupPathDepth(depth);
             },
@@ -213,6 +224,7 @@ export class EditorDocumentAuthoring {
             const view = this.viewByDocument.get(getDesktopDocumentTabId(tab)) || { zoom: 1, panX: 0, panY: 0 };
             this.preview.setViewState(view.zoom, view.panX, view.panY);
         }
+        this.syncPreviewScope(snapshot);
         this.persist(snapshot);
         return true;
     }
@@ -586,6 +598,7 @@ export class EditorDocumentAuthoring {
         const path = this.getActiveGroupPath();
         if (!Number.isInteger(targetDepth) || targetDepth < 0 || targetDepth >= path.length) return false;
         this.workspace.setGroupPath(this.getActiveTab(), path.slice(0, targetDepth));
+        this.syncPreviewScope();
         this.clearSelection();
         return true;
     }
@@ -597,6 +610,7 @@ export class EditorDocumentAuthoring {
         const path = this.workspace.getPathForGroup(component, group.id);
         if (path.length === 0) return null;
         this.workspace.setGroupPath(this.getActiveTab(), path);
+        this.syncPreviewScope();
         this.clearSelection();
         return path;
     }
@@ -605,6 +619,7 @@ export class EditorDocumentAuthoring {
         const path = this.getActiveGroupPath();
         if (path.length === 0) return null;
         this.workspace.setGroupPath(this.getActiveTab(), path.slice(0, -1));
+        this.syncPreviewScope();
         this.clearSelection();
         return path[path.length - 1];
     }
@@ -627,13 +642,26 @@ export class EditorDocumentAuthoring {
     }
 
     render(snapshot: EditorProjectSnapshot): void {
-        this.workspace.render(snapshot, this.getActiveTab(snapshot));
+        const dirty = this.session.commandAdapter.getSessionState().dirty;
+        this.workspace.render(snapshot, this.getActiveTab(snapshot), dirty);
+        this.syncPreviewScope(snapshot);
         this.persist(snapshot);
+    }
+
+    syncPreviewScope(snapshot: EditorProjectSnapshot | null = this.session.snapshot): void {
+        const component = this.getSelectedComponent(snapshot);
+        if (!component) {
+            this.preview.setScopedNodeIds(null);
+            return;
+        }
+        const path = this.getActiveGroupPath(component);
+        this.preview.setScopedNodeIds(path.length > 0 ? this.getScopedNodeIds(component) : null);
     }
 
     reset(): void {
         this.workspace.clear();
         this.activeDocument.reset();
+        this.preview.setScopedNodeIds(null);
         this.viewByDocument.clear();
     }
 

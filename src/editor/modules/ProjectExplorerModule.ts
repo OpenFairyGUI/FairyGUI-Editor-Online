@@ -61,7 +61,7 @@ const DISPLAY_NODE_ICONS: Record<string, string> = {
     GTree: "icon_list",
 };
 
-export type ProjectExplorerPanelMode = "library" | "favorites" | "search" | "reference";
+export type ProjectExplorerPanelMode = "library" | "favorites" | "search";
 
 export type ProjectExplorerEvents = {
     editPackageGroups(): void;
@@ -84,6 +84,7 @@ export type ProjectExplorerEvents = {
     documentSelectionChanged(): void;
     deactivateTimelineKeyboard(): void;
     showLeftPanel(mode: ProjectExplorerPanelMode, ensureVisible: boolean): void;
+    showReferencePanel(): void;
     setTransientStatus(message: string): void;
 };
 
@@ -317,7 +318,7 @@ export class EditorProjectExplorer {
         this.chrome.setDebugAttribute("data-fairy-editor-library-resource-selection", "");
         this.populateLibrary();
         this.chrome.requestLayout();
-        this.setTransientStatus("Library opened.");
+        this.setTransientStatus("已打开资源库。");
     }
 
     showFavoritesPanel(): void {
@@ -326,27 +327,29 @@ export class EditorProjectExplorer {
         this.chrome.setDebugAttribute("data-fairy-editor-library-resource-selection", "");
         this.populateFavorites();
         this.chrome.requestLayout();
-        this.setTransientStatus("Favorites opened.");
+        this.setTransientStatus("已打开收藏。");
     }
 
     showProjectReferencesForCurrentSelection(): void {
-        const pkg = this.document.getSelectedPackage();
         const selection = this.library.getInspectorSelection();
         const selectedResource = selection?.kind === "resource"
             ? this.findResource(selection.packageId, selection.resourceId)
             : null;
         const selectedComponent = this.document.getSelectedComponent();
+        const targetPackageId = selectedResource
+            ? selection!.packageId
+            : (this.document.getSelectedPackage()?.id || "");
         const resourceId = selectedResource?.id || selectedComponent?.id || "";
-        if (!pkg || !resourceId) {
-            this.chrome.setStatus("Find References requires a selected resource or component.");
+        if (!targetPackageId || !resourceId) {
+            this.chrome.setStatus("查找引用需要先选中一个资源或组件。");
             return;
         }
-        this.events?.showLeftPanel("reference", true);
-        this.chrome.referenceInput.text = getProjectResourceUrl({ packageId: pkg.id, resourceId });
+        this.events?.showReferencePanel();
+        this.chrome.referenceInput.text = getProjectResourceUrl({ packageId: targetPackageId, resourceId });
         this.refreshProjectReferences();
         this.chrome.requestLayout();
         this.chrome.referenceInput.requestFocus();
-        this.chrome.setStatus(`References opened for ${selectedResource?.name || selectedComponent?.name || resourceId}.`);
+        this.chrome.setStatus(`已查找引用：${selectedResource?.name || selectedComponent?.name || resourceId}。`);
     }
 
     toggleHierarchyExpansion(): void {
@@ -354,8 +357,9 @@ export class EditorProjectExplorer {
         const tree = this.chrome.panels.hierarchy.getChild("list").asTree;
         if (this.hierarchyExpandedState) tree.expandAll();
         else tree.collapseAll();
+        this.chrome.panels.hierarchy.getChild("expand").asButton.selected = !this.hierarchyExpandedState;
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-expanded", String(this.hierarchyExpandedState));
-        this.setTransientStatus(`Hierarchy ${this.hierarchyExpandedState ? "expanded" : "collapsed"}.`);
+        this.setTransientStatus(this.hierarchyExpandedState ? "显示列表已全部展开。" : "显示列表已全部折叠。");
     }
 
     setHierarchySearchQuery(value: string): void {
@@ -366,7 +370,10 @@ export class EditorProjectExplorer {
         if (searchBar.visible) {
             const width = Math.min(150, Math.max(48, this.hierarchySearchQuery.length * 7 + 32));
             searchBar.setSize(width, 27);
-            searchBar.getChild("title").setSize(Math.max(11, width - 30), 18);
+            const title = searchBar.getChild("title").asTextField;
+            title.autoSize = fgui.AutoSizeType.None;
+            title.setSize(Math.max(11, width - 30), 18);
+            title.displayObject.overflow = Laya.Text.ELLIPSIS;
         }
         this.populateHierarchy();
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-search", this.hierarchySearchQuery);
@@ -375,7 +382,7 @@ export class EditorProjectExplorer {
     clearHierarchySearch(): void {
         if (!this.hierarchySearchQuery) return;
         this.setHierarchySearchQuery("");
-        this.setTransientStatus("Display-list search cleared.");
+        this.setTransientStatus("已清除显示列表搜索。");
     }
 
     private bindViewActions(): void {
@@ -486,11 +493,12 @@ export class EditorProjectExplorer {
     }
 
     private onLibraryIconSizeChanged(): void {
-        const value = this.chrome.panels.library.getChild("iconSize").asCom.getChild("slider").asSlider.value;
-        this.library.setIconSizeStep(value);
+        const rawValue = this.chrome.panels.library.getChild("iconSize").asCom.getChild("slider").asSlider.value;
+        const step = Math.max(0, Math.min(5, Math.round(rawValue)));
+        this.library.setIconSizeStep(step);
         this.populateLibrary();
-        this.chrome.setDebugAttribute("data-fairy-editor-library-icon-size", String(value));
-        this.chrome.setStatus(`资源缩略图尺寸：${value + 1}/6。`);
+        this.chrome.setDebugAttribute("data-fairy-editor-library-icon-size", String(step));
+        this.chrome.setStatus(`资源缩略图尺寸：${step + 1}/6。`);
     }
 
     private onLibraryTwoColumnChanged(): void {
@@ -519,6 +527,14 @@ export class EditorProjectExplorer {
         list.removeChildrenToPool();
         for (const result of this.searchResults) {
             const item = list.addItemFromPool().asButton;
+            const iconName = result.kind === "package"
+                ? "icon_package"
+                : result.kind === "component"
+                    ? "icon_component"
+                    : result.kind === "resource"
+                        ? this.getResourceIconName(result.packageId, result.resourceId)
+                        : "icon_component";
+            item.icon = fgui.UIPackage.getItemURL("Builder", iconName) || "";
             setOverflowButtonTitle(item, result.label);
             item.data = result;
         }
@@ -549,6 +565,20 @@ export class EditorProjectExplorer {
         list.removeChildrenToPool();
         for (const reference of references) {
             const item = list.addItemFromPool().asButton;
+            const iconName = reference.kind === "projectSettings"
+                ? "icon_package"
+                : reference.resourceKind === "component"
+                    ? "icon_component"
+                    : reference.resourceKind === "image"
+                        ? "icon_image"
+                        : reference.resourceKind === "movieClip"
+                            ? "icon_movieclip"
+                            : reference.resourceKind === "font"
+                                ? "icon_font"
+                                : reference.resourceKind === "sound"
+                                    ? "icon_sound"
+                                    : "icon_misc";
+            item.icon = fgui.UIPackage.getItemURL("Builder", iconName) || "";
             setOverflowButtonTitle(item, `${reference.label} · ${reference.count}`);
             item.data = reference;
             item.tooltips = `${reference.label}（${reference.count} 个引用）`;
@@ -566,9 +596,9 @@ export class EditorProjectExplorer {
         const result = itemObject.data as DesktopProjectSearchResult | null;
         if (!result || !this.navigateProjectResult(result)) return;
         if (result.kind === "component") {
-            this.chrome.setStatus(`Search opened ${result.label}.`);
+            this.chrome.setStatus(`已从搜索打开组件：${result.label}。`);
         } else if (result.kind === "displayNode") {
-            this.chrome.setStatus(`Search selected ${result.label}.`);
+            this.chrome.setStatus(`已从搜索定位元件：${result.label}。`);
         }
         this.chrome.setDebugAttribute(
             "data-fairy-editor-search-selection",
@@ -605,7 +635,20 @@ export class EditorProjectExplorer {
             "data-fairy-editor-reference-selection",
             `${reference.kind}:${reference.packageId}/${reference.resourceId}`,
         );
-        this.chrome.setStatus(`Reference opened ${reference.label}.`);
+        this.chrome.setStatus(`已从引用打开：${reference.label}。`);
+    }
+
+    private getResourceIconName(packageId: string, resourceId: string): string {
+        const resource = this.findResource(packageId, resourceId);
+        if (!resource) return "icon_misc";
+        switch (resource.type) {
+            case "Component": return "icon_component";
+            case "ImageResource": return "icon_image";
+            case "MovieClipResource": return "icon_movieclip";
+            case "FontResource": return "icon_font";
+            case "SoundResource": return "icon_sound";
+            default: return "icon_misc";
+        }
     }
 
     private navigateProjectResult(result: DesktopProjectSearchResult): boolean {

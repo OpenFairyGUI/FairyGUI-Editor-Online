@@ -8,7 +8,9 @@ import type {
     GroupEditableProperties,
 } from "../model/EditorCommand";
 import {
+    addDialogBackground,
     addInspectorLine,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorCheckButton,
     createInspectorTextInput,
@@ -33,7 +35,7 @@ export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext
 
     const current = readCommonDisplayProperties(liveNode);
     options.getActiveDialog()?.dispose();
-    const dialog = createDialog(`${selectedNode.name || selectedNode.id} - Common`, 480);
+    const dialog = createDialog(`${selectedNode.name || selectedNode.id} - 通用与滤镜属性`, 480);
     const content = dialog.contentPane!;
     const pair = (name: string, label: string, y: number, x: number, yValue: number) => {
         addInspectorLine(content, `${name}Label`, label, 20, y + 4, 76, "#bdbdbd");
@@ -42,32 +44,32 @@ export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext
             y: createInspectorTextInput(content, `${name}Y`, 192, y, 92, String(yValue), true),
         };
     };
-    const scale = pair("commonScale", "Scale X / Y", 44, current.scale.x, current.scale.y);
-    const skew = pair("commonSkew", "Skew X / Y", 72, current.skew.x, current.skew.y);
-    const minSize = pair("commonMinSize", "Min W / H", 100, current.minSize.width, current.minSize.height);
-    const maxSize = pair("commonMaxSize", "Max W / H", 128, current.maxSize.width, current.maxSize.height);
+    const scale = pair("commonScale", "缩放 X / Y", 44, current.scale.x, current.scale.y);
+    const skew = pair("commonSkew", "倾斜 X / Y", 72, current.skew.x, current.skew.y);
+    const minSize = pair("commonMinSize", "最小宽 / 高", 100, current.minSize.width, current.minSize.height);
+    const maxSize = pair("commonMaxSize", "最大宽 / 高", 128, current.maxSize.width, current.maxSize.height);
     const locked = createInspectorCheckButton(
-        content, "commonLocked", "Editor locked", 20, 158, 126, current.locked,
+        content, "commonLocked", "编辑期锁定", 20, 158, 126, current.locked,
         () => { locked.button.selected = !locked.button.selected; }, options.eventOwner,
     );
     const aspect = createInspectorCheckButton(
-        content, "commonAspect", "Aspect lock", 158, 158, 126, current.aspect,
+        content, "commonAspect", "锁定宽高比", 158, 158, 126, current.aspect,
         () => { aspect.button.selected = !aspect.button.selected; }, options.eventOwner,
     );
-    addInspectorLine(content, "commonTooltipsLabel", "Tooltips", 20, 188, 70, "#bdbdbd");
+    addInspectorLine(content, "commonTooltipsLabel", "提示文字", 20, 188, 70, "#bdbdbd");
     const tooltips = createInspectorTextInput(content, "commonTooltips", 94, 184, 190, current.tooltips, true);
-    addInspectorLine(content, "commonBlendLabel", "Blend", 20, 216, 70, "#bdbdbd");
+    addInspectorLine(content, "commonBlendLabel", "混合模式", 20, 216, 70, "#bdbdbd");
     const blendMode = createTimelineComboBox(
         content, "commonBlendMode", 94, 212, 190,
-        ["Normal", "None", "Add", "Multiply", "Screen", "Erase"],
+        ["正常", "无", "叠加", "正片叠底", "滤色", "擦除"],
         [...BLEND_MODES], Math.max(0, BLEND_MODES.indexOf(current.blendMode)),
     );
-    addInspectorLine(content, "commonFilterLabel", "Filter", 20, 244, 70, "#bdbdbd");
+    addInspectorLine(content, "commonFilterLabel", "滤镜", 20, 244, 70, "#bdbdbd");
     const filter = createTimelineComboBox(
         content, "commonFilter", 94, 240, 190,
-        ["None", "Color"], ["", "color"], current.filter === "color" ? 1 : 0,
+        ["无", "颜色滤镜"], ["", "color"], current.filter === "color" ? 1 : 0,
     );
-    addInspectorLine(content, "commonFilterDataLabel", "Filter data", 20, 272, 70, "#bdbdbd");
+    addInspectorLine(content, "commonFilterDataLabel", "滤镜参数", 20, 272, 70, "#bdbdbd");
     const filterPanel = fgui.UIPackage.createObject("Builder", "FilterPropsPanel").asCom;
     filterPanel.name = "commonFilterData";
     filterPanel.setXY(94, 268);
@@ -168,7 +170,8 @@ export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext
         const node = findLiveNode();
         if (!updated || !node) return false;
         if (JSON.stringify(readCommonDisplayProperties(node)) === JSON.stringify(updated)) {
-            options.setStatus("Common display properties are unchanged.");
+            options.setStatus("通用属性未发生变化。");
+            if (close) dialog.dispose();
             return true;
         }
         const applied = await options.applyCommand({ kind: "setDisplayNodeProps", selector, props: updated }, `common display properties ${selector.displayNodeId}`);
@@ -194,20 +197,20 @@ export function showGroupPropertiesEditor(options: PropertyEditorContext): void 
     }
     const current = readGroupProperties(liveNode);
     options.getActiveDialog()?.dispose();
-    const dialog = createDialog(`${selectedNode.name || selectedNode.id} - Group`, 340);
+    const dialog = createDialog(`${selectedNode.name || selectedNode.id} - 组属性`, 340);
     const content = dialog.contentPane!;
-    addInspectorLine(content, "groupLayoutLabel", "Layout", 20, 48, 70, "#bdbdbd");
-    const layout = createTimelineComboBox(content, "groupLayout", 94, 44, 190, ["None", "Horizontal", "Vertical"], ["0", "1", "2"], current.layout);
-    addInspectorLine(content, "groupLineGapLabel", "Line gap", 20, 80, 70, "#bdbdbd");
-    const lineGap = createInspectorTextInput(content, "groupLineGap", 94, 76, 72, String(current.lineGap), true);
-    addInspectorLine(content, "groupColumnGapLabel", "Column gap", 174, 80, 78, "#bdbdbd");
-    const columnGap = createInspectorTextInput(content, "groupColumnGap", 252, 76, 32, String(current.columnGap), true);
-    const advanced = createInspectorCheckButton(content, "groupAdvanced", "Advanced", 20, 108, 126, current.advanced, () => { advanced.button.selected = !advanced.button.selected; }, options.eventOwner);
-    const exclude = createInspectorCheckButton(content, "groupExclude", "Exclude invisible", 158, 108, 126, current.excludeInvisibles, () => { exclude.button.selected = !exclude.button.selected; }, options.eventOwner);
-    const autoSizeDisabled = createInspectorCheckButton(content, "groupAutoSizeDisabled", "Disable auto size", 20, 138, 126, current.autoSizeDisabled, () => { autoSizeDisabled.button.selected = !autoSizeDisabled.button.selected; }, options.eventOwner);
-    addInspectorLine(content, "groupMainGridLabel", "Main grid index", 158, 142, 88, "#bdbdbd");
-    const mainGridIndex = createInspectorTextInput(content, "groupMainGridIndex", 248, 138, 36, String(current.mainGridIndex), true);
-    addInspectorLine(content, "groupBoundary", "Non-advanced or None layout normalizes dependent fields.", 20, 178, 270, "#8ccf7e");
+    addInspectorLine(content, "groupLayoutLabel", "布局", 20, 48, 70, "#bdbdbd");
+    const layout = createTimelineComboBox(content, "groupLayout", 94, 44, 190, ["无", "水平布局", "垂直布局"], ["0", "1", "2"], current.layout);
+    addInspectorLine(content, "groupLineGapLabel", "行距", 20, 80, 70, "#bdbdbd");
+    const lineGap = createInspectorTextInput(content, "groupLineGap", 94, 76, 62, String(current.lineGap), true);
+    addInspectorLine(content, "groupColumnGapLabel", "列距", 168, 80, 48, "#bdbdbd");
+    const columnGap = createInspectorTextInput(content, "groupColumnGap", 220, 76, 64, String(current.columnGap), true);
+    const advanced = createInspectorCheckButton(content, "groupAdvanced", "高级组", 20, 108, 126, current.advanced, () => { advanced.button.selected = !advanced.button.selected; }, options.eventOwner);
+    const exclude = createInspectorCheckButton(content, "groupExclude", "排除隐藏对象", 158, 108, 126, current.excludeInvisibles, () => { exclude.button.selected = !exclude.button.selected; }, options.eventOwner);
+    const autoSizeDisabled = createInspectorCheckButton(content, "groupAutoSizeDisabled", "禁用自动包围", 20, 138, 126, current.autoSizeDisabled, () => { autoSizeDisabled.button.selected = !autoSizeDisabled.button.selected; }, options.eventOwner);
+    addInspectorLine(content, "groupMainGridLabel", "主伸缩索引", 158, 142, 72, "#bdbdbd");
+    const mainGridIndex = createInspectorTextInput(content, "groupMainGridIndex", 232, 138, 52, String(current.mainGridIndex), true);
+    addInspectorLine(content, "groupBoundary", "普通组或无布局时将自动归零高级布局参数。", 20, 178, 270, "#8ccf7e");
 
     const readProperties = (): GroupEditableProperties | null => {
         const updated: GroupEditableProperties = {
@@ -242,7 +245,8 @@ export function showGroupPropertiesEditor(options: PropertyEditorContext): void 
         const node = findLiveNode();
         if (!updated || node?.kind !== "group") return false;
         if (JSON.stringify(readGroupProperties(node)) === JSON.stringify(updated)) {
-            options.setStatus("Group properties are unchanged.");
+            options.setStatus("组属性未发生变化。");
+            if (close) dialog.dispose();
             return true;
         }
         const applied = await options.applyCommand({ kind: "setDisplayNodeProps", selector, props: { groupProperties: updated } }, `group properties ${selector.displayNodeId}`);
@@ -260,6 +264,7 @@ function createDialog(title: string, height: number): fgui.Window {
     dialog.modal = true;
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     content.setSize(310, height);
+    addDialogBackground(content);
     const frame = content.getChild("frame");
     if (frame) frame.asLabel.title = title;
     content.getChild("n2").visible = false;
@@ -275,13 +280,13 @@ function bindDialogActions(
     apply: (close: boolean) => Promise<boolean>,
 ): void {
     const content = dialog.contentPane!;
-    const applyButton = createInspectorButton(content, `${prefix}PropertiesApply`, "Apply", 20, y, 80);
+    const applyButton = createInspectorButton(content, `${prefix}PropertiesApply`, "应用", 20, y, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, y);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, y);
     closeButton.setSize(80, 22);
     let busy = false;
@@ -302,8 +307,10 @@ function showDialog(
     debugValue: string,
     status: string,
 ): void {
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
     });
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);

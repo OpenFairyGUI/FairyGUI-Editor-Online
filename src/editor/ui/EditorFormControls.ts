@@ -105,16 +105,21 @@ export function createInspectorButton(
 }
 
 export function setOverflowText(target: fgui.GTextField, value: string): void {
+    const maybeLabel = target as unknown as { getTextField?: () => fgui.GTextField };
+    const textField = typeof maybeLabel.getTextField === "function" ? maybeLabel.getTextField() : target;
     target.text = value;
-    target.singleLine = true;
-    target.displayObject.overflow = Laya.Text.ELLIPSIS;
+    textField.singleLine = true;
+    textField.displayObject.overflow = Laya.Text.ELLIPSIS;
     target.tooltips = value;
 }
 
 export function setOverflowButtonTitle(button: fgui.GButton, value: string): void {
     button.title = value;
     button.tooltips = value;
-    const title = button.getChild("title")?.asTextField;
+    const rawTitle = button.getChild("title") as (fgui.GObject & { getTextField?: () => fgui.GTextField }) | null;
+    const title = rawTitle && typeof rawTitle.getTextField === "function"
+        ? rawTitle.getTextField()
+        : rawTitle?.asTextField;
     if (title) title.displayObject.overflow = Laya.Text.ELLIPSIS;
 }
 
@@ -122,23 +127,34 @@ function estimateSingleLineTextWidth(target: fgui.GTextField, value: string): nu
     const fontSize = target.fontSize || 12;
     let units = 0;
     for (const character of value) {
-        if (/\s/.test(character)) units += 0.35;
-        else if (/[\u2e80-\u9fff\uf900-\ufaff]/u.test(character)) units += 1;
-        else if (/[A-Z0-9]/.test(character)) units += 0.68;
-        else units += 0.58;
+        if (/\s/.test(character)) units += 0.45;
+        else if (/[\u2e80-\u9fff\uf900-\ufaff]/u.test(character)) units += 1.15;
+        else if (/[A-Z0-9]/.test(character)) units += 0.78;
+        else units += 0.68;
     }
     return Math.ceil(units * fontSize);
 }
 
+function measureButtonTextWidth(title: fgui.GTextField, value: string): number {
+    const prevAutoSize = title.autoSize;
+    title.autoSize = fgui.AutoSizeType.Both;
+    title.ensureSizeCorrect?.();
+    const measured = Number.isFinite(title.textWidth) ? Math.ceil(title.textWidth) : 0;
+    title.autoSize = prevAutoSize;
+    return Math.max(measured, estimateSingleLineTextWidth(title, value));
+}
+
 export function sizeButtonToTitle(button: fgui.GButton, value: string, minWidth = 0): void {
+    button.relations?.clearAll?.();
     setOverflowButtonTitle(button, value);
     const title = button.getChild("title")?.asTextField;
     if (!title) return;
-    title.ensureSizeCorrect();
-    const textWidth = Math.max(Math.ceil(title.textWidth), estimateSingleLineTextWidth(title, value));
-    const width = Math.max(minWidth, title.x + textWidth + 5);
+    title.singleLine = true;
+    const textWidth = measureButtonTextWidth(title, value);
+    title.autoSize = fgui.AutoSizeType.None;
+    const width = Math.max(minWidth, title.x + textWidth + 16);
     button.setSize(width, button.height);
-    title.setSize(Math.max(1, width - title.x - 5), title.height);
+    title.setSize(Math.max(1, width - title.x - 4), title.height);
 }
 
 export function fitSingleRowButtons(list: fgui.GList, gap = 2): void {
@@ -147,13 +163,10 @@ export function fitSingleRowButtons(list: fgui.GList, gap = 2): void {
     const buttons = Array.from({ length: list.numChildren }, (_, index) => list.getChildAt(index).asButton);
     if (buttons.length === 0) return;
     const naturalWidths = buttons.map((button) => {
+        button.relations?.clearAll?.();
         const title = button.getChild("title")?.asTextField;
-        title?.ensureSizeCorrect();
         return title
-            ? title.x + Math.max(
-                Math.ceil(title.textWidth),
-                estimateSingleLineTextWidth(title, button.title),
-            ) + 5
+            ? title.x + measureButtonTextWidth(title, button.title || "") + 16
             : button.width;
     });
     const available = Math.max(1, list.width - gap * (buttons.length - 1));
@@ -166,8 +179,30 @@ export function fitSingleRowButtons(list: fgui.GList, gap = 2): void {
         button.setSize(width, button.height);
         const title = button.getChild("title")?.asTextField;
         if (title) {
-            title.setSize(Math.max(1, width - title.x - 5), title.height);
+            title.autoSize = fgui.AutoSizeType.None;
+            title.singleLine = true;
+            title.setSize(Math.max(1, width - title.x - 4), title.height);
             title.displayObject.overflow = Laya.Text.ELLIPSIS;
+        }
+    }
+}
+
+export function reflowNestedGroups(container: fgui.GComponent): void {
+    const groups: fgui.GGroup[] = [];
+    for (let index = 0; index < container.numChildren; index += 1) {
+        const child = container.getChildAt(index) as unknown as Partial<fgui.GGroup>;
+        if (
+            child
+            && typeof child.setBoundsChangedFlag === "function"
+            && typeof child.ensureBoundsCorrect === "function"
+        ) {
+            groups.push(child as fgui.GGroup);
+        }
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+        for (const group of groups) {
+            group.setBoundsChangedFlag(true);
+            group.ensureBoundsCorrect();
         }
     }
 }
@@ -312,7 +347,25 @@ export function bindModalDialogLifecycle(
     options: ModalDialogLifecycleOptions,
 ): ModalDialogLifecycle {
     let closed = false;
+    const hasStageKeyEvents = typeof Laya !== "undefined"
+        && Boolean(Laya.stage)
+        && Boolean(Laya.Event?.KEY_DOWN);
+    const onStageKeyDown = (event: Laya.Event): void => {
+        if (closed || event.key !== "Escape") return;
+        if (typeof fgui !== "undefined" && fgui.GRoot?.inst?.hasAnyPopup) {
+            fgui.GRoot.inst.hidePopup();
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            return;
+        }
+        if (typeof fgui !== "undefined" && fgui.GRoot?.inst?.getTopWindow?.() === dialog) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            close();
+        }
+    };
     const runCleanup = (): void => {
+        if (hasStageKeyEvents) Laya.stage.off(Laya.Event.KEY_DOWN, options.eventOwner, onStageKeyDown);
         if (options.getActiveDialog?.() === dialog) {
             options.setActiveDialog?.(null);
         }
@@ -339,8 +392,197 @@ export function bindModalDialogLifecycle(
         }
     };
     dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    if (hasStageKeyEvents) Laya.stage.on(Laya.Event.KEY_DOWN, options.eventOwner, onStageKeyDown);
     return {
         isDisposed: () => closed || isObjectDisposed(dialog),
         close,
+    };
+}
+
+export interface DropdownPickerOption {
+    label: string;
+    value: string;
+}
+
+export function bindDropdownPickerButton(
+    host: fgui.GObject | null | undefined,
+    options: {
+        eventOwner: object;
+        getOptions: () => DropdownPickerOption[];
+        getValue: () => string;
+        onSelect: (value: string) => void;
+        emptyLabel?: string;
+        tooltips?: string;
+    },
+): () => void {
+    if (!host) return () => undefined;
+    let activeMenu: fgui.PopupMenu | null = null;
+    const label = host.asLabel;
+    const emptyLabel = options.emptyLabel ?? "(无)";
+    const syncDisplay = (value: string): void => {
+        if (label) label.title = value;
+        host.tooltips = options.tooltips || value || emptyLabel;
+    };
+    syncDisplay(options.getValue());
+    const onClick = (event?: Laya.Event): void => {
+        event?.stopPropagation?.();
+        if (!host.touchable || host.grayed) return;
+        disposePopupMenu(activeMenu);
+        const menu = new fgui.PopupMenu();
+        activeMenu = menu;
+        const current = options.getValue();
+        const entries = options.getOptions();
+        const hasEmpty = entries.some((entry) => entry.value === "");
+        const allEntries = hasEmpty ? entries : [{ label: emptyLabel, value: "" }, ...entries];
+        for (const entry of allEntries) {
+            const item = menu.addItem(entry.label, () => {
+                syncDisplay(entry.value);
+                options.onSelect(entry.value);
+            });
+            item.name = `pickerOption_${entry.value || "empty"}`;
+            menu.setItemCheckable(item.name, true);
+            menu.setItemChecked(item.name, entry.value === current);
+        }
+        menu.show(host);
+    };
+    host.onClick(options.eventOwner, onClick);
+    return () => {
+        host.offClick(options.eventOwner, onClick);
+        disposePopupMenu(activeMenu);
+        activeMenu = null;
+    };
+}
+
+const DEFAULT_COLOR_PRESETS: Array<{ label: string; value: string }> = [
+    { label: "纯黑 (#000000)", value: "#000000" },
+    { label: "纯白 (#ffffff)", value: "#ffffff" },
+    { label: "暖灰 (#bdbdbd)", value: "#bdbdbd" },
+    { label: "强调蓝 (#3399ff)", value: "#3399ff" },
+    { label: "警示红 (#e06c75)", value: "#e06c75" },
+    { label: "成功绿 (#6cc070)", value: "#6cc070" },
+];
+
+export function bindColorInputWithPreset(
+    colorControl: fgui.GObject | null | undefined,
+    options: {
+        eventOwner: object;
+        getColor: () => string;
+        setColor: (hex: string) => void;
+        ariaLabel: string;
+        presets?: Array<{ label: string; value: string }>;
+        dataAttributes?: Record<string, string>;
+        onCommit?: (hex: string) => void;
+        tooltipsPrefix?: string;
+    },
+): () => void {
+    if (!colorControl) return () => undefined;
+    const colorCom = colorControl.asCom;
+    const swatch = colorCom.getChild("n1")?.asGraph || null;
+    const arrow = colorCom.getChild("arrow");
+    let activeMenu: fgui.PopupMenu | null = null;
+    let disposePicker: (() => void) | null = null;
+    let suppressButtonClick = false;
+    const applySwatch = (hex: string): void => {
+        if (swatch) swatch.fillColor = hex;
+        colorControl.tooltips = options.tooltipsPrefix ? `${options.tooltipsPrefix}：${hex}` : hex;
+    };
+    applySwatch(options.getColor());
+    const openPicker = (): void => {
+        disposePicker?.();
+        const cleanup = openBrowserColorPicker({
+            initialColor: options.getColor(),
+            ariaLabel: options.ariaLabel,
+            dataAttributes: options.dataAttributes,
+            onInput: (nextColor) => {
+                options.setColor(nextColor);
+                applySwatch(nextColor);
+            },
+            onChange: (nextColor) => {
+                options.setColor(nextColor);
+                applySwatch(nextColor);
+                options.onCommit?.(nextColor);
+            },
+            onClose: () => {
+                if (disposePicker === cleanup) disposePicker = null;
+            },
+        });
+        disposePicker = cleanup;
+    };
+    const onArrowClick = (event?: Laya.Event): void => {
+        event?.stopPropagation?.();
+        if (!colorControl.touchable || colorControl.grayed) return;
+        suppressButtonClick = true;
+        disposePopupMenu(activeMenu);
+        const menu = new fgui.PopupMenu();
+        activeMenu = menu;
+        const presets = options.presets?.length ? options.presets : DEFAULT_COLOR_PRESETS;
+        for (const preset of presets) {
+            menu.addItem(preset.label, () => {
+                options.setColor(preset.value);
+                applySwatch(preset.value);
+                options.onCommit?.(preset.value);
+            });
+        }
+        menu.addSeperator();
+        menu.addItem("打开浏览器取色器…", openPicker);
+        menu.show(arrow || colorControl);
+    };
+    const onButtonClick = (): void => {
+        if (suppressButtonClick) {
+            suppressButtonClick = false;
+            return;
+        }
+        if (!colorControl.touchable || colorControl.grayed) return;
+        openPicker();
+    };
+    if (arrow) {
+        arrow.tooltips = "颜色快捷预设";
+        arrow.onClick(options.eventOwner, onArrowClick);
+    }
+    colorControl.onClick(options.eventOwner, onButtonClick);
+    return () => {
+        arrow?.offClick(options.eventOwner, onArrowClick);
+        colorControl.offClick(options.eventOwner, onButtonClick);
+        disposePopupMenu(activeMenu);
+        activeMenu = null;
+        disposePicker?.();
+        disposePicker = null;
+    };
+}
+
+const DEFAULT_FONT_SIZE_PRESETS = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
+
+export function bindFontSizePresetButton(
+    fontSizeControl: fgui.GObject | null | undefined,
+    options: {
+        eventOwner: object;
+        presets?: number[];
+        onSelect: (size: number) => void;
+    },
+): () => void {
+    const arrow = fontSizeControl?.asCom?.getChild("btn");
+    if (!fontSizeControl || !arrow) return () => undefined;
+    let activeMenu: fgui.PopupMenu | null = null;
+    arrow.tooltips = "字号快捷预设";
+    const onClick = (event?: Laya.Event): void => {
+        event?.stopPropagation?.();
+        if (!fontSizeControl.touchable || fontSizeControl.grayed) return;
+        disposePopupMenu(activeMenu);
+        const menu = new fgui.PopupMenu();
+        activeMenu = menu;
+        const sizes = options.presets?.length ? options.presets : DEFAULT_FONT_SIZE_PRESETS;
+        for (const size of sizes) {
+            menu.addItem(`${size}`, () => {
+                fontSizeControl.asLabel.title = String(size);
+                options.onSelect(size);
+            });
+        }
+        menu.show(arrow);
+    };
+    arrow.onClick(options.eventOwner, onClick);
+    return () => {
+        arrow.offClick(options.eventOwner, onClick);
+        disposePopupMenu(activeMenu);
+        activeMenu = null;
     };
 }

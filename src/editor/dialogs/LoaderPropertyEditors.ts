@@ -117,27 +117,27 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
 
     const useResize = fgui.UIPackage.createObject("Basic", "Checkbox").asButton;
     useResize.name = "loaderUseResize";
-    useResize.title = "Use resize";
+    useResize.title = "自动调整大小";
     useResize.selected = current.useResize;
     useResize.setXY(20, 360);
     useResize.setSize(120, 20);
     content.addChild(useResize);
     const showErrorSign = fgui.UIPackage.createObject("Basic", "Checkbox").asButton;
     showErrorSign.name = "loaderShowErrorSign";
-    showErrorSign.title = "Show error sign";
+    showErrorSign.title = "显示错误标志";
     showErrorSign.selected = current.showErrorSign;
     showErrorSign.setXY(150, 360);
     showErrorSign.setSize(140, 20);
     content.addChild(showErrorSign);
-    addInspectorLine(content, "loaderCommonBoundary", "Scale and filter are edited in Common Properties.", 20, 388, 270, "#8ccf7e");
+    addInspectorLine(content, "loaderCommonBoundary", "缩放与滤镜请直接在右侧基本/效果面板中编辑。", 20, 388, 270, "#8ccf7e");
 
-    const applyButton = createInspectorButton(content, "loaderPropertiesApply", "Apply", 20, 418, 80);
+    const applyButton = createInspectorButton(content, "loaderPropertiesApply", "应用", 20, 418, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, 418);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, 418);
     closeButton.setSize(80, 22);
     content.setChildIndex(saveButton, content.numChildren - 1);
@@ -285,13 +285,13 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
     const frameInput = createInspectorTextInput(content, "loader3DFrame", 107, 227, 58, String(current.frame), true);
     const skinInput = createInspectorTextInput(content, "loader3DSkinName", 107, 257, 152, current.skinName, true);
 
-    const applyButton = createInspectorButton(content, "loader3DPropertiesApply", "Apply", 20, 308, 80);
+    const applyButton = createInspectorButton(content, "loader3DPropertiesApply", "应用", 20, 308, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, 308);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, 308);
     closeButton.setSize(80, 22);
     content.setChildIndex(saveButton, content.numChildren - 1);

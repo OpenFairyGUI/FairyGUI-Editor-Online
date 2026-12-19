@@ -31,7 +31,7 @@ const editorShellSource = [
 ].join("\n");
 for (const snippet of [
     "desktopMenuExportSelectedFairyPackageResources",
-    "Export Selected Resources...",
+    "导出所选资源…",
     "exportFairyPackageResources(",
 ]) {
     assert(editorShellSource.includes(snippet), `Editor product must wire ${snippet}`);

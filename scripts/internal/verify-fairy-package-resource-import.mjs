@@ -27,7 +27,7 @@ const editorUiSource = [
 ].join("\n");
 for (const sourceContract of [
     "desktopMenuImportFairyPackageResources",
-    "Import Resources into Existing Package...",
+    "导入资源到当前资源包…",
     'UIPackage.createObject("Builder", "PasteOptionDialog")',
     '["rename", "replace", "skip"]',
     'data-fairy-editor-paste-options',

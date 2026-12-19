@@ -161,19 +161,19 @@ export class EditorWorkspaceLifecycle {
             if (restoreBinding) await this.session.workspaceLifecycle.restoreWorkspaceBinding();
             if (!runtimeInvalidated) this.invalidateRuntime();
             if (await this.connectNow()) {
-                this.chrome.setStatus("Project loaded.");
+                this.chrome.setStatus("项目已加载。");
                 return true;
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            this.chrome.setStatus(`Live project load failed: ${message}`, "error");
+            this.chrome.setStatus(`实时项目加载失败：${message}`, "error");
             console.error("[Editor Project] live project load failed", error);
         }
         try {
             this.session.resetSnapshot(await loadProjectSnapshot());
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            this.chrome.setStatus(`Snapshot fallback failed: ${message}`, "error");
+            this.chrome.setStatus(`快照回退加载失败：${message}`, "error");
             console.error("[Editor Project] snapshot fallback failed", error);
         }
         return false;
@@ -195,12 +195,12 @@ export class EditorWorkspaceLifecycle {
     }
 
     private async saveNow(): Promise<void> {
-        this.chrome.setStatus("Browser workspace save started.");
+        this.chrome.setStatus("正在保存浏览器工作区…");
         try {
             const outcome = await this.session.saveWorkspaceNow(this.createSaveTarget());
             if (outcome.kind === "unaligned") {
                 this.chrome.setStatus(
-                    "Browser workspace save blocked: reconnect the browser live session before saving.",
+                    "保存已阻止：请先重新连接浏览器编辑会话后再保存。",
                     "error",
                 );
                 return;
@@ -208,14 +208,14 @@ export class EditorWorkspaceLifecycle {
             const { result } = outcome;
             this.recordSaveResult(result);
             if (outcome.newerEdits) {
-                this.chrome.setStatus("Save completed, but newer edits were detected. Save again.", "error");
+                this.chrome.setStatus("保存已完成，但检测到更新的编辑更改，请再次保存。", "error");
                 return;
             }
             if (result.ok) {
                 this.chrome.setStatus(
                     result.writeback?.status === "saved"
-                        ? `Browser workspace saved and wrote ${result.writeback.directoryName}.`
-                        : "Browser workspace saved.",
+                        ? `工作区已保存并写回目录 ${result.writeback.directoryName}。`
+                        : "浏览器工作区已保存。",
                 );
                 return;
             }
@@ -498,7 +498,7 @@ export class EditorWorkspaceLifecycle {
                 console.warn(`[Editor Session] ${message}`);
                 return false;
             }
-            this.chrome.setStatus("Editor session connected.");
+            this.chrome.setStatus("编辑会话已连接。");
             return true;
         }
         const guidance = classifyWorkspaceIssue({

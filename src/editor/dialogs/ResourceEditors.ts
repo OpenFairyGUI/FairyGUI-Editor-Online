@@ -42,6 +42,7 @@ import {
     createInspectorButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    reflowNestedGroups,
 } from "../ui/EditorFormControls";
 import {
     clampScale9GridDrag,
@@ -97,7 +98,7 @@ export function showImageEditor(options: ResourceEditorContext): void {
     addDialogBackground(content);
     dialog.contentPane = content;
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${resource.name || resource.id} - Image`;
+    if (frame) frame.asLabel.title = `${resource.name || resource.id} - 图片属性`;
 
     const widthInput = content.getChild("width").asLabel;
     const heightInput = content.getChild("height").asLabel;
@@ -123,19 +124,22 @@ export function showImageEditor(options: ResourceEditorContext): void {
     const tileController = content.getController("tileGrid");
     tileController.selectedIndex = current.tileGridIndice === 0 ? 0 : 1;
     for (let index = 0; index < 5; index += 1) {
-        content.getChild(`gridTile${index}`).asButton.selected = (current.tileGridIndice & (1 << index)) !== 0;
+        const tileCheck = content.getChild(`gridTile${index}`).asButton;
+        tileCheck.title = "";
+        tileCheck.selected = (current.tileGridIndice & (1 << index)) !== 0;
     }
     const smoothing = content.getChild("smoothing").asButton;
+    smoothing.title = "";
     smoothing.selected = current.smoothing;
     const duplicatePadding = content.getChild("duplicatePadding").asButton;
     duplicatePadding.selected = current.duplicatePadding;
 
     const quality = content.getChild("qualityOption").asComboBox;
     const qualityValues = ["", "source", "custom"];
-    quality.items = ["Default", "Use source data", "Custom"];
+    quality.items = ["默认", "使用原始数据", "自定义"];
     quality.values = [...qualityValues];
     if (current.qualityOption && !qualityValues.includes(current.qualityOption)) {
-        quality.items = [...quality.items, `Current: ${current.qualityOption}`];
+        quality.items = [...quality.items, `当前：${current.qualityOption}`];
         quality.values = [...quality.values, current.qualityOption];
     }
     quality.selectedIndex = Math.max(0, quality.values.indexOf(current.qualityOption));
@@ -150,13 +154,66 @@ export function showImageEditor(options: ResourceEditorContext): void {
 
     const atlas = content.getChild("atlas").asComboBox;
     const atlasValues = ["", "alone", "alone_npot", "alone_mof", ...Array.from({ length: 11 }, (_, index) => String(index))];
-    atlas.items = ["Default", "Standalone", "Standalone (NPOT)", "Standalone (multiple of 4)", ...Array.from({ length: 11 }, (_, index) => `Atlas page ${index}`)];
+    atlas.items = ["默认", "单独打包", "单独打包 (NPOT)", "单独打包 (4 的倍数)", ...Array.from({ length: 11 }, (_, index) => `图集页 ${index}`)];
     atlas.values = [...atlasValues];
     if (current.textureSetMode && !atlasValues.includes(current.textureSetMode)) {
-        atlas.items = [...atlas.items, `Current: ${current.textureSetMode}`];
+        atlas.items = [...atlas.items, `当前：${current.textureSetMode}`];
         atlas.values = [...atlas.values, current.textureSetMode];
     }
     atlas.selectedIndex = Math.max(0, atlas.values.indexOf(current.textureSetMode));
+    const reflowImageGroups = (): void => {
+        const scaleMode = content.getController("scaleOption").selectedIndex;
+        const nineSliceVisible = scaleMode === 1;
+        const tileGridVisible = nineSliceVisible && tileController.selectedIndex === 1;
+        const atlasVisible = content.getController("noAtlas").selectedIndex === 0;
+        for (const groupName of ["n113", "n73", "n62", "n60", "n110", "n28", "n112", "n72"]) {
+            const group = content.getChild(groupName) as unknown as { layout?: number } | null;
+            if (group && typeof group.layout === "number") group.layout = 0;
+        }
+        const nineSliceControls = ["n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13", "grid0", "grid1", "grid2", "grid3", "tileGrid"];
+        const tileGridControls = [
+            "n46", "n47", "n48", "n49", "n50", "n51", "n52", "n53", "n54", "n61",
+            "gridTile0", "gridTile1", "gridTile2", "gridTile3", "gridTile4",
+        ];
+        for (const name of nineSliceControls) {
+            const child = content.getChild(name);
+            if (child) child.visible = nineSliceVisible;
+        }
+        for (const name of tileGridControls) {
+            const child = content.getChild(name);
+            if (child) child.visible = tileGridVisible;
+        }
+        const sections: Array<{ members: string[]; visible: boolean }> = [
+            { members: ["n1", "width", "height", "n3", "fileSize", "n27", "n79", "n80", "n81"], visible: true },
+            { members: nineSliceControls, visible: nineSliceVisible },
+            { members: tileGridControls, visible: tileGridVisible },
+            { members: ["n32", "smoothing", "n17", "qualityOption", "quality"], visible: true },
+            { members: ["n19", "atlas", "duplicatePadding", "n74", "disableTrim", "n117"], visible: atlasVisible },
+        ];
+        let curY = 28;
+        for (const section of sections) {
+            if (!section.visible) continue;
+            const nodes = section.members
+                .map((name) => content.getChild(name))
+                .filter((child): child is fgui.GObject => Boolean(child));
+            let minY = Number.POSITIVE_INFINITY;
+            let maxBottom = Number.NEGATIVE_INFINITY;
+            for (const node of nodes) {
+                minY = Math.min(minY, node.y);
+                maxBottom = Math.max(maxBottom, node.y + Math.max(1, node.height));
+            }
+            if (!Number.isFinite(minY)) continue;
+            const dy = curY - minY;
+            if (Math.abs(dy) > 0.5) {
+                for (const node of nodes) node.y += dy;
+            }
+            curY += Math.ceil(maxBottom - minY) + 8;
+        }
+    };
+    content.getController("scaleOption").on(fgui.Events.STATE_CHANGED, options.eventOwner, reflowImageGroups);
+    tileController.on(fgui.Events.STATE_CHANGED, options.eventOwner, reflowImageGroups);
+    content.getController("noAtlas").on(fgui.Events.STATE_CHANGED, options.eventOwner, reflowImageGroups);
+    void reflowNestedGroups;
 
     const sourceBytes = liveResource.sourceBytes instanceof Uint8Array ? liveResource.sourceBytes : null;
     const sourceFileName = String(liveResource.fileName || liveResource.file || "");
@@ -621,13 +678,14 @@ export function showImageEditor(options: ResourceEditorContext): void {
         lifecycle.close();
     });
     dialog.show();
+    reflowImageGroups();
     dialog.centerOn(fgui.GRoot.inst, true);
     options.setActiveDialog(dialog);
     options.setDebugAttribute(
         "data-fairy-editor-image-editor",
         `${resource.id}:${width}x${height}:${current.scaleOption}:${current.textureSetMode || "default"}`,
     );
-    options.setStatus(`Editing image ${resource.name || resource.id}.`);
+    options.setStatus(`正在编辑图片资源：${resource.name || resource.id}。`);
 }
 
 type BitmapFontChar = {

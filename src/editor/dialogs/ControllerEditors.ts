@@ -178,7 +178,7 @@ function showControllerActionEditor(
     hint.setSize(608, 18);
     hint.color = "#8ccf7e";
 
-    addInspectorLine(content, "controllerActionTypeLabel", "Action", 16, 62, 52, "#bdbdbd");
+    addInspectorLine(content, "controllerActionTypeLabel", "动作", 16, 62, 52, "#bdbdbd");
     const actionTypeInput = createTimelineComboBox(
         content,
         "controllerActionType",
@@ -196,7 +196,7 @@ function showControllerActionEditor(
             controllerModel.pages.find((page) => page.id === pageId)?.name || pageId
         )).join(", ")
         : "Any page";
-    addInspectorLine(content, "controllerActionFromLabel", "From", 16, 90, 52, "#bdbdbd");
+    addInspectorLine(content, "controllerActionFromLabel", "源页面", 16, 90, 52, "#bdbdbd");
     const fromPageButton = createInspectorButton(
         content,
         "controllerActionFromPages",
@@ -206,7 +206,7 @@ function showControllerActionEditor(
         236,
     );
     setOverflowButtonTitle(fromPageButton, formatPageSet(fromPageIds));
-    addInspectorLine(content, "controllerActionToLabel", "To", 320, 90, 40, "#bdbdbd");
+    addInspectorLine(content, "controllerActionToLabel", "目标页", 320, 90, 44, "#bdbdbd");
     const toPageButton = createInspectorButton(
         content,
         "controllerActionToPages",
@@ -453,10 +453,10 @@ function showControllerActionEditor(
 
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
-    confirm.title = actionIndex === null ? "Add Action" : "Apply";
+    confirm.title = actionIndex === null ? "添加动作" : "应用";
     confirm.setXY(430, 226);
     confirm.setSize(92, 22);
-    cancel.title = "Cancel";
+    cancel.title = "取消";
     cancel.setXY(532, 226);
     cancel.setSize(92, 22);
     confirm.onClick(options.eventOwner, () => {

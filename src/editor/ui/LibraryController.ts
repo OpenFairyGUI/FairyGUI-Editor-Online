@@ -375,14 +375,27 @@ export class LibraryController {
         const iconSizes = [20, 28, 36, 48, 64, 88];
         const iconSize = iconSizes[this.iconSizeStep];
         const configureIconSize = (item: fgui.GButton): void => {
-            item.setSize(Math.max(96, list.width), iconSize + 24);
+            const rowHeight = Math.max(24, iconSize + 6);
+            const rowWidth = Math.max(96, list.width - 14);
+            item.setSize(rowWidth, rowHeight);
             const icon = item.getChild("icon");
             if (icon) {
+                icon.setXY(2, Math.floor((rowHeight - iconSize) / 2));
                 icon.setSize(iconSize, iconSize);
                 if (icon.asLoader) {
                     icon.asLoader.fill = fgui.LoaderFillType.Scale;
                     icon.asLoader.shrinkOnly = true;
                 }
+            }
+            const title = item.getChild("title");
+            if (title) {
+                title.touchable = false;
+                title.setXY(iconSize + 6, Math.floor((rowHeight - 20) / 2));
+                title.setSize(Math.max(24, rowWidth - iconSize - 10), 20);
+            }
+            const sign = item.getChild("sign");
+            if (sign) {
+                sign.setXY(Math.max(2, iconSize - 6), Math.max(2, Math.floor((rowHeight + iconSize) / 2) - 8));
             }
         };
 
@@ -531,6 +544,34 @@ export class LibraryController {
         for (const node of selectedTreeNodes) tree.selectNode(node);
         this.favoritesEmptyState.visible = favoriteCount === 0;
         this.options.setDebugAttribute("data-fairy-editor-favorites-count", String(favoriteCount));
+    }
+
+    relayoutTwoColumnList(): void {
+        const list = this.libraryView.getChild("listView").asList;
+        if (!list.visible) return;
+        const iconSizes = [20, 28, 36, 48, 64, 88];
+        const iconSize = iconSizes[this.iconSizeStep] || 28;
+        const rowHeight = Math.max(24, iconSize + 6);
+        const rowWidth = Math.max(96, list.width - 14);
+        for (let index = 0; index < list.numChildren; index += 1) {
+            const item = list.getChildAt(index).asButton;
+            item.setSize(rowWidth, rowHeight);
+            const icon = item.getChild("icon");
+            if (icon) {
+                icon.setXY(2, Math.floor((rowHeight - iconSize) / 2));
+                icon.setSize(iconSize, iconSize);
+            }
+            const title = item.getChild("title");
+            if (title) {
+                title.touchable = false;
+                title.setXY(iconSize + 6, Math.floor((rowHeight - 20) / 2));
+                title.setSize(Math.max(24, rowWidth - iconSize - 10), 20);
+            }
+            const sign = item.getChild("sign");
+            if (sign) {
+                sign.setXY(Math.max(2, iconSize - 6), Math.max(2, Math.floor((rowHeight + iconSize) / 2) - 8));
+            }
+        }
     }
 
     getSelectedResourceSelectors(leftPanelMode: string): EditorResourceSelector[] {

@@ -6,6 +6,7 @@ import {
     EDITOR_PREFERENCES_STORAGE_KEY,
     parseEditorPreferences,
 } from "../runtime/EditorPreferences";
+import { addDialogBackground } from "../ui/EditorFormControls";
 import { getBrowserSaveFailure } from "../ui/InspectorPresentation";
 import { getWorkspaceLifecycleFailure } from "../ui/InspectorPresentation";
 import { downloadBrowserFile } from "../services/BrowserDownload";
@@ -626,32 +627,33 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                     waitingDialog.modal = true;
                     waitingDialog.name = "publishWaitingDialog";
                     const waitingContent = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom;
+                    addDialogBackground(waitingContent, "#2b2b2b");
                     waitingDialog.contentPane = waitingContent;
-                    waitingContent.getChild("title").asTextField.text = "发布中...";
+                    waitingContent.getChild("title").asTextField.text = "正在发布运行时包…";
                     waitingContent.getChild("cancel").visible = false;
                     waitingDialog.show();
                     waitingDialog.centerOn(fgui.GRoot.inst, true);
-                    chrome.setStatus("Publishing browser workspace runtime bundle...");
+                    chrome.setStatus("正在发布浏览器工作区运行时包…");
                     try {
                         const result = await session.liveSessionBridge.publishRuntimeBundle(snapshot, {
                             packageIds,
                             branch: chrome.toolbar.getChild("branches").asComboBox.value,
                         });
                         if (!result.success) {
-                            chrome.setStatus("Browser runtime publish failed.");
+                            chrome.setStatus("浏览器运行时发布失败。", "error");
                             return;
                         }
-                        if (!result.archive?.blob) throw new Error("Browser runtime ZIP export did not produce a download.");
+                        if (!result.archive?.blob) throw new Error("浏览器运行时 ZIP 导出未生成可下载文件。");
                         downloadBrowserFile(result.archive.blob, result.archive.fileName);
                         workspace.invalidateRuntime(true);
                         session.markPackagesPublished(packageIds);
                         chrome.setDebugAttribute("data-fairy-editor-preview-projection", "refreshed");
                         chrome.setDebugAttribute("data-fairy-editor-preview-runtime-status", "current");
                         chrome.setDebugAttribute("data-fairy-editor-preview-projection-reason", "browser_publish");
-                        chrome.setStatus(`Browser runtime publish complete: ${result.packageCount} package(s), ${result.fileCount} file(s); downloaded ${result.archive.fileName}.`);
+                        chrome.setStatus(`发布完成：共 ${result.packageCount} 个包、${result.fileCount} 个文件，已下载 ${result.archive.fileName}。`);
                     } catch (error) {
                         const message = error instanceof Error ? error.message : String(error);
-                        chrome.setStatus(`Browser runtime publish failed: ${message}`);
+                        chrome.setStatus(`发布失败：${message}`, "error");
                         console.error("[Publish] browser runtime publish failed", error);
                     } finally {
                         waitingDialog.dispose();
@@ -704,7 +706,9 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
             const publishButton = chrome.toolbar.getChild("tbPublish");
             const settingsButton = chrome.toolbar.getChild("tbPublishSettings");
             publishButton.visible = true;
+            publishButton.tooltips = "发布当前项目 (Ctrl+Shift+P)";
             settingsButton.visible = true;
+            settingsButton.tooltips = "发布设置";
             return async () => {
                 active = false;
                 unregisterPublish();

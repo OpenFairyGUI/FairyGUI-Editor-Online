@@ -172,7 +172,7 @@ export function requestPasteConflictStrategy(
         dialog.name = "desktopPasteOptionDialog";
         const content = fgui.UIPackage.createObject("Builder", "PasteOptionDialog").asCom;
         dialog.contentPane = content;
-        content.getChild("frame").asLabel.title = "Paste options";
+        content.getChild("frame").asLabel.title = "粘贴选项";
         content.getChild("n42").text = summary;
         content.getChild("n42").tooltips = summary;
         content.getController("c1").selectedIndex = 0;
@@ -183,7 +183,7 @@ export function requestPasteConflictStrategy(
             dialog.dispose();
             if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
             options.setDebugAttribute("data-fairy-editor-paste-options", value || "cancelled");
-            if (value === null) options.setStatus("Resource import conflict handling cancelled.");
+            if (value === null) options.setStatus("已取消资源导入冲突处理。");
             resolve(value);
         };
         content.getChild("n3").asButton.onClick(options.eventOwner, () => {
@@ -194,7 +194,7 @@ export function requestPasteConflictStrategy(
         options.setActiveDialog(dialog);
         dialog.show();
         options.setDebugAttribute("data-fairy-editor-paste-options", "open");
-        options.setStatus("Choose how to handle conflicting imported resources.");
+        options.setStatus("请选择导入资源冲突的处理方式。");
     });
 }
 
@@ -228,8 +228,12 @@ export function requestEditorPackage(
                 const item = list.addItemFromPool().asButton;
                 item.data = entry.id;
                 item.title = entry.name;
-                item.getChild("path").text = entry.id;
-                item.getChild("delete").visible = false;
+                item.icon = fgui.UIPackage.getItemURL("Builder", "icon_package");
+                item.tooltips = `${entry.name} (${entry.id})`;
+                const pathChild = item.getChild("path");
+                if (pathChild) pathChild.text = entry.id;
+                const deleteChild = item.getChild("delete");
+                if (deleteChild) deleteChild.visible = false;
                 if (entry.id === selectedId) list.selectedIndex = list.numChildren - 1;
             }
             ok.enabled = list.selectedIndex >= 0;
@@ -237,10 +241,19 @@ export function requestEditorPackage(
         const close = (value: string | null): void => {
             if (settled) return;
             settled = true;
-            dialog.dispose();
-            if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+            lifecycle.close();
             resolve(value);
         };
+        const lifecycle = bindModalDialogLifecycle(dialog, {
+            eventOwner: options.eventOwner,
+            getActiveDialog: options.getActiveDialog,
+            setActiveDialog: options.setActiveDialog,
+            onDispose: () => {
+                if (settled) return;
+                settled = true;
+                resolve(null);
+            },
+        });
         list.on(fgui.Events.CLICK_ITEM, options.eventOwner, (itemObject: fgui.GObject) => {
             selectedId = String(itemObject.data || "");
             ok.enabled = Boolean(selectedId);
@@ -248,7 +261,6 @@ export function requestEditorPackage(
         search.on(Laya.Event.INPUT, options.eventOwner, render);
         ok.onClick(options.eventOwner, () => close(selectedId || null));
         content.getChild("cancel").asButton.onClick(options.eventOwner, () => close(null));
-        dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => close(null));
         options.setActiveDialog(dialog);
         render();
         dialog.show();
@@ -279,7 +291,7 @@ export function showEditorConfirmation(
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
     confirm.title = confirmTitle;
-    cancel.title = "Cancel";
+    cancel.title = "取消";
     const lifecycle = bindModalDialogLifecycle(dialog, {
         eventOwner: options.eventOwner,
         getActiveDialog: options.getActiveDialog,

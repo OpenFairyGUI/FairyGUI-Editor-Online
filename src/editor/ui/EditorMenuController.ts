@@ -55,7 +55,7 @@ interface EditorMenuState {
     selectedTransition: boolean;
     selectedTimelineItem: boolean;
     hierarchyExpanded: boolean;
-    leftTopPanelMode: "library" | "favorites" | "search" | "reference" | "transition";
+    leftTopPanelMode: "library" | "favorites" | "search";
     leftDockVisible: boolean;
     inspectorDockVisible: boolean;
     consoleVisible: boolean;

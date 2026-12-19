@@ -91,8 +91,10 @@ export class EditorAuthoringDialogs {
 
     private getLibraryActionSelection() {
         const selection = this.explorer.library.getInspectorSelection();
-        const pkg = selection
-            ? this.session.snapshot?.packages.find((pkg) => pkg.id === selection.packageId) || null
+        const preferredPackageId = selection?.packageId || this.explorer.library.packageId;
+        const pkg = preferredPackageId
+            ? this.session.snapshot?.packages.find((candidate) => candidate.id === preferredPackageId)
+                || this.document.getSelectedPackage()
             : this.document.getSelectedPackage();
         const resource = selection?.kind === "resource"
             ? this.explorer.findResource(selection.packageId, selection.resourceId)

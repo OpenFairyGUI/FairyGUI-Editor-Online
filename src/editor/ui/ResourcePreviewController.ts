@@ -5,7 +5,7 @@ import type {
     ProjectSnapshotPackage,
     ProjectSnapshotResource,
 } from "../model/ProjectSnapshot";
-import { disposePopupMenu } from "./EditorFormControls";
+import { disposePopupMenu, setOverflowText } from "./EditorFormControls";
 
 export class ResourcePreviewController {
     private readonly desc: fgui.GTextField;
@@ -93,7 +93,7 @@ export class ResourcePreviewController {
         try {
             if (resource.type === "MovieClipResource" && bytes instanceof Uint8Array) {
                 this.showMovieClip(bytes);
-                this.desc.text = `${label} · JTA · ${this.movieClip?.frames.length || 0} frames`;
+                setOverflowText(this.desc, `${label} · 动画 · ${this.movieClip?.frames.length || 0} 帧`);
             } else if (resource.type === "FontResource") {
                 const textureId = String(
                     (liveResource?.metadata as { textureId?: unknown } | null | undefined)?.textureId || "",
@@ -101,30 +101,30 @@ export class ResourcePreviewController {
                 const texture = textureId
                     ? findResource(this.getWorkingProject(), { packageId, resourceId: textureId })
                     : null;
-                if (!(texture?.sourceBytes instanceof Uint8Array)) throw new Error("bitmap font texture is unavailable");
+                if (!(texture?.sourceBytes instanceof Uint8Array)) throw new Error("位图字体贴图不可用");
                 this.showImage(texture.sourceBytes, texture.fileName || "");
-                this.desc.text = `${label} · Bitmap font`;
+                setOverflowText(this.desc, `${label} · 位图字体`);
             } else if (resource.type === "SoundResource" && bytes instanceof Uint8Array) {
                 this.showSound(bytes, resource.fileName);
-                this.desc.text = `${label} · Sound`;
+                setOverflowText(this.desc, `${label} · 声音`);
             } else if (bytes instanceof Uint8Array && this.showImage(bytes, resource.fileName)) {
-                this.desc.text = `${label} · ${resource.type === "ImageResource" ? "Image" : resource.type}`;
+                setOverflowText(this.desc, `${label} · ${resource.type === "ImageResource" ? "图片" : resource.type}`);
             } else {
-                throw new Error("preview bytes are unavailable or unsupported");
+                throw new Error("当前资源暂无可用预览数据");
             }
             this.setDebugAttribute(
                 "data-fairy-editor-resource-preview",
                 `${resource.type}:${packageId}/${resource.id}`,
             );
-            this.setStatus(`Previewing resource ${resource.name || resource.id}.`);
+            this.setStatus(`正在预览资源：${resource.name || resource.id}。`);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             this.resetMedia();
             this.host.visible = false;
             this.playButton.visible = false;
-            this.desc.text = `${label} · Preview unavailable`;
+            setOverflowText(this.desc, `${label} · 预览不可用`);
             this.setDebugAttribute("data-fairy-editor-resource-preview", `unavailable:${packageId}/${resource.id}`);
-            this.setStatus(`Resource preview unavailable: ${message}.`);
+            this.setStatus(`资源预览不可用：${message}。`);
         }
     }
 
@@ -141,11 +141,11 @@ export class ResourcePreviewController {
         this.optionButton.visible = true;
         this.optionButton.tooltips = this.getComponentPreviewEnabled() ? "关闭组件缩略预览" : "开启组件缩略预览";
         this.host.visible = false;
-        this.desc.text = `${pkg.name}/${component.name} ${component.width}x${component.height}`;
+        setOverflowText(this.desc, `${pkg.name}/${component.name} ${component.width}x${component.height}`);
         this.setDebugAttribute("data-fairy-editor-resource-preview", `Component:${pkg.id}/${component.id}`);
-        this.setStatus(`Previewing component ${component.name || component.id}.`);
+        this.setStatus(`正在预览组件：${component.name || component.id}。`);
         if (!this.getComponentPreviewEnabled()) {
-            this.desc.text += " · Preview disabled";
+            setOverflowText(this.desc, `${pkg.name}/${component.name} ${component.width}x${component.height} · 已关闭预览`);
             return;
         }
         void this.createComponentPreview(projectId, pkg.name, component.name).then((preview) => {
@@ -156,7 +156,7 @@ export class ResourcePreviewController {
             ) {
                 preview?.dispose();
                 if (!preview && revision === this.componentRevision) {
-                    this.desc.text = `${pkg.name}/${component.name} ${component.width}x${component.height} · Preview unavailable`;
+                    setOverflowText(this.desc, `${pkg.name}/${component.name} ${component.width}x${component.height} · 需先发布后预览`);
                 }
                 return;
             }
@@ -183,7 +183,7 @@ export class ResourcePreviewController {
             this.playButton.selected = true;
         }).catch((error) => {
             this.playButton.selected = false;
-            this.setStatus(`Sound preview failed: ${error instanceof Error ? error.message : String(error)}.`);
+            this.setStatus(`声音预览播放失败：${error instanceof Error ? error.message : String(error)}。`);
         });
         return true;
     }
@@ -191,7 +191,7 @@ export class ResourcePreviewController {
     openWithBrowser(packageId: string, resource: ProjectSnapshotResource): boolean {
         const liveResource = findResource(this.getWorkingProject(), { packageId, resourceId: resource.id });
         if (!(liveResource?.sourceBytes instanceof Uint8Array)) {
-            this.setStatus(`Resource open unavailable: ${resource.name || resource.id} is not hydrated.`);
+            this.setStatus(`无法在浏览器中打开资源：${resource.name || resource.id} 尚未加载二进制数据。`);
             return false;
         }
         const mimeType = resource.type === "SoundResource"
@@ -204,7 +204,7 @@ export class ResourcePreviewController {
         const opened = window.open(url, "_blank");
         if (!opened) {
             URL.revokeObjectURL(url);
-            this.setStatus("Resource open was blocked by the browser.");
+            this.setStatus("浏览器拦截了资源预览弹窗，请允许弹出窗口后重试。");
             return false;
         }
         opened.opener = null;
@@ -213,7 +213,7 @@ export class ResourcePreviewController {
             this.externalUrls.delete(url);
         }, 60_000);
         this.externalUrls.set(url, timer);
-        this.setStatus(`Opened resource ${resource.name || resource.id} in the browser.`);
+        this.setStatus(`已在新标签页打开资源：${resource.name || resource.id}。`);
         return true;
     }
 
@@ -222,7 +222,7 @@ export class ResourcePreviewController {
         this.activeComponent = null;
         this.resetMedia();
         this.host.visible = false;
-        this.playButton.visible = true;
+        this.playButton.visible = false;
         this.playButton.selected = false;
         this.optionButton.visible = true;
         this.setDebugAttribute("data-fairy-editor-resource-preview", "none");
@@ -268,8 +268,9 @@ export class ResourcePreviewController {
         disposePopupMenu(this.optionsMenu);
         const menu = new fgui.PopupMenu();
         const item = menu.addItem("组件缩略图", this.toggleComponentPreview.bind(this));
-        item.selected = this.getComponentPreviewEnabled();
         item.name = "resourcePreviewComponentThumbnail";
+        menu.setItemCheckable(item.name, true);
+        menu.setItemChecked(item.name, this.getComponentPreviewEnabled());
         this.optionsMenu = menu;
         menu.show(this.optionButton);
     }

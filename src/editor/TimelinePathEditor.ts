@@ -238,11 +238,15 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
 
     const toCanvas = (point: PathPoint): PathPoint => ({
         x: PLOT_PADDING + (point.x - bounds.minX) / (bounds.maxX - bounds.minX) * (PLOT_WIDTH - PLOT_PADDING * 2),
-        y: PLOT_HEIGHT - PLOT_PADDING - (point.y - bounds.minY) / (bounds.maxY - bounds.minY) * (PLOT_HEIGHT - PLOT_PADDING * 2),
+        y: options.mode === "ease"
+            ? PLOT_HEIGHT - PLOT_PADDING - (point.y - bounds.minY) / (bounds.maxY - bounds.minY) * (PLOT_HEIGHT - PLOT_PADDING * 2)
+            : PLOT_PADDING + (point.y - bounds.minY) / (bounds.maxY - bounds.minY) * (PLOT_HEIGHT - PLOT_PADDING * 2),
     });
     const fromCanvas = (point: PathPoint): PathPoint => ({
         x: bounds.minX + (point.x - PLOT_PADDING) / (PLOT_WIDTH - PLOT_PADDING * 2) * (bounds.maxX - bounds.minX),
-        y: bounds.minY + (PLOT_HEIGHT - PLOT_PADDING - point.y) / (PLOT_HEIGHT - PLOT_PADDING * 2) * (bounds.maxY - bounds.minY),
+        y: options.mode === "ease"
+            ? bounds.minY + (PLOT_HEIGHT - PLOT_PADDING - point.y) / (PLOT_HEIGHT - PLOT_PADDING * 2) * (bounds.maxY - bounds.minY)
+            : bounds.minY + (point.y - PLOT_PADDING) / (PLOT_HEIGHT - PLOT_PADDING * 2) * (bounds.maxY - bounds.minY),
     });
 
     const redraw = (): void => {
@@ -307,20 +311,32 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
         removePointButton.touchable = !removePointButton.grayed;
         redraw();
     };
-    const updateSelectedPoint = (): void => {
+    const tryCompleteNumber = (input: fgui.GTextInput): number | null => {
+        const raw = input.text.trim();
+        if (!raw || raw === "-" || raw === "+" || raw === "." || raw === "-." || raw === "+." || raw.endsWith(".")) {
+            return null;
+        }
+        const value = Number(raw);
+        return Number.isFinite(value) ? value : null;
+    };
+    const updateSelectedPoint = (syncFields = true): void => {
         const point = points[selectedIndex];
         if (!point) return;
         point.curveType = Math.max(0, Math.min(3, Number(typeCombo.value))) as TimelinePathPoint["curveType"];
         const endpointLocked = options.mode === "ease" && (selectedIndex === 0 || selectedIndex === points.length - 1);
+        const readValue = (input: fgui.GTextInput, fallback: number): number => (
+            syncFields ? finiteInput(input, fallback) : (tryCompleteNumber(input) ?? fallback)
+        );
         if (!endpointLocked) {
-            point.x = finiteInput(xInput.input, point.x);
-            point.y = finiteInput(yInput.input, point.y);
+            point.x = readValue(xInput.input, point.x);
+            point.y = readValue(yInput.input, point.y);
         }
-        point.control1X = finiteInput(c1xInput.input, point.control1X);
-        point.control1Y = finiteInput(c1yInput.input, point.control1Y);
-        point.control2X = finiteInput(c2xInput.input, point.control2X);
-        point.control2Y = finiteInput(c2yInput.input, point.control2Y);
-        loadSelectedPoint();
+        point.control1X = readValue(c1xInput.input, point.control1X);
+        point.control1Y = readValue(c1yInput.input, point.control1Y);
+        point.control2X = readValue(c2xInput.input, point.control2X);
+        point.control2Y = readValue(c2yInput.input, point.control2Y);
+        if (syncFields) loadSelectedPoint();
+        else redraw();
     };
 
     const stopDrag = (): void => {
@@ -401,9 +417,13 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
         selectedIndex = Math.max(0, Number(pointCombo.value) || 0);
         loadSelectedPoint();
     });
-    typeCombo.on(fgui.Events.STATE_CHANGED, dialog, updateSelectedPoint);
+    typeCombo.on(fgui.Events.STATE_CHANGED, dialog, () => updateSelectedPoint(true));
     for (const value of [xInput, yInput, c1xInput, c1yInput, c2xInput, c2yInput]) {
-        value.input.on(Laya.Event.INPUT, dialog, updateSelectedPoint);
+        value.input.on(Laya.Event.INPUT, dialog, () => updateSelectedPoint(false));
+        value.input.on(Laya.Event.BLUR, dialog, () => updateSelectedPoint(true));
+        value.input.on(Laya.Event.KEY_DOWN, dialog, (event: Laya.Event) => {
+            if (event.key === "Enter") updateSelectedPoint(true);
+        });
     }
     plotHost.on(Laya.Event.MOUSE_DOWN, dialog, onPlotMouseDown);
     addPointButton.onClick(dialog, () => {
@@ -459,10 +479,10 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
 
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
-    confirm.title = "Apply Curve";
+    confirm.title = "应用曲线";
     confirm.setXY(448, 394);
     confirm.setSize(94, 22);
-    cancel.title = "Cancel";
+    cancel.title = "取消";
     cancel.setXY(550, 394);
     cancel.setSize(94, 22);
     const pathLifecycle = bindModalDialogLifecycle(dialog, {

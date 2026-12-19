@@ -1,5 +1,10 @@
-import { inspectDisplayNode } from "../commands/HighRiskAuthoringTransactions";
+import {
+    inspectDisplayNode,
+    type DisplayNodeRelationModel,
+    type TypedGearModel,
+} from "../commands/HighRiskAuthoringTransactions";
 import type {
+    ComponentEditableProperties,
     DisplayNodeEditableProps,
     EditorCommandSessionState,
     SetDisplayNodePropsCommand,
@@ -29,6 +34,12 @@ interface InspectorSnapshotOptions {
     selectedNodes: ProjectSnapshotDisplayNode[];
     commandSession: EditorCommandSessionState;
     componentCustomPropertiesEditable: boolean;
+    onCommitComponent?: (
+        size: { width: number; height: number },
+        properties: ComponentEditableProperties,
+    ) => void;
+    onCommitRelations?: (relations: DisplayNodeRelationModel["relations"]) => void;
+    onCommitGears?: (gears: TypedGearModel[]) => void;
 }
 
 export type InspectorMultiSelectionValuesResult =
@@ -133,7 +144,7 @@ export class InspectorController {
         selectedNode: ProjectSnapshotDisplayNode,
     ): SetDisplayNodePropsCommand {
         const props: DisplayNodeEditableProps = {};
-        const name = this.fields.name?.text?.trim();
+        const name = this.fields.groupEditor?.name.text.trim() ?? this.fields.name?.text?.trim();
         if (name && name !== selectedNode.name) props.name = name;
         const position = {
             x: this.fields.x?.numberValue ?? selectedNode.x,
@@ -161,6 +172,12 @@ export class InspectorController {
         if (customData !== selectedNode.customData) props.customData = customData;
 
         if (selectedNode.type === "GGroup") {
+            if (this.fields.groupEditor && selectedNode.groupProperties) {
+                const groupProps = this.fields.groupEditor.read(selectedNode.groupProperties);
+                if (groupProps && JSON.stringify(groupProps) !== JSON.stringify(selectedNode.groupProperties)) {
+                    props.groupProperties = groupProps;
+                }
+            }
             return {
                 kind: "setDisplayNodeProps",
                 selector: {
@@ -215,7 +232,10 @@ export class InspectorController {
         if (textEditor) {
             const text = textEditor.text.title;
             const font = textEditor.font.title.trim();
-            const fontSize = Number(textEditor.fontSize.title.trim());
+            const parsedFontSize = Number(textEditor.fontSize.title.trim());
+            const fontSize = Number.isFinite(parsedFontSize) && parsedFontSize > 0
+                ? parsedFontSize
+                : selectedNode.fontSize;
             if (text !== selectedNode.text) props.text = text;
             if (font !== selectedNode.font) props.font = font;
             if (fontSize !== selectedNode.fontSize) props.fontSize = fontSize;
@@ -244,6 +264,30 @@ export class InspectorController {
                 props.textProperties = textProperties;
             }
         }
+        if (this.fields.imageEditor && selectedNode.imageProperties) {
+            const imageProps = this.fields.imageEditor.read(selectedNode.imageProperties);
+            if (JSON.stringify(imageProps) !== JSON.stringify(selectedNode.imageProperties)) {
+                props.imageProperties = imageProps;
+            }
+        }
+        if (this.fields.graphEditor && selectedNode.graphProperties) {
+            const graphProps = this.fields.graphEditor.read(selectedNode.graphProperties);
+            if (graphProps && JSON.stringify(graphProps) !== JSON.stringify(selectedNode.graphProperties)) {
+                props.graphProperties = graphProps;
+            }
+        }
+        if (this.fields.loaderEditor && selectedNode.loaderProperties) {
+            const loaderProps = this.fields.loaderEditor.read(selectedNode.loaderProperties);
+            if (loaderProps && JSON.stringify(loaderProps) !== JSON.stringify(selectedNode.loaderProperties)) {
+                props.loaderProperties = loaderProps;
+            }
+        }
+        if (this.fields.listEditor && selectedNode.listProperties) {
+            const listProps = this.fields.listEditor.read(selectedNode.listProperties);
+            if (listProps && JSON.stringify(listProps) !== JSON.stringify(selectedNode.listProperties)) {
+                props.listProperties = listProps;
+            }
+        }
         const pivotEditable = selectedNode.type !== "GGroup" && selectedNode.type !== "GLoader3D";
         if (pivotEditable) {
             const pivot = {
@@ -269,7 +313,7 @@ export class InspectorController {
         };
     }
 
-    renderResource(resource: ProjectSnapshotResource | null): void {
+    renderResource(resource: ProjectSnapshotResource | null, editable = false): void {
         if (!resource) {
             this.renderLines(["未选择资源"]);
             return;
@@ -282,6 +326,13 @@ export class InspectorController {
             lines.push(`${resource.width ?? "-"} × ${resource.height ?? "-"}`);
         }
         this.panel.renderSummary("资源", lines);
+        if (
+            resource.type === "ImageResource"
+            || resource.type === "MovieClipResource"
+            || resource.type === "FontResource"
+        ) {
+            this.panel.appendResourceEditAction(resource.type, editable);
+        }
         this.layout();
     }
 
@@ -319,7 +370,12 @@ export class InspectorController {
         if (selectedNode) this.renderLines([]);
         else this.panel.renderSummary(selectedComponent ? "组件" : selectedPackage ? "资源包" : "项目", leadingLines);
         if (selectedPackage && selectedComponent && !selectedNode) {
-            this.panel.appendComponentEditor(selectedComponent, commandSession.liveSession);
+            this.panel.appendComponentEditor(selectedComponent, commandSession.liveSession, {
+                workingProject,
+                selectedPackageId: selectedPackage.id,
+                quickPresets: readProjectQuickPresets(workingProject),
+                onCommitComponent: options.onCommitComponent,
+            });
         } else if (selectedPackage && selectedComponent && selectedNode && selectedNodes.length === 1) {
             const inspection = inspectDisplayNode(workingProject, {
                 packageId: selectedPackage.id,
@@ -329,12 +385,16 @@ export class InspectorController {
             this.panel.appendCommandEditor({
                 selectedNode,
                 selectedPackage,
+                selectedComponent,
+                workingProject,
                 liveSession: commandSession.liveSession,
                 componentCustomPropertiesEditable: options.componentCustomPropertiesEditable,
                 relationCount: inspection?.relationCount || 0,
                 gearCount: inspection?.gears.length || 0,
                 actionsEnabled: Boolean(inspection?.duplicateEnabled),
                 quickPresets: readProjectQuickPresets(workingProject),
+                onCommitRelations: options.onCommitRelations,
+                onCommitGears: options.onCommitGears,
             });
         } else if (selectedPackage && selectedComponent && selectedNode) {
             this.panel.appendMultiSelectionEditor({

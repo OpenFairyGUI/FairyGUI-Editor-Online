@@ -95,7 +95,7 @@ export function showTimelineItemEditor(
     hint.setSize(608, 18);
     hint.color = "#8ccf7e";
 
-    addInspectorLine(content, "timelineActionTypeLabel", "Action", 16, 62, 52, "#bdbdbd");
+    addInspectorLine(content, "timelineActionTypeLabel", "动作", 16, 62, 52, "#bdbdbd");
     const actionInput = createTimelineComboBox(
         content,
         "timelineActionType",
@@ -106,7 +106,7 @@ export function showTimelineItemEditor(
         TRANSITION_ACTIONS.map((_, index) => String(index)),
         Math.max(0, Math.min(TRANSITION_ACTIONS.length - 1, Number(sourceModel.actionType || 0))),
     );
-    addInspectorLine(content, "timelineActionTargetLabel", "Target", 236, 62, 48, "#bdbdbd");
+    addInspectorLine(content, "timelineActionTargetLabel", "目标", 236, 62, 48, "#bdbdbd");
     const targetItems = ["(component root)", ...component.children.map((node) => node.name || node.id)];
     const targetValues = ["", ...component.children.map((node) => node.id)];
     const targetInput = createTimelineComboBox(
@@ -120,9 +120,9 @@ export function showTimelineItemEditor(
         Math.max(0, targetValues.indexOf(String(sourceModel.targetNodeId || ""))),
     );
 
-    addInspectorLine(content, "timelineActionTimeLabel", "Time", 16, 90, 40, "#bdbdbd");
+    addInspectorLine(content, "timelineActionTimeLabel", "时间", 16, 90, 40, "#bdbdbd");
     const timeInput = createInspectorTextInput(content, "timelineActionTime", 58, 86, 62, String(sourceModel.time ?? 0), true);
-    addInspectorLine(content, "timelineActionDurationLabel", "Duration", 132, 90, 54, "#bdbdbd");
+    addInspectorLine(content, "timelineActionDurationLabel", "时长", 132, 90, 54, "#bdbdbd");
     const durationInput = createInspectorTextInput(content, "timelineActionDuration", 188, 86, 62, String(sourceModel.duration ?? 0), true);
     let tweenControl!: ReturnType<typeof createCheckButton>;
     tweenControl = createCheckButton(
@@ -140,7 +140,7 @@ export function showTimelineItemEditor(
         },
     );
 
-    const startValueLabel = addInspectorLine(content, "timelineActionStartLabel", "Start value", 16, 118, 72, "#bdbdbd");
+    const startValueLabel = addInspectorLine(content, "timelineActionStartLabel", "起始值", 16, 118, 72, "#bdbdbd");
     const startInput = createInspectorTextInput(
         content,
         "timelineActionStart",
@@ -188,7 +188,7 @@ export function showTimelineItemEditor(
         soundValues,
         Math.max(0, soundValues.indexOf(sourceSoundUrl)),
     );
-    const soundVolumeLabel = addInspectorLine(content, "timelineActionSoundVolumeLabel", "Volume", 456, 118, 48, "#bdbdbd");
+    const soundVolumeLabel = addInspectorLine(content, "timelineActionSoundVolumeLabel", "音量", 456, 118, 48, "#bdbdbd");
     const soundVolumeInput = createInspectorTextInput(
         content,
         "timelineActionSoundVolume",
@@ -198,7 +198,7 @@ export function showTimelineItemEditor(
         String(sourceModel.startValue?.[1] ?? 100),
         true,
     );
-    addInspectorLine(content, "timelineActionEndLabel", "End value", 16, 146, 72, "#bdbdbd");
+    addInspectorLine(content, "timelineActionEndLabel", "结束值", 16, 146, 72, "#bdbdbd");
     const endInput = createInspectorTextInput(
         content,
         "timelineActionEnd",
@@ -249,7 +249,7 @@ export function showTimelineItemEditor(
     bindTimelineColorPicker(startColorButton, startInput, "Timeline start color");
     bindTimelineColorPicker(endColorButton, endInput, "Timeline end color");
 
-    addInspectorLine(content, "timelineActionEaseLabel", "Ease", 16, 174, 40, "#bdbdbd");
+    addInspectorLine(content, "timelineActionEaseLabel", "缓动", 16, 174, 40, "#bdbdbd");
     const easeInput = createTimelineComboBox(
         content,
         "timelineActionEase",
@@ -260,7 +260,7 @@ export function showTimelineItemEditor(
         TRANSITION_EASES.map((_, index) => String(index)),
         Math.max(0, Math.min(TRANSITION_EASES.length - 1, Number(sourceModel.easeType || 0))),
     );
-    addInspectorLine(content, "timelineActionRepeatLabel", "Repeat", 222, 174, 46, "#bdbdbd");
+    addInspectorLine(content, "timelineActionRepeatLabel", "重复", 222, 174, 46, "#bdbdbd");
     const repeatInput = createInspectorTextInput(content, "timelineActionRepeat", 270, 170, 62, String(sourceModel.repeat ?? 0), true);
     let yoyoControl!: ReturnType<typeof createCheckButton>;
     yoyoControl = createCheckButton(
@@ -276,16 +276,16 @@ export function showTimelineItemEditor(
         },
     );
 
-    addInspectorLine(content, "timelineActionLabelLabel", "Label", 16, 202, 40, "#bdbdbd");
+    addInspectorLine(content, "timelineActionLabelLabel", "标签", 16, 202, 40, "#bdbdbd");
     const labelInput = createInspectorTextInput(content, "timelineActionLabel", 58, 198, 248, String(sourceModel.label || ""), true);
-    addInspectorLine(content, "timelineActionEndLabelLabel", "End label", 320, 202, 62, "#bdbdbd");
+    addInspectorLine(content, "timelineActionEndLabelLabel", "结束标签", 320, 202, 62, "#bdbdbd");
     const endLabelInput = createInspectorTextInput(content, "timelineActionEndLabel", 384, 198, 240, String(sourceModel.endLabel || ""), true);
-    addInspectorLine(content, "timelineActionPathLabel", "Path", 16, 230, 40, "#bdbdbd");
+    addInspectorLine(content, "timelineActionPathLabel", "路径", 16, 230, 40, "#bdbdbd");
     const pathInput = createInspectorTextInput(content, "timelineActionPath", 58, 226, 486, String(sourceModel.path || ""), true);
-    const pathEditButton = createInspectorButton(content, "timelineActionPathEdit", "Edit...", 552, 225, 72);
-    addInspectorLine(content, "timelineActionCustomEaseLabel", "Custom ease", 16, 258, 76, "#bdbdbd");
+    const pathEditButton = createInspectorButton(content, "timelineActionPathEdit", "编辑…", 552, 225, 72);
+    addInspectorLine(content, "timelineActionCustomEaseLabel", "自定义缓动", 16, 258, 76, "#bdbdbd");
     const customEaseInput = createInspectorTextInput(content, "timelineActionCustomEase", 94, 254, 450, String(sourceModel.customEasePath || ""), true);
-    const customEaseEditButton = createInspectorButton(content, "timelineActionCustomEaseEdit", "Edit...", 552, 253, 72);
+    const customEaseEditButton = createInspectorButton(content, "timelineActionCustomEaseEdit", "编辑…", 552, 253, 72);
     let activeCurveDialog: fgui.Window | null = null;
     const timelineLifecycle = bindModalDialogLifecycle(dialog, {
         eventOwner: options.eventOwner,
@@ -428,10 +428,10 @@ export function showTimelineItemEditor(
 
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
-    confirm.title = mode === "add" ? "Add Action" : "Apply";
+    confirm.title = mode === "add" ? "添加动作" : "应用";
     confirm.setXY(430, 342);
     confirm.setSize(92, 22);
-    cancel.title = "Cancel";
+    cancel.title = "取消";
     cancel.setXY(532, 342);
     cancel.setSize(92, 22);
     confirm.onClick(options.eventOwner, () => {
@@ -578,8 +578,8 @@ export function showTransitionPropertiesEditor(options: TimelineItemEditorContex
 
     const save = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
-    save.title = "Save";
-    cancel.title = "Cancel";
+    save.title = "保存";
+    cancel.title = "取消";
     save.setXY(116, 218);
     save.setSize(80, 22);
     cancel.setXY(208, 218);

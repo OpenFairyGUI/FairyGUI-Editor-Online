@@ -6,9 +6,15 @@ export const DESKTOP_PANEL_GAP = 4;
 export type DesktopLeftTopPanelMode =
     | "library"
     | "favorites"
-    | "search"
-    | "reference"
+    | "search";
+
+export type DesktopHierarchyPanelMode =
+    | "hierarchy"
     | "transition";
+
+export type DesktopInspectorPanelMode =
+    | "inspector"
+    | "reference";
 
 export interface DesktopLayoutPanels {
     library: fgui.GComponent;
@@ -26,6 +32,10 @@ interface DesktopLayoutOptions {
     panels: DesktopLayoutPanels;
     libraryDock: fgui.GComponent;
     hierarchyDock: fgui.GComponent;
+    previewDock: fgui.GComponent;
+    inspectorDock: fgui.GComponent;
+    bottomDock: fgui.GComponent;
+    bottomDockCloseButton: fgui.GButton;
     favoritesView: fgui.GComponent;
     searchView: fgui.GComponent;
     referenceView: fgui.GComponent;
@@ -38,11 +48,12 @@ interface DesktopLayoutOptions {
     getWorkspaceName: () => string;
     isTestActive: () => boolean;
     afterLayout: () => void;
+    onLibraryColumnsResized?: () => void;
     setDebugAttribute: (name: string, value: string) => void;
     setStatus: (message: string) => void;
 }
 
-type DockSplitterKind = "left" | "right" | "library" | "preview";
+type DockSplitterKind = "left" | "right" | "library" | "preview" | "bottom" | "libraryColumn";
 
 interface DockSplitterDragState {
     kind: DockSplitterKind;
@@ -65,16 +76,20 @@ const MIN_HIERARCHY_DOCK_HEIGHT = 122;
 export class DesktopLayoutController {
     leftDockVisible = true;
     leftTopPanelMode: DesktopLeftTopPanelMode = "library";
+    hierarchyPanelMode: DesktopHierarchyPanelMode = "hierarchy";
+    inspectorPanelMode: DesktopInspectorPanelMode = "inspector";
     inspectorDockVisible = true;
     timelineVisible = false;
     consoleVisible = false;
 
-    private readonly splitters: Record<DockSplitterKind, fgui.GGraph>;
+    private readonly splitters: Record<"left" | "right" | "library" | "preview" | "bottom", fgui.GGraph>;
     private splitterDragState: DockSplitterDragState | null = null;
     private preferredLeftWidth: number | null = null;
     private preferredRightWidth: number | null = null;
     private preferredLibraryHeight: number | null = null;
     private preferredPreviewHeight: number | null = null;
+    private preferredBottomHeight: number | null = null;
+    private preferredLibraryTreeRatio = 137 / 283;
 
     constructor(private readonly options: DesktopLayoutOptions) {
         this.splitters = {
@@ -82,11 +97,19 @@ export class DesktopLayoutController {
             right: this.createSplitter("desktopRightDockSplitter", "right"),
             library: this.createSplitter("desktopLibraryDockSplitter", "library"),
             preview: this.createSplitter("desktopPreviewDockSplitter", "preview"),
+            bottom: this.createSplitter("desktopBottomDockSplitter", "bottom"),
         };
+        const sep = options.panels.library.getChild("sep");
+        if (sep) {
+            sep.touchable = true;
+            sep.on(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown, ["libraryColumn"]);
+        }
     }
 
     dispose(): void {
         this.cancelSplitterDrag(false);
+        const sep = this.options.panels.library.getChild("sep");
+        sep?.off(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown);
         for (const splitter of Object.values(this.splitters)) {
             splitter.removeFromParent();
             splitter.dispose();
@@ -102,10 +125,16 @@ export class DesktopLayoutController {
             panels,
             libraryDock,
             hierarchyDock,
+            previewDock,
+            inspectorDock,
+            bottomDock,
+            bottomDockCloseButton,
             favoritesView,
             searchView,
             referenceView,
             transitionListView,
+            timelineView,
+            consoleView,
             testView,
         } = this.options;
         mainView.makeFullScreen();
@@ -172,25 +201,48 @@ export class DesktopLayoutController {
             + (componentPreviewEnabled ? DESKTOP_PANEL_GAP : 0);
 
         const workspaceVisible = !startScene.visible;
-        const libraryDockVisible = workspaceVisible
-            && this.leftDockVisible
-            && ["library", "favorites", "search"].includes(this.leftTopPanelMode);
+        const testActive = this.options.isTestActive();
+        const libraryDockVisible = workspaceVisible && this.leftDockVisible;
         libraryDock.visible = libraryDockVisible;
         panels.library.visible = libraryDockVisible && this.leftTopPanelMode === "library";
         favoritesView.visible = libraryDockVisible && this.leftTopPanelMode === "favorites";
         searchView.visible = libraryDockVisible && this.leftTopPanelMode === "search";
-        referenceView.visible = workspaceVisible
-            && this.leftDockVisible
-            && this.leftTopPanelMode === "reference";
-        transitionListView.visible = workspaceVisible
-            && this.leftDockVisible
-            && this.leftTopPanelMode === "transition";
+
         hierarchyDock.visible = workspaceVisible && this.leftDockVisible;
-        panels.hierarchy.visible = hierarchyDock.visible;
-        panels.preview.visible = workspaceVisible && this.leftDockVisible && componentPreviewEnabled;
-        panels.document.visible = workspaceVisible && !this.options.isTestActive();
-        testView.visible = workspaceVisible && this.options.isTestActive();
-        panels.inspector.visible = workspaceVisible && this.inspectorDockVisible;
+        panels.hierarchy.visible = hierarchyDock.visible && this.hierarchyPanelMode === "hierarchy";
+        transitionListView.visible = hierarchyDock.visible && this.hierarchyPanelMode === "transition";
+
+        previewDock.visible = workspaceVisible && this.leftDockVisible && componentPreviewEnabled;
+        panels.preview.visible = previewDock.visible;
+
+        inspectorDock.visible = workspaceVisible && this.inspectorDockVisible;
+        panels.inspector.visible = inspectorDock.visible && this.inspectorPanelMode === "inspector";
+        referenceView.visible = inspectorDock.visible && this.inspectorPanelMode === "reference";
+
+        const activeBottomTab: "timeline" | "console" | null = !workspaceVisible
+            ? null
+            : this.consoleVisible
+                ? "console"
+                : this.timelineVisible && !testActive
+                    ? "timeline"
+                    : null;
+        const bottomDockVisible = activeBottomTab !== null;
+        const bottomDockHeight = bottomDockVisible
+            ? this.clamp(
+                this.preferredBottomHeight ?? DESKTOP_TIMELINE_HEIGHT,
+                120,
+                Math.max(120, availableHeight - 200),
+            )
+            : 0;
+        const centerHeight = bottomDockVisible
+            ? Math.max(180, availableHeight - bottomDockHeight - DESKTOP_PANEL_GAP)
+            : availableHeight;
+
+        panels.document.visible = workspaceVisible && !testActive;
+        testView.visible = workspaceVisible && testActive;
+        bottomDock.visible = bottomDockVisible;
+        timelineView.visible = bottomDockVisible && activeBottomTab === "timeline";
+        consoleView.visible = bottomDockVisible && activeBottomTab === "console";
 
         this.setBounds(libraryDock, holder.x, holder.y, leftWidth, libraryHeight);
         const libraryContent = libraryDock.getChild("content").asCom;
@@ -199,10 +251,11 @@ export class DesktopLayoutController {
             panel.setXY(0, 0);
             panel.setSize(libraryContent.width, libraryContent.height);
         }
-        libraryDock.getChild("tab2").asList.selectedIndex = ["library", "favorites", "search"]
-            .indexOf(this.leftTopPanelMode);
-        this.setBounds(referenceView, holder.x, holder.y, leftWidth, libraryHeight);
-        this.setBounds(transitionListView, holder.x, holder.y, leftWidth, libraryHeight);
+        libraryDock.getChild("tab2").asList.selectedIndex = Math.max(
+            0,
+            ["library", "favorites", "search"].indexOf(this.leftTopPanelMode),
+        );
+
         this.setBounds(
             hierarchyDock,
             holder.x,
@@ -212,25 +265,59 @@ export class DesktopLayoutController {
         );
         const hierarchyContent = hierarchyDock.getChild("content").asCom;
         hierarchyContent.setSize(Math.max(1, leftWidth - 2), Math.max(1, hierarchyHeight - 29));
-        panels.hierarchy.setXY(0, 0);
-        panels.hierarchy.setSize(hierarchyContent.width, hierarchyContent.height);
-        this.setBounds(
-            panels.preview,
-            holder.x,
-            previewY,
-            leftWidth,
-            availableHeight - (previewY - holder.y),
-        );
-        this.setBounds(panels.document, documentX, holder.y, documentWidth, availableHeight);
-        this.setBounds(testView, documentX, holder.y, documentWidth, availableHeight);
-        this.setBounds(panels.inspector, rightX, holder.y, rightWidth, availableHeight);
+        for (const panel of [panels.hierarchy, transitionListView]) {
+            panel.setXY(0, 0);
+            panel.setSize(hierarchyContent.width, hierarchyContent.height);
+        }
+        hierarchyDock.getChild("tab2").asList.selectedIndex = this.hierarchyPanelMode === "transition" ? 1 : 0;
+
+        const actualPreviewHeight = availableHeight - (previewY - holder.y);
+        this.setBounds(previewDock, holder.x, previewY, leftWidth, actualPreviewHeight);
+        const previewContent = previewDock.getChild("content").asCom;
+        previewContent.setSize(Math.max(1, leftWidth - 2), Math.max(1, actualPreviewHeight - 29));
+        panels.preview.setXY(0, 0);
+        panels.preview.setSize(previewContent.width, previewContent.height);
+
+        this.setBounds(panels.document, documentX, holder.y, documentWidth, centerHeight);
+        this.setBounds(testView, documentX, holder.y, documentWidth, centerHeight);
+
+        if (bottomDockVisible) {
+            const bottomY = holder.y + centerHeight + DESKTOP_PANEL_GAP;
+            this.setBounds(bottomDock, documentX, bottomY, documentWidth, bottomDockHeight);
+            const bottomBg = bottomDock.getChild("bottomDockOpaqueBackground");
+            bottomBg?.setXY(0, 0);
+            bottomBg?.setSize(documentWidth, bottomDockHeight);
+            bottomDock.getChild("tab2").setSize(Math.max(80, documentWidth - 34), 28);
+            bottomDock.getChild("tab2").asList.selectedIndex = activeBottomTab === "console" ? 1 : 0;
+            bottomDockCloseButton.setXY(Math.max(4, documentWidth - 26), 4);
+            const bottomContent = bottomDock.getChild("content").asCom;
+            bottomContent.setSize(Math.max(1, documentWidth - 2), Math.max(1, bottomDockHeight - 29));
+            for (const panel of [timelineView, consoleView]) {
+                panel.setXY(0, 0);
+                panel.setSize(bottomContent.width, bottomContent.height);
+            }
+        }
+
+        this.setBounds(inspectorDock, rightX, holder.y, rightWidth, availableHeight);
+        const inspectorContent = inspectorDock.getChild("content").asCom;
+        inspectorContent.setSize(Math.max(1, rightWidth - 2), Math.max(1, availableHeight - 29));
+        for (const panel of [panels.inspector, referenceView]) {
+            panel.setXY(0, 0);
+            panel.setSize(inspectorContent.width, inspectorContent.height);
+        }
+        inspectorDock.getChild("tab2").asList.selectedIndex = this.inspectorPanelMode === "reference" ? 1 : 0;
+
         this.layoutSplitters({
             workspaceVisible,
             componentPreviewEnabled,
             leftWidth,
+            documentX,
+            documentWidth,
             rightX,
             libraryHeight,
             previewY,
+            centerHeight,
+            bottomDockVisible,
             availableHeight,
         });
         this.layoutPanelContents();
@@ -248,7 +335,9 @@ export class DesktopLayoutController {
             if (state.kind === "left") this.preferredLeftWidth = state.startValue;
             else if (state.kind === "right") this.preferredRightWidth = state.startValue;
             else if (state.kind === "library") this.preferredLibraryHeight = state.startValue;
-            else this.preferredPreviewHeight = state.startValue;
+            else if (state.kind === "preview") this.preferredPreviewHeight = state.startValue;
+            else if (state.kind === "bottom") this.preferredBottomHeight = state.startValue;
+            else this.preferredLibraryTreeRatio = state.startValue;
         }
         this.splitterDragState = null;
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
@@ -258,19 +347,19 @@ export class DesktopLayoutController {
     }
 
     toggleDock(dock: "left" | "inspector"): void {
-        const { panels, libraryDock } = this.options;
+        const { libraryDock, inspectorDock } = this.options;
         if (dock === "left") {
             if (this.leftDockVisible) this.preferredLeftWidth = libraryDock.width;
             this.leftDockVisible = !this.leftDockVisible;
         } else {
-            if (this.inspectorDockVisible) this.preferredRightWidth = panels.inspector.width;
+            if (this.inspectorDockVisible) this.preferredRightWidth = inspectorDock.width;
             this.inspectorDockVisible = !this.inspectorDockVisible;
         }
         this.layout();
         this.save();
         const visible = dock === "left" ? this.leftDockVisible : this.inspectorDockVisible;
         this.options.setStatus(
-            `${dock === "left" ? "Left" : "Inspector"} dock ${visible ? "shown" : "hidden"}.`,
+            `${dock === "left" ? "左侧面板" : "属性面板"}已${visible ? "显示" : "隐藏"}。`,
         );
     }
 
@@ -281,6 +370,8 @@ export class DesktopLayoutController {
                 rightWidth?: unknown;
                 libraryHeight?: unknown;
                 previewHeight?: unknown;
+                bottomHeight?: unknown;
+                libraryTreeRatio?: unknown;
                 leftDockVisible?: unknown;
                 inspectorDockVisible?: unknown;
                 timelineVisible?: unknown;
@@ -291,6 +382,10 @@ export class DesktopLayoutController {
             if (Number.isFinite(value.rightWidth)) this.preferredRightWidth = Number(value.rightWidth);
             if (Number.isFinite(value.libraryHeight)) this.preferredLibraryHeight = Number(value.libraryHeight);
             if (Number.isFinite(value.previewHeight)) this.preferredPreviewHeight = Number(value.previewHeight);
+            if (Number.isFinite(value.bottomHeight)) this.preferredBottomHeight = Number(value.bottomHeight);
+            if (Number.isFinite(value.libraryTreeRatio)) {
+                this.preferredLibraryTreeRatio = this.clamp(Number(value.libraryTreeRatio), 0.25, 0.75);
+            }
             if (typeof value.leftDockVisible === "boolean") this.leftDockVisible = value.leftDockVisible;
             if (typeof value.inspectorDockVisible === "boolean") {
                 this.inspectorDockVisible = value.inspectorDockVisible;
@@ -305,12 +400,14 @@ export class DesktopLayoutController {
 
     save(): void {
         try {
-            const { panels, libraryDock } = this.options;
+            const { libraryDock, previewDock, inspectorDock, bottomDock } = this.options;
             localStorage.setItem(this.getWorkspaceLocalStorageKey(), JSON.stringify({
                 leftWidth: this.preferredLeftWidth ?? libraryDock.width,
-                rightWidth: this.preferredRightWidth ?? panels.inspector.width,
+                rightWidth: this.preferredRightWidth ?? inspectorDock.width,
                 libraryHeight: this.preferredLibraryHeight ?? libraryDock.height,
-                previewHeight: this.preferredPreviewHeight ?? panels.preview.height,
+                previewHeight: this.preferredPreviewHeight ?? previewDock.height,
+                bottomHeight: this.preferredBottomHeight ?? (bottomDock.visible ? bottomDock.height : DESKTOP_TIMELINE_HEIGHT),
+                libraryTreeRatio: this.preferredLibraryTreeRatio,
                 leftDockVisible: this.leftDockVisible,
                 inspectorDockVisible: this.inspectorDockVisible,
                 timelineVisible: this.timelineVisible,
@@ -326,8 +423,12 @@ export class DesktopLayoutController {
         this.preferredRightWidth = null;
         this.preferredLibraryHeight = null;
         this.preferredPreviewHeight = null;
+        this.preferredBottomHeight = null;
+        this.preferredLibraryTreeRatio = 137 / 283;
         this.leftDockVisible = true;
         this.inspectorDockVisible = true;
+        this.hierarchyPanelMode = "hierarchy";
+        this.inspectorPanelMode = "inspector";
         this.timelineVisible = false;
         this.consoleVisible = false;
     }
@@ -343,7 +444,7 @@ export class DesktopLayoutController {
             // Layout persistence is optional and must not block reset.
         }
         this.layout();
-        this.options.setStatus("Desktop layout reset to defaults.");
+        this.options.setStatus("桌面布局已恢复默认设置。");
     }
 
     private createSplitter(name: string, kind: DockSplitterKind): fgui.GGraph {
@@ -371,10 +472,11 @@ export class DesktopLayoutController {
         const slider = library.getChild("iconSize");
         const twoColumn = library.getChild("btnTwoColumn").asButton.selected;
         list.visible = separator.visible = slider.visible = twoColumn;
-        tree.setSize(
-            twoColumn ? Math.max(96, Math.round(library.width * 137 / 283)) : library.width,
-            Math.max(1, library.height - tree.y),
-        );
+        const maxTreeWidth = Math.max(96, library.width - 104);
+        const treeWidth = twoColumn
+            ? this.clamp(Math.round(library.width * this.preferredLibraryTreeRatio), 96, maxTreeWidth)
+            : library.width;
+        tree.setSize(treeWidth, Math.max(1, library.height - tree.y));
         if (twoColumn) {
             const listX = tree.width + separator.width;
             const sliderX = Math.max(0, listX - 3);
@@ -383,7 +485,8 @@ export class DesktopLayoutController {
             slider.setSize(Math.max(1, library.width - sliderX), slider.height);
             list.setSize(Math.max(96, library.width - listX), Math.max(1, slider.y - list.y));
             separator.setXY(tree.width, separator.y);
-            separator.setSize(separator.width, Math.max(1, library.height - separator.y));
+            separator.setSize(Math.max(4, separator.width), Math.max(1, library.height - separator.y));
+            this.options.onLibraryColumnsResized?.();
         }
         this.options.setDebugAttribute("data-fairy-editor-library-columns", twoColumn ? "two" : "one");
 
@@ -424,34 +527,44 @@ export class DesktopLayoutController {
         const documentPanel = panels.document;
         const documentContainer = documentPanel.getChild("docContainer");
         const documentBackground = documentPanel.getChild("docBg");
-        const bottomPanelVisible = this.timelineVisible || this.consoleVisible;
-        const bottomPanelHeight = bottomPanelVisible
-            ? Math.min(DESKTOP_TIMELINE_HEIGHT, Math.max(103, documentPanel.height - 220))
-            : 0;
-        const bottomPanelY = documentPanel.height - bottomPanelHeight;
-        const canvasBottom = bottomPanelVisible
-            ? bottomPanelY - DESKTOP_PANEL_GAP
-            : documentPanel.height - 1;
         const canvasWidth = Math.max(1, documentPanel.width - documentContainer.x - 1);
-        const canvasHeight = Math.max(1, canvasBottom - documentContainer.y);
+        const canvasHeight = Math.max(1, documentPanel.height - documentContainer.y - 1);
         documentContainer.setSize(canvasWidth, canvasHeight);
         documentBackground.setSize(canvasWidth, canvasHeight);
-        timelineView.visible = documentPanel.visible && this.timelineVisible;
-        timelineView.setXY(documentContainer.x, bottomPanelY);
-        timelineView.setSize(canvasWidth, bottomPanelHeight);
-        consoleView.visible = documentPanel.visible && this.consoleVisible;
-        consoleView.setXY(documentContainer.x, bottomPanelY);
-        consoleView.setSize(canvasWidth, bottomPanelHeight);
+        documentPanel.getController("timelineMode").selectedIndex = this.timelineVisible ? 1 : 0;
+
+        // Keep left toolbars inside DocumentView bounds on compact/short viewports so they never overlap statusLine.
+        const objToolbar = documentPanel.getChild("objToolbar");
+        const alignToolbar = documentPanel.getChild("alignToolbar");
+        if (objToolbar && alignToolbar) {
+            const availToolbarHeight = Math.max(160, documentPanel.height - 110);
+            if (this.timelineVisible) {
+                objToolbar.setScale(1, 1);
+                const alignScale = Math.min(1, availToolbarHeight / 316);
+                alignToolbar.setScale(alignScale, alignScale);
+                alignToolbar.setXY(3, 107);
+            } else {
+                const stripScale = Math.min(1, availToolbarHeight / 566);
+                objToolbar.setScale(stripScale, stripScale);
+                objToolbar.setXY(3, 107);
+                alignToolbar.setScale(stripScale, stripScale);
+                alignToolbar.setXY(3, 107 + Math.round(249 * stripScale));
+            }
+        }
+
+        const consoleBg = consoleView.getChild("consoleOpaqueBackground");
+        consoleBg?.setXY(0, 0);
+        consoleBg?.setSize(consoleView.width, consoleView.height);
+        const consoleWidth = Math.max(1, consoleView.width);
         const consoleList = consoleView.getChild("list").asList;
-        consoleList.setSize(canvasWidth, Math.max(1, bottomPanelHeight - 27));
+        consoleList.setSize(consoleWidth, Math.max(1, consoleView.height - 27));
         for (let index = 0; index < consoleList.numChildren; index += 1) {
             const item = consoleList.getChildAt(index);
-            item.setSize(canvasWidth, item.height);
+            item.setSize(consoleWidth, item.height);
         }
-        consoleView.getChild("n12").setSize(canvasWidth, 1);
-        consoleView.getChild("btnCopy").setXY(canvasWidth - 56, 2);
-        consoleView.getChild("btnClear").setXY(canvasWidth - 29, 2);
-        documentPanel.getController("timelineMode").selectedIndex = this.timelineVisible ? 1 : 0;
+        consoleView.getChild("n12").setSize(consoleWidth, 1);
+        consoleView.getChild("btnCopy").setXY(Math.max(4, consoleWidth - 56), 2);
+        consoleView.getChild("btnClear").setXY(Math.max(30, consoleWidth - 29), 2);
         this.options.setDebugAttribute(
             "data-fairy-editor-timeline",
             `${this.timelineVisible ? "open" : "closed"}:${this.options.getSelectedTransitionName() || "none"}`,
@@ -466,9 +579,13 @@ export class DesktopLayoutController {
         workspaceVisible: boolean;
         componentPreviewEnabled: boolean;
         leftWidth: number;
+        documentX: number;
+        documentWidth: number;
         rightX: number;
         libraryHeight: number;
         previewY: number;
+        centerHeight: number;
+        bottomDockVisible: boolean;
         availableHeight: number;
     }): void {
         const { holder, mainView } = this.options;
@@ -492,6 +609,11 @@ export class DesktopLayoutController {
         preview.setXY(holder.x, layout.previewY - DESKTOP_PANEL_GAP);
         preview.setSize(layout.leftWidth, DESKTOP_PANEL_GAP);
 
+        const bottom = this.splitters.bottom;
+        bottom.visible = layout.workspaceVisible && layout.bottomDockVisible;
+        bottom.setXY(layout.documentX, holder.y + layout.centerHeight);
+        bottom.setSize(layout.documentWidth, DESKTOP_PANEL_GAP);
+
         for (const splitter of Object.values(this.splitters)) {
             mainView.setChildIndex(splitter, mainView.numChildren - 1);
         }
@@ -501,7 +623,7 @@ export class DesktopLayoutController {
         if (event.button !== 0) return;
         event.stopPropagation();
         this.cancelSplitterDrag(false);
-        const { panels, libraryDock } = this.options;
+        const { libraryDock, previewDock, inspectorDock, bottomDock } = this.options;
         this.splitterDragState = {
             kind,
             startStageX: event.stageX,
@@ -509,10 +631,14 @@ export class DesktopLayoutController {
             startValue: kind === "left"
                 ? libraryDock.width
                 : kind === "right"
-                    ? panels.inspector.width
+                    ? inspectorDock.width
                     : kind === "library"
                         ? libraryDock.height
-                        : panels.preview.height,
+                        : kind === "preview"
+                            ? previewDock.height
+                            : kind === "bottom"
+                                ? bottomDock.height
+                                : this.preferredLibraryTreeRatio,
         };
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onSplitterMouseUp);
@@ -522,15 +648,16 @@ export class DesktopLayoutController {
     private onSplitterMouseMove(event: Laya.Event): void {
         const state = this.splitterDragState;
         if (!state) return;
-        const { holder, panels, libraryDock } = this.options;
+        const { holder, panels, libraryDock, previewDock, inspectorDock } = this.options;
         const dx = event.stageX - state.startStageX;
         const dy = event.stageY - state.startStageY;
         const availableWidth = Math.max(720, holder.width);
         const availableHeight = Math.max(420, holder.height);
         if (state.kind === "left") {
+            const occupiedRight = this.inspectorDockVisible ? inspectorDock.width + DESKTOP_PANEL_GAP : 0;
             const max = Math.min(
                 LEFT_PANEL_MAX_WIDTH,
-                availableWidth - panels.inspector.width - MIN_DOCUMENT_WIDTH - DESKTOP_PANEL_GAP * 2,
+                availableWidth - occupiedRight - MIN_DOCUMENT_WIDTH - DESKTOP_PANEL_GAP,
             );
             this.preferredLeftWidth = this.clamp(
                 state.startValue + dx,
@@ -538,9 +665,10 @@ export class DesktopLayoutController {
                 Math.max(LEFT_PANEL_MIN_WIDTH, max),
             );
         } else if (state.kind === "right") {
+            const occupiedLeft = this.leftDockVisible ? libraryDock.width + DESKTOP_PANEL_GAP : 0;
             const max = Math.min(
                 RIGHT_PANEL_MAX_WIDTH,
-                availableWidth - panels.library.width - MIN_DOCUMENT_WIDTH - DESKTOP_PANEL_GAP * 2,
+                availableWidth - occupiedLeft - MIN_DOCUMENT_WIDTH - DESKTOP_PANEL_GAP,
             );
             this.preferredRightWidth = this.clamp(
                 state.startValue - dx,
@@ -550,7 +678,7 @@ export class DesktopLayoutController {
         } else if (state.kind === "library") {
             const componentPreviewEnabled = true;
             const max = availableHeight
-                - (componentPreviewEnabled ? panels.preview.height : 0)
+                - (componentPreviewEnabled ? previewDock.height : 0)
                 - MIN_HIERARCHY_DOCK_HEIGHT
                 - DESKTOP_PANEL_GAP * (componentPreviewEnabled ? 2 : 1);
             this.preferredLibraryHeight = this.clamp(
@@ -558,7 +686,7 @@ export class DesktopLayoutController {
                 MIN_LEFT_STACK_PANEL_HEIGHT,
                 Math.max(MIN_LEFT_STACK_PANEL_HEIGHT, max),
             );
-        } else {
+        } else if (state.kind === "preview") {
             const max = availableHeight
                 - libraryDock.height
                 - MIN_HIERARCHY_DOCK_HEIGHT
@@ -567,6 +695,16 @@ export class DesktopLayoutController {
                 state.startValue - dy,
                 MIN_LEFT_STACK_PANEL_HEIGHT,
                 Math.max(MIN_LEFT_STACK_PANEL_HEIGHT, max),
+            );
+        } else if (state.kind === "bottom") {
+            const max = Math.max(120, availableHeight - 200);
+            this.preferredBottomHeight = this.clamp(state.startValue - dy, 120, max);
+        } else {
+            const libWidth = Math.max(200, panels.library.width);
+            this.preferredLibraryTreeRatio = this.clamp(
+                state.startValue + dx / libWidth,
+                96 / libWidth,
+                Math.max(96 / libWidth, (libWidth - 104) / libWidth),
             );
         }
         this.layout();
@@ -579,30 +717,36 @@ export class DesktopLayoutController {
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onSplitterMouseUp);
         this.save();
-        const { panels } = this.options;
+        const { libraryDock, previewDock, inspectorDock, bottomDock } = this.options;
         this.options.setDebugAttribute(
             "data-fairy-editor-splitter",
             `${state.kind}:${Math.round(
                 state.kind === "left"
-                    ? this.options.libraryDock.width
+                    ? libraryDock.width
                     : state.kind === "right"
-                        ? panels.inspector.width
+                        ? inspectorDock.width
                         : state.kind === "library"
-                            ? this.options.libraryDock.height
-                            : panels.preview.height,
+                            ? libraryDock.height
+                            : state.kind === "preview"
+                                ? previewDock.height
+                                : state.kind === "bottom"
+                                    ? bottomDock.height
+                                    : this.preferredLibraryTreeRatio * 100,
             )}`,
         );
     }
 
     private setLayoutDebugAttributes(): void {
-        const { panels, hierarchyDock, libraryDock } = this.options;
+        const { panels, hierarchyDock, libraryDock, previewDock, inspectorDock } = this.options;
         this.options.setDebugAttribute("data-fairy-editor-layout", "desktop_three_column");
         this.options.setDebugAttribute("data-fairy-editor-layout-library", this.formatBounds(libraryDock));
         this.options.setDebugAttribute("data-fairy-editor-layout-hierarchy", this.formatBounds(hierarchyDock));
-        this.options.setDebugAttribute("data-fairy-editor-layout-preview", this.formatBounds(panels.preview));
+        this.options.setDebugAttribute("data-fairy-editor-layout-preview", this.formatBounds(previewDock));
         this.options.setDebugAttribute("data-fairy-editor-layout-document", this.formatBounds(panels.document));
-        this.options.setDebugAttribute("data-fairy-editor-layout-inspector", this.formatBounds(panels.inspector));
+        this.options.setDebugAttribute("data-fairy-editor-layout-inspector", this.formatBounds(inspectorDock));
         this.options.setDebugAttribute("data-fairy-editor-left-top-panel", this.leftTopPanelMode);
+        this.options.setDebugAttribute("data-fairy-editor-hierarchy-panel", this.hierarchyPanelMode);
+        this.options.setDebugAttribute("data-fairy-editor-inspector-panel", this.inspectorPanelMode);
         this.options.setDebugAttribute(
             "data-fairy-editor-component-preview",
             this.options.getComponentPreviewEnabled() ? "enabled" : "disabled",

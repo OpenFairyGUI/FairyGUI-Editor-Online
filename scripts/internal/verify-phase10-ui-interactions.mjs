@@ -201,7 +201,7 @@ for (const snippet of [
 ]) assert(`${editorShell}\n${textGraphPropertyEditorSource}`.includes(snippet), `Missing OpenFairyGUI 0.10.0 display property wiring: ${snippet}`);
 for (const snippet of [
     'scrollBarDisplay.selectedIndex = current.scrollBarDisplay',
-    '["No", "Click", "Double click"]',
+    '["不展开", "单击展开", "双击展开"]',
 ]) assert(listPropertyEditorSource.includes(snippet), `Missing OpenFairyGUI 0.10.0 list/tree property wiring: ${snippet}`);
 for (const snippet of [
     'setLabel("sound", initial.sound)',
@@ -288,14 +288,14 @@ assert.equal(inspectorPresentation.getWorkspaceLifecycleFailure({
 }), "reload failed");
 assert.equal(
     inspectorPresentation.describeAuthoringPreviewProjection(null),
-    "Authoring canvas refreshed for the active component.",
+    "已刷新当前组件画布。",
 );
 assert.equal(
     inspectorPresentation.describeAuthoringPreviewProjection({
         status: "unaffected",
         runtimeStatus: "publish-required",
     }),
-    "Publish to update the runtime preview.",
+    "请发布以同步运行时预览。",
 );
 assert.equal(inspectorPresentation.buildCommandHistoryLines, undefined);
 assert(!editorShellSource.includes("private describePreviewProjection"));
@@ -709,7 +709,7 @@ assert(!editorShell.includes("Preview remains stale"), "Supported authoring oper
 
 const shellChecks = [
     "private configureToolbarCapabilities(): void",
-    "Add an empty package.",
+    "新建空白资源包",
     "showEditMenu(anchor: fgui.GObject): void",
     "showResourceMenu(anchor: fgui.GObject | null = null): void",
     "private showToolsMenu(anchor: fgui.GObject): void",
@@ -770,11 +770,11 @@ const shellChecks = [
     "props.textProperties = textProperties",
     "textEditor.color",
     "showGraphProperties(): void",
-    'appendActionSection("Graph", "图形"',
+    'this.appendSection("Graph", "图形", builtGraph.panel, lineWidth)',
     '"Builder", "GraphPropsPanel"',
     "props: { graphProperties: updated }",
     "showLoaderProperties(): void",
-    'appendActionSection("Loader", "装载器"',
+    'this.appendSection("Loader", "装载器", builtLoader.panel, lineWidth)',
     '"Builder", "LoaderPropsPanel"',
     "props: { loaderProperties: updated }",
     "showLoader3DProperties(): void",
@@ -786,7 +786,12 @@ const shellChecks = [
     "function showListItemsEditor(",
     "showComponentInstanceProperties(): void",
     "function showComponentInstanceComboItemsEditor(",
-    'appendActionSection("List", selectedNode.type === "GTree" ? "树" : "列表"',
+    'this.appendSection("List", selectedNode.type === "GTree" ? "树" : "列表", builtList.panel, lineWidth)',
+    'buildInlineImagePanel({',
+    'buildInlineGroupPanel({',
+    'buildInlineComponentPanels({',
+    'buildInlineRelationPanel({',
+    'buildInlineGearPanel({',
     '"Builder", "ListPropsPanel"',
     '`${initial.extensionType}PropsPanel`',
     '"Builder", "ListLayoutPropsPanel"',
@@ -945,7 +950,7 @@ const shellChecks = [
     "private toggleDesktopDock(",
     "DESKTOP_LAYOUT_STORAGE_KEY",
     "leftWidth: this.preferredLeftWidth ?? libraryDock.width",
-    "rightWidth: this.preferredRightWidth ?? panels.inspector.width",
+    "rightWidth: this.preferredRightWidth ?? inspectorDock.width",
     "desktopMenuLeftDock",
     "desktopMenuInspectorDock",
     "desktopMenuTimeline",
@@ -1012,8 +1017,8 @@ const shellChecks = [
     'data-fairy-editor-workspace-external',
     'setDebugAttribute("data-fairy-editor-test-runtime", "published")',
     '"data-fairy-editor-test-viewport"',
-    "Runtime test blocked: Save and Publish the current authoring changes first.",
-    "Runtime test blocked: Publish the saved workspace first.",
+    "运行测试已阻止：请先保存并发布当前编辑更改。",
+    "运行测试已阻止：请先发布已保存的工作区。",
     "resetTree(tree: fgui.GTree): void",
     "tree.treeNodeRender = (node, cell) =>",
     "data-fairy-editor-dirty",
@@ -1028,15 +1033,15 @@ for (const snippet of [
     "controllerList.layout = fgui.ListLayoutType.SingleRow;",
     "private setControllerItemTitle(",
     "fitSingleRowButtons(controllerList);",
-    "this.setControllerItemTitle(itemObject.asButton, `${data.name}: Page ${controller.selectedIndex + 1}`);",
-    'this.setControllerItemTitle(anchor.asButton, this.tooltipsVisible ? "Hide Tooltips" : "Tooltips");',
+    "this.setControllerItemTitle(itemObject.asButton, `${data.name}: 第 ${controller.selectedIndex + 1} 页`);",
+    'this.setControllerItemTitle(anchor.asButton, this.tooltipsVisible ? "隐藏提示框" : "提示框");',
     "device.tooltips = device.text;",
     "screenMatch.tooltips = screenMatch.text;",
 ]) {
     assert(publishedTestControllerSource.includes(snippet), `Missing TestView controller item sizing: ${snippet}`);
 }
 for (const snippet of [
-    "target.displayObject.overflow = Laya.Text.ELLIPSIS;",
+    "textField.displayObject.overflow = Laya.Text.ELLIPSIS;",
     "export function setOverflowButtonTitle(",
     "export function fitSingleRowButtons(",
     "list.layout = fgui.ListLayoutType.SingleRow;",
@@ -1322,7 +1327,7 @@ for (const snippet of [
     "timelineCurvePlot",
     "timelineCurveAddPoint",
     "timelineCurveRemovePoint",
-    "Apply Curve",
+    "应用曲线",
     "isValidCustomEasePath(points)",
 ]) {
     assert(timelinePathEditor.includes(snippet), `Timeline visual curve editor wiring is missing: ${snippet}`);
@@ -1398,7 +1403,7 @@ for (const snippet of [
     '["收藏", "favorites", "panel_favorite"]',
     '["搜索", "search", "panel_search"]',
     'this.chrome.libraryDock.getChild("tab2")',
-    "library.width * 137 / 283",
+    "library.width * this.preferredLibraryTreeRatio",
     "slider.y - list.y",
 ]) {
     assert(editorShell.includes(snippet), `Desktop LibraryView alignment is missing: ${snippet}`);
@@ -1802,7 +1807,8 @@ for (const snippet of [
 for (const snippet of [
     "private readonly hierarchyDock",
     "private createHierarchyDock(): fgui.GComponent",
-    'tab.title = "显示列表"',
+    '["显示列表", "hierarchy", "panel_hierarchy"]',
+    '["动效", "transition", "panel_transitions"]',
     "private appendHierarchyNodes(",
     "child.group !== parentGroupId",
     "toggleAllHierarchyLocks(): void",
@@ -2339,6 +2345,36 @@ const pastedInGroup = groupTestTransactions.preparePasteDisplayNodes(
 );
 assert.equal(pastedInGroup.ok, true);
 assert.equal(pastedInGroup.transaction.operations[0].node.group, "g0");
+
+// Usability remediation regression guards: crash safety, canvas hit/geometry, inline native inspectors, and ViewGrid docks.
+const editorUiExtensionsSource = readSource("src/editor/ui/EditorUiExtensions.ts");
+const editorDialogsSource = readSource("src/editor/dialogs/EditorDialogs.ts");
+const runtimePreviewSource = readSource("src/editor/runtime/RuntimePreviewController.ts");
+const inspectorInlinePanelsSource = readSource("src/editor/ui/InspectorInlinePanels.ts");
+const shellChromeSource = readSource("src/editor/modules/ShellChromeModule.ts");
+assert(editorUiExtensionsSource.includes("EditorPopupMenuItem"), "PopupMenuItem extension must clear native shortcut placeholders.");
+assert(editorUiExtensionsSource.includes('shortcut.text = ""'), "PopupMenu.addItem patch must clear default shortcut placeholder text.");
+assert(editorUiExtensionsSource.includes("TextInputDialog"), "TextArea textEdit buttons must open Builder/TextInputDialog.");
+assert(!editorDialogsSource.includes('item.getChild("path").asTextField.text ='), "ChoosePackageDialog must guard optional item children.");
+assert(runtimePreviewSource.includes("this.canvasBackground.touchable = true;"), "Empty canvas background must accept clicks for creation, marquee, and context menus.");
+assert(runtimePreviewSource.includes("root.opaque = true;"), "Authoring preview root must be opaque to receive hits on transparent areas.");
+assert(runtimePreviewSource.includes("private getObjectVisualLocalRect("), "Canvas hit/frame geometry must honor pivotAsAnchor offsets.");
+assert(runtimePreviewSource.includes("setScopedNodeIds("), "Canvas interaction must respect active group isolation scope.");
+for (const builderName of [
+    "buildInlineImagePanel",
+    "buildInlineGraphPanel",
+    "buildInlineGroupPanel",
+    "buildInlineLoaderPanel",
+    "buildInlineListPanel",
+    "buildInlineComponentPanels",
+    "buildInlineRelationPanel",
+    "buildInlineGearPanel",
+]) {
+    assert(inspectorInlinePanelsSource.includes(`export function ${builderName}(`), `Missing native inline inspector panel builder: ${builderName}`);
+}
+for (const dockName of ["desktopLibraryDock", "desktopHierarchyDock", "desktopPreviewDock", "desktopInspectorDock", "desktopBottomDock"]) {
+    assert(shellChromeSource.includes(dockName), `Missing native ViewGrid dock: ${dockName}`);
+}
 
 console.log(JSON.stringify({
     ok: true,

@@ -25,6 +25,8 @@ export {
 
 export class EditorTextInput extends fgui.GLabel {
     private clearButton: fgui.GObject | null = null;
+    private editButton: fgui.GObject | null = null;
+    private expandedDialog: fgui.Window | null = null;
 
     get input(): fgui.GTextInput {
         const textField = this.getTextField();
@@ -54,12 +56,22 @@ export class EditorTextInput extends fgui.GLabel {
             this.input.on(Laya.Event.INPUT, this, this.syncClearButton);
             this.syncClearButton();
         }
+        this.editButton = this.getChild("textEdit");
+        if (this.editButton) {
+            this.editButton.tooltips = "展开编辑多行文本";
+            this.editButton.onClick(this, this.openExpandedTextDialog);
+        }
     }
 
     override dispose(): void {
+        this.disposeExpandedDialog();
         if (this.clearButton) {
             this.clearButton.offClick(this, this.clear);
             this.input.off(Laya.Event.INPUT, this, this.syncClearButton);
+        }
+        if (this.editButton) {
+            this.editButton.offClick(this, this.openExpandedTextDialog);
+            this.editButton = null;
         }
         super.dispose();
     }
@@ -67,10 +79,66 @@ export class EditorTextInput extends fgui.GLabel {
     private clear(): void {
         this.text = "";
         this.syncClearButton();
+        this.input.displayObject.event(Laya.Event.INPUT);
+        this.input.displayObject.event(Laya.Event.BLUR);
     }
 
     private syncClearButton(): void {
         if (this.clearButton) this.clearButton.visible = this.text.length > 0;
+    }
+
+    private disposeExpandedDialog(): void {
+        const dialog = this.expandedDialog;
+        if (!dialog) return;
+        this.expandedDialog = null;
+        if (!dialog.isDisposed) dialog.dispose();
+    }
+
+    private openExpandedTextDialog(event?: Laya.Event): void {
+        event?.stopPropagation?.();
+        if (!this.touchable || this.grayed || !this.input.editable) return;
+        this.disposeExpandedDialog();
+        const dialog = new fgui.Window();
+        dialog.modal = true;
+        dialog.name = "desktopExpandedTextInputDialog";
+        const content = fgui.UIPackage.createObject("Builder", "TextInputDialog").asCom;
+        dialog.contentPane = content;
+        content.getController("c1").selectedIndex = 1;
+        content.setSize(442, 453);
+        const frame = content.getChild("frame");
+        if (frame) frame.asLabel.title = "编辑文本";
+        const editorHost = content.getChild("input") as EditorTextInput;
+        const editorInput = editorHost.input;
+        editorInput.text = this.text;
+        let closed = false;
+        const close = (commit: boolean): void => {
+            if (closed) return;
+            closed = true;
+            const nextValue = editorInput.text;
+            if (this.expandedDialog === dialog) this.expandedDialog = null;
+            if (!dialog.isDisposed) dialog.dispose();
+            if (commit && !this.isDisposed && this.text !== nextValue) {
+                this.text = nextValue;
+                this.syncClearButton();
+                this.input.displayObject.event(Laya.Event.INPUT);
+                this.input.displayObject.event(Laya.Event.BLUR);
+            }
+        };
+        content.getChild("ok").asButton.onClick(this, () => close(true));
+        content.getChild("cancel").asButton.onClick(this, () => close(false));
+        editorInput.on(Laya.Event.KEY_DOWN, this, (keyEvent: Laya.Event) => {
+            if (keyEvent.key === "Escape") {
+                keyEvent.stopPropagation();
+                close(false);
+            } else if (keyEvent.key === "Enter" && (keyEvent.ctrlKey || keyEvent.metaKey)) {
+                keyEvent.stopPropagation();
+                close(true);
+            }
+        });
+        dialog.on(Laya.Event.UNDISPLAY, this, () => close(false));
+        this.expandedDialog = dialog;
+        dialog.show();
+        editorInput.requestFocus();
     }
 }
 
@@ -486,6 +554,15 @@ const CONSOLE_LEVEL_INDEX: Record<DesktopConsoleLevel, number> = {
 };
 
 let editorWindowAutoCenterRegistered = false;
+let editorPopupMenuShortcutPatched = false;
+
+export class EditorPopupMenuItem extends fgui.GButton {
+    protected override constructExtension(buffer: fgui.ByteBuffer): void {
+        super.constructExtension(buffer);
+        const shortcut = this.getChild("shortcut");
+        if (shortcut) shortcut.text = "";
+    }
+}
 
 export class EditorConsoleItem extends fgui.GButton {
     private typeController!: fgui.Controller;
@@ -495,6 +572,12 @@ export class EditorConsoleItem extends fgui.GButton {
         super.constructExtension(buffer);
         this.typeController = this.getController("type");
         this.backgroundController = this.getController("bg");
+    }
+
+    setLevel(level: DesktopConsoleLevel): void {
+        if (this.typeController) {
+            this.typeController.selectedIndex = CONSOLE_LEVEL_INDEX[level];
+        }
     }
 
     render(entry: DesktopConsoleEntry, index: number, width: number): void {
@@ -515,10 +598,26 @@ export function registerEditorUiExtensions(): void {
         };
         editorWindowAutoCenterRegistered = true;
     }
+    if (!editorPopupMenuShortcutPatched && fgui.PopupMenu?.prototype?.addItem) {
+        const originalAddItem = fgui.PopupMenu.prototype.addItem;
+        fgui.PopupMenu.prototype.addItem = function(
+            this: fgui.PopupMenu,
+            caption: string,
+            handler?: ((item?: fgui.GObject) => void) | Laya.Handler,
+        ): fgui.GButton {
+            const item = originalAddItem.call(this, caption, handler as any);
+            const shortcut = item?.getChild("shortcut");
+            if (shortcut) shortcut.text = "";
+            return item;
+        };
+        editorPopupMenuShortcutPatched = true;
+    }
     fgui.UIObjectFactory.setLoaderExtension(EditorIconLoader);
+    fgui.UIObjectFactory.setExtension("ui://Basic/PopupMenuItem", EditorPopupMenuItem);
     fgui.UIObjectFactory.setExtension("ui://Basic/TextInput", EditorTextInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/TextArea", EditorTextInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/ResourceInput", EditorResourceInput);
+    fgui.UIObjectFactory.setExtension("ui://Basic/ListItemResourceInput", EditorResourceInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/ListItemInput", EditorListItemInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/ListItemInputCenter", EditorListItemInput);
     fgui.UIObjectFactory.setExtension("ui://Basic/NumericInput", EditorNumericInput);

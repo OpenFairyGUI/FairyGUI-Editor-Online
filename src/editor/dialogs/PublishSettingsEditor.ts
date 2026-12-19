@@ -5,7 +5,12 @@ import {
     type HighRiskTransactionPreparation,
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorHighRiskTransaction } from "../model/EditorCommand";
-import { addDialogBackground, createInspectorButton } from "../ui/EditorFormControls";
+import {
+    addDialogBackground,
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    reflowNestedGroups,
+} from "../ui/EditorFormControls";
 import { requestNestedEditorTextInput } from "./EditorDialogs";
 
 type JsonObject = Record<string, unknown>;
@@ -62,6 +67,55 @@ function packagePublish(pkg: PackageLike): JsonObject {
     });
 }
 
+function layoutPublishSectionStack(
+    panel: fgui.GComponent,
+    groupNames: string[],
+    sections: Array<{ members: string[]; visible?: boolean }>,
+    startY = 6,
+    gap = 10,
+): void {
+    for (const groupName of groupNames) {
+        const group = panel.getChild(groupName) as unknown as { layout?: number } | null;
+        if (group && typeof group.layout === "number") group.layout = 0;
+    }
+    let curY = startY;
+    for (const section of sections) {
+        const nodes = section.members
+            .map((name) => panel.getChild(name))
+            .filter((child): child is fgui.GObject => Boolean(child));
+        if (nodes.length === 0) continue;
+        if (section.visible === false) {
+            for (const node of nodes) node.visible = false;
+            continue;
+        }
+        let minY = Number.POSITIVE_INFINITY;
+        let maxBottom = Number.NEGATIVE_INFINITY;
+        for (const node of nodes) {
+            if (!node.visible) continue;
+            minY = Math.min(minY, node.y);
+            maxBottom = Math.max(maxBottom, node.y + Math.max(1, node.height));
+        }
+        if (!Number.isFinite(minY)) continue;
+        const dy = curY - minY;
+        if (Math.abs(dy) > 0.5) {
+            for (const node of nodes) node.y += dy;
+        }
+        curY += Math.max(18, Math.ceil(maxBottom - minY)) + gap;
+    }
+    if (typeof fgui.GGraph === "function") {
+        let spacer = panel.getChild("publishLayoutBottomSpacer");
+        if (!spacer) {
+            spacer = new fgui.GGraph();
+            spacer.name = "publishLayoutBottomSpacer";
+            spacer.touchable = false;
+            panel.addChild(spacer);
+        }
+        spacer.setXY(0, curY);
+        spacer.setSize(1, 18);
+    }
+    (panel as unknown as { ensureBoundsCorrect?: () => void }).ensureBoundsCorrect?.();
+}
+
 export function showPublishSettingsEditor(options: PublishSettingsEditorContext): void {
     const project = options.getWorkingProject() as (JsonObject & { settings?: JsonObject; packages?: PackageLike[] }) | null;
     if (!project?.settings || !project.packages?.length) {
@@ -80,6 +134,65 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     const packagePanel = content.getChild("packageSettings").asCom;
     globalPanel.getController("support_atlas").selectedIndex = 1;
     packagePanel.getController("support_atlas").selectedIndex = 1;
+    const layoutGlobalSections = (): void => {
+        layoutPublishSectionStack(
+            globalPanel,
+            ["n56", "n52", "n53", "n54", "image"],
+            [
+                { members: ["n30"] },
+                {
+                    members: [
+                        "n0", "n78", "n7", "n5", "n75", "n60", "path", "browse1", "branchPath", "browse3",
+                        "fileExtension", "binaryFormat", "compressDesc", "twoPackages", "branchProcessing",
+                        "2x", "3x", "4x", "seperatedAtlasForBranch",
+                    ],
+                },
+                { members: ["image_bar", "n68", "n70", "jpegQuality", "compressPNG"], visible: false },
+                { members: ["n38"] },
+                {
+                    members: [
+                        "n31", "n49", "n73", "maxAtlasSize", "paging", "sizeOption",
+                        "square", "rotation", "trimImage",
+                    ],
+                },
+                { members: ["n44"] },
+                {
+                    members: [
+                        "allowGenCode", "n12", "n14", "n16", "n18", "codePath", "browse2",
+                        "classNamePrefix", "memberNamePrefix", "ignoreNoname", "getMemberByName", "codePackageName",
+                    ],
+                },
+            ],
+        );
+    };
+    const layoutPackageSections = (): void => {
+        layoutPublishSectionStack(
+            packagePanel,
+            ["n69", "pack", "atlas", "code", "exclude"],
+            [
+                { members: ["pack_bar"] },
+                {
+                    members: [
+                        "n29", "n170", "n191", "n195", "fileName", "path", "browse1",
+                        "branchPath", "browse3", "pathOption", "n177", "n197", "twoPackages",
+                    ],
+                },
+                { members: ["atlas_bar"] },
+                {
+                    members: [
+                        "atlasOption", "openDefinition", "n187", "n188", "maxAtlasSize",
+                        "paging", "sizeOption", "square", "rotation", "extractAlpha",
+                    ],
+                },
+                { members: ["code_bar"] },
+                { members: ["genCode", "t0", "codePath", "browse2", "codePathOption"] },
+                { members: ["exclude_bar"] },
+                { members: ["n183", "n180", "excludedList", "removeExcluded", "addExcluded"] },
+            ],
+        );
+    };
+    reflowNestedGroups(globalPanel);
+    reflowNestedGroups(packagePanel);
     const projectSettings = structuredClone(project.settings);
     const publish = object(projectSettings.publish);
     const atlas = object(publish.atlasSetting);
@@ -106,9 +219,26 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     const allowGenCode = globalPanel.getChild("allowGenCode").asButton;
     allowGenCode.selected = object(publish.codeGeneration).allowGenCode === true;
     allowGenCode.enabled = true;
-    allowGenCode.tooltips = "Browser publish rejects code generation before writing output; turn this off to publish runtime assets.";
+    allowGenCode.tooltips = "浏览器端发布不支持代码生成；请关闭此项后再发布运行时资源。";
     for (const name of ["codePath", "classNamePrefix", "memberNamePrefix", "ignoreNoname", "getMemberByName", "codePackageName"]) {
         globalPanel.getChild(name).enabled = false;
+    }
+    for (const name of ["browse1", "browse2", "browse3"]) {
+        const globalBrowse = globalPanel.getChild(name);
+        if (globalBrowse) globalBrowse.visible = false;
+        const pkgBrowse = packagePanel.getChild(name);
+        if (pkgBrowse) pkgBrowse.visible = false;
+    }
+    for (const name of ["n30", "n38", "n44"]) {
+        const sectionBar = globalPanel.getChild(name);
+        if (sectionBar) sectionBar.touchable = false;
+    }
+    for (const name of ["pathOption", "codePathOption"]) {
+        const optionCheck = packagePanel.getChild(name);
+        if (optionCheck) {
+            optionCheck.enabled = false;
+            optionCheck.tooltips = "浏览器端发布统一输出至工作区运行时目录，无需覆盖本地路径。";
+        }
     }
 
     const drafts = new Map(project.packages.map((pkg) => [pkg.id, {
@@ -179,14 +309,28 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         const genCode = packagePanel.getChild("genCode").asButton;
         genCode.selected = current.genCode === true;
         genCode.enabled = true;
-        genCode.tooltips = "Browser publish rejects selected-package code generation before writing output; turn this off to publish runtime assets.";
+        genCode.tooltips = "浏览器端发布不支持单包代码生成；请关闭此项后再发布运行时资源。";
         setText(packagePanel, "codePath", current.codePath);
         packagePanel.getChild("codePath").enabled = false;
         renderExcluded();
+        layoutPackageSections();
+        syncAddExcludedPosition();
         controller.selectedIndex = 0;
     };
 
-    const addExcluded = createInspectorButton(packagePanel, "addExcluded", "+", 490, 342, 23);
+    const removeExcludedButton = packagePanel.getChild("removeExcluded").asButton;
+    const addExcluded = createInspectorButton(
+        packagePanel,
+        "addExcluded",
+        "+",
+        Math.max(8, removeExcludedButton.x - 28),
+        removeExcludedButton.y,
+        23,
+    );
+    const syncAddExcludedPosition = (): void => {
+        addExcluded.setXY(Math.max(8, removeExcludedButton.x - 28), removeExcludedButton.y);
+    };
+    syncAddExcludedPosition();
     addExcluded.tooltips = "添加发布时排除的资源";
     addExcluded.onClick(options.eventOwner, () => void (async () => {
         const pkg = project.packages!.find((candidate) => candidate.id === selectedPackageId);
@@ -255,6 +399,11 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         let selectedAtlas = 0;
         max.title = String(Number(currentPublish.maxAtlasIndex ?? 10));
         const storeAtlas = (): void => {
+            for (let index = 0; index < atlasList.numChildren && index < atlases.length; index += 1) {
+                const row = atlasList.getChildAt(index).asButton;
+                const editedName = row.getChild("name")?.asLabel?.title?.trim();
+                if (editedName) atlases[index].name = editedName;
+            }
             const atlas = atlases[selectedAtlas];
             if (atlas) atlas.compression = compression.selected;
         };
@@ -377,7 +526,7 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     const packageList = content.getChild("pkgs").asList;
     packageList.removeChildrenToPool();
     const globalItem = packageList.addItemFromPool().asButton;
-    globalItem.title = "Global Settings";
+    globalItem.title = "全局设置";
     globalItem.data = "";
     for (const pkg of project.packages) {
         const item = packageList.addItemFromPool().asButton;
@@ -391,6 +540,18 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             storePackagePanel();
             selectedPackageId = "";
             controller.selectedIndex = 1;
+        }
+    });
+    controller.on?.(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+        if (controller.selectedIndex === 0 && !selectedPackageId && project.packages && project.packages.length > 0) {
+            packageList.selectedIndex = 1;
+            showPackage(project.packages[0].id);
+        } else if (controller.selectedIndex === 0) {
+            syncAddExcludedPosition();
+        } else if (controller.selectedIndex === 1) {
+            storePackagePanel();
+            selectedPackageId = "";
+            packageList.selectedIndex = 0;
         }
     });
     packageList.selectedIndex = 0;
@@ -492,11 +653,16 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     content.getChild("publish").asButton.onClick(options.eventOwner, () => void commitAndPublish("current"));
     content.getChild("publishDesc").asButton.onClick(options.eventOwner, () => void commitAndPublish("modified"));
     content.getChild("publishAll").asButton.onClick(options.eventOwner, () => void commitAndPublish("all"));
-    content.getChild("close").asButton.onClick(options.eventOwner, () => dialog.dispose());
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const publishLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
     });
+    content.getChild("close").asButton.onClick(options.eventOwner, () => publishLifecycle.close());
     options.setActiveDialog(dialog);
     dialog.show();
-    options.setStatus("Editing Laya/Vite publish settings. Save the workspace before publishing changed settings.");
+    layoutGlobalSections();
+    layoutPackageSections();
+    syncAddExcludedPosition();
+    options.setStatus("正在编辑发布设置，修改后请先保存工作区再发布。");
 }

@@ -20,7 +20,8 @@ export type TimelineEvents = {
     setConsoleVisible(visible: boolean): void;
     getLeftDockVisible(): boolean;
     setLeftDockVisible(visible: boolean): void;
-    setLeftTopPanelMode(mode: "transition"): void;
+    showTransitionPanel(): void;
+    playTestTransition?(transitionName: string): boolean;
     showEditorWorkspace(): void;
     layout(): void;
     saveLayout(): void;
@@ -58,7 +59,8 @@ export class EditorTimeline {
             setConsoleVisible: (visible) => this.events?.setConsoleVisible(visible),
             getLeftDockVisible: () => this.events?.getLeftDockVisible() ?? true,
             setLeftDockVisible: (visible) => this.events?.setLeftDockVisible(visible),
-            setLeftTopPanelMode: (mode) => this.events?.setLeftTopPanelMode(mode),
+            showTransitionPanel: () => this.events?.showTransitionPanel(),
+            playTestTransition: (name) => this.events?.playTestTransition?.(name) ?? false,
             showEditorWorkspace: () => this.events?.showEditorWorkspace(),
             layout: () => this.events?.layout(),
             saveLayout: () => this.events?.saveLayout(),

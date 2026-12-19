@@ -15,6 +15,8 @@ import type {
 } from "../model/EditorCommand";
 import {
     addDialogBackground,
+    bindColorInputWithPreset,
+    bindFontSizePresetButton,
     bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
@@ -30,28 +32,12 @@ function bindColorPicker(
     ariaLabel: string,
 ): { read: () => string; dispose: () => void } {
     let value = /^#[0-9a-f]{6}$/i.test(initial) ? initial : "#FFFFFF";
-    let closePicker: (() => void) | null = null;
-    const swatch = button.getChild("n1").asGraph;
-    const sync = (): void => {
-        swatch.fillColor = value;
-        button.tooltips = `${ariaLabel}: ${value}`;
-    };
-    const dispose = (): void => {
-        closePicker?.();
-        closePicker = null;
-    };
-    sync();
-    button.onClick(owner, () => {
-        dispose();
-        closePicker = openBrowserColorPicker({
-            initialColor: value,
-            ariaLabel,
-            onInput: (nextColor) => {
-                value = nextColor;
-                sync();
-            },
-            onClose: () => { closePicker = null; },
-        });
+    const dispose = bindColorInputWithPreset(button, {
+        eventOwner: owner,
+        getColor: () => value,
+        setColor: (nextColor) => { value = nextColor; },
+        ariaLabel,
+        tooltipsPrefix: ariaLabel,
     });
     return { read: () => value, dispose };
 }
@@ -85,24 +71,45 @@ export function showImagePropertiesEditor(options: PropertyEditorContext): void 
     panel.getChild("flipHZ").asButton.selected = Boolean(current.flip & 1);
     panel.getChild("flipVT").asButton.selected = Boolean(current.flip & 2);
     const fillMethod = panel.getChild("fillMethod").asComboBox;
-    fillMethod.items = ["None", "Horizontal", "Vertical", "Radial 90", "Radial 180", "Radial 360"];
+    fillMethod.items = ["无", "水平", "垂直", "90° 扇形", "180° 扇形", "360° 扇形"];
     fillMethod.values = ["0", "1", "2", "3", "4", "5"];
     fillMethod.selectedIndex = current.fillMethod;
     const fillOrigin = panel.getChild("fillOrigin").asComboBox;
-    fillOrigin.items = ["Top / Left", "Bottom / Right", "Center", "Alternate"];
-    fillOrigin.values = ["0", "1", "2", "3"];
-    fillOrigin.selectedIndex = current.fillOrigin;
-    panel.getChild("fillClockwise").asButton.selected = current.fillClockwise;
-    panel.getChild("fillAmount").asLabel.title = String(current.fillMethod === 0 ? 100 : current.fillAmount * 100);
+    const fillClockwiseCheck = panel.getChild("fillClockwise").asButton;
+    const fillAmountControl = panel.getChild("fillAmount");
+    const syncImageFillControls = (initialOrigin?: number): void => {
+        const method = fillMethod.selectedIndex;
+        const originItems = method === 1
+            ? ["左", "右"]
+            : method === 2
+                ? ["上", "下"]
+                : method === 3
+                    ? ["左上", "右上", "左下", "右下"]
+                    : ["上", "下", "左", "右"];
+        fillOrigin.items = originItems;
+        fillOrigin.values = originItems.map((_, index) => String(index));
+        const targetOrigin = initialOrigin ?? fillOrigin.selectedIndex;
+        fillOrigin.selectedIndex = Math.max(0, Math.min(originItems.length - 1, targetOrigin));
+        const active = method > 0;
+        const radial = method >= 3;
+        fillOrigin.enabled = active;
+        fillClockwiseCheck.enabled = radial;
+        fillAmountControl.touchable = active;
+        fillAmountControl.grayed = !active;
+    };
+    fillClockwiseCheck.selected = current.fillClockwise;
+    fillAmountControl.asLabel.title = String(current.fillMethod === 0 ? 100 : current.fillAmount * 100);
+    fillMethod.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => syncImageFillControls());
+    syncImageFillControls(current.fillOrigin);
     content.addChild(panel);
-    const color = bindColorPicker(panel.getChild("color").asButton, current.color, options.eventOwner, "Image color");
-    const applyButton = createInspectorButton(content, "imagePropertiesApply", "Apply", 20, 260, 80);
+    const color = bindColorPicker(panel.getChild("color").asButton, current.color, options.eventOwner, "图片颜色");
+    const applyButton = createInspectorButton(content, "imagePropertiesApply", "应用", 20, 260, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, 260);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, 260);
     closeButton.setSize(80, 22);
     let busy = false;
@@ -192,13 +199,13 @@ export function showMovieClipPropertiesEditor(options: PropertyEditorContext): v
     panel.getChild("playing").asButton.selected = current.playing;
     content.addChild(panel);
     const color = bindColorPicker(panel.getChild("color").asButton, current.color, options.eventOwner, "MovieClip color");
-    const applyButton = createInspectorButton(content, "movieClipPropertiesApply", "Apply", 20, 160, 80);
+    const applyButton = createInspectorButton(content, "movieClipPropertiesApply", "应用", 20, 160, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, 160);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, 160);
     closeButton.setSize(80, 22);
     let busy = false;
@@ -278,12 +285,13 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     dialog.modal = true;
     dialog.name = "desktopTextPropertiesDialog";
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    const contentHeight = currentInputProperties ? 730 : 530;
+    const contentWidth = currentInputProperties ? 580 : 310;
+    const contentHeight = 530;
     const buttonY = contentHeight - 40;
-    content.setSize(310, contentHeight);
+    content.setSize(contentWidth, contentHeight);
     addDialogBackground(content);
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - Text`;
+    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - 文本属性`;
     content.getChild("n2").visible = false;
 
     const panel = fgui.UIPackage.createObject("Builder", "TextPropsPanel").asCom;
@@ -312,31 +320,25 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     autoSize.selectedIndex = currentProperties.autoSize;
 
     const color = panel.getChild("color").asButton;
-    const colorSwatch = color.getChild("n1").asGraph;
     let textColor = /^#[0-9a-f]{6}$/i.test(String(liveNode.color))
         ? String(liveNode.color)
         : "#000000";
-    colorSwatch.fillColor = textColor;
-    color.tooltips = `文本颜色：${textColor}`;
-    let disposeColorPicker: (() => void) | null = null;
-    const removeColorPicker = (): void => {
-        disposeColorPicker?.();
-        disposeColorPicker = null;
-    };
-    color.onClick(options.eventOwner, () => {
-        removeColorPicker();
-        disposeColorPicker = openBrowserColorPicker({
-            initialColor: textColor,
-            ariaLabel: "Text color",
-            dataAttributes: { "data-fairy-editor-text-color": selector.displayNodeId },
-            onInput: (nextColor) => {
-                textColor = nextColor;
-                colorSwatch.fillColor = textColor;
-                color.tooltips = `文本颜色：${textColor}`;
-            },
-            onClose: () => { disposeColorPicker = null; },
-        });
+    const disposeColorPicker = bindColorInputWithPreset(color, {
+        eventOwner: options.eventOwner,
+        getColor: () => textColor,
+        setColor: (nextColor) => { textColor = nextColor; },
+        ariaLabel: "文本颜色",
+        dataAttributes: { "data-fairy-editor-text-color": selector.displayNodeId },
+        tooltipsPrefix: "文本颜色",
     });
+    const disposeFontSizePreset = bindFontSizePresetButton(panel.getChild("fontSize"), {
+        eventOwner: options.eventOwner,
+        onSelect: () => undefined,
+    });
+    const removeColorPicker = (): void => {
+        disposeColorPicker();
+        disposeFontSizePreset();
+    };
     const clearOnPublish = check("clearOnPublish");
     clearOnPublish.selected = currentProperties.autoClearText;
     clearOnPublish.enabled = true;
@@ -389,26 +391,15 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     };
     const bindEffectColor = (name: "strokeColor" | "shadowColor", initial: string | null): (() => string) => {
         const button = effectPanel.getChild(name).asButton;
-        const swatch = button.getChild("n1").asGraph;
         let value = /^#[0-9a-f]{6}$/i.test(initial || "") ? initial! : "#000000";
-        swatch.fillColor = value;
-        button.tooltips = `${name === "strokeColor" ? "描边" : "阴影"}颜色：${value}`;
-        button.onClick(options.eventOwner, () => {
-            effectPickerDisposers.get(name)?.();
-            const dispose = openBrowserColorPicker({
-                initialColor: value,
-                ariaLabel: name === "strokeColor" ? "Stroke color" : "Shadow color",
-                onInput: (nextColor) => {
-                    value = nextColor;
-                    swatch.fillColor = value;
-                    button.tooltips = `${name === "strokeColor" ? "描边" : "阴影"}颜色：${value}`;
-                },
-                onClose: () => {
-                    if (effectPickerDisposers.get(name) === dispose) effectPickerDisposers.delete(name);
-                },
-            });
-            effectPickerDisposers.set(name, dispose);
+        const dispose = bindColorInputWithPreset(button, {
+            eventOwner: options.eventOwner,
+            getColor: () => value,
+            setColor: (nextColor) => { value = nextColor; },
+            ariaLabel: name === "strokeColor" ? "描边颜色" : "阴影颜色",
+            tooltipsPrefix: name === "strokeColor" ? "描边颜色" : "阴影颜色",
         });
+        effectPickerDisposers.set(name, dispose);
         return () => value;
     };
     const readStrokeColor = bindEffectColor("strokeColor", currentProperties.strokeColor);
@@ -418,26 +409,27 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     if (currentInputProperties) {
         inputPanel = fgui.UIPackage.createObject("Builder", "InputPropsPanel").asCom;
         inputPanel.name = "textInputPropertiesPanel";
-        inputPanel.setXY(22, 484);
+        inputPanel.setXY(302, 34);
         content.addChild(inputPanel);
         inputPanel.getChild("promptText").asLabel.title = currentInputProperties.promptText;
         inputPanel.getChild("maxLength").asLabel.title = String(currentInputProperties.maxLength);
         inputPanel.getChild("restrict").asLabel.title = currentInputProperties.restrict;
         inputPanel.getChild("password").asButton.selected = currentInputProperties.password;
         const keyboard = inputPanel.getChild("keyboardType").asComboBox;
-        keyboard.items = ["Default", "ASCII", "Numbers and punctuation", "URL", "Number", "Phone", "Email"];
+        keyboard.items = ["默认", "ASCII", "数字与标点", "URL", "数字", "电话", "邮箱"];
         keyboard.values = ["0", "1", "2", "3", "4", "5", "6"];
         keyboard.selectedIndex = Math.min(6, Math.max(0, currentInputProperties.keyboardType));
     }
 
-    const applyButton = createInspectorButton(content, "textPropertiesApply", "Apply", 20, buttonY, 80);
+    const buttonBaseX = Math.floor((contentWidth - 270) / 2);
+    const applyButton = createInspectorButton(content, "textPropertiesApply", "应用", buttonBaseX, buttonY, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
-    saveButton.setXY(115, buttonY);
+    saveButton.title = "保存";
+    saveButton.setXY(buttonBaseX + 95, buttonY);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
-    closeButton.setXY(210, buttonY);
+    closeButton.title = "关闭";
+    closeButton.setXY(buttonBaseX + 190, buttonY);
     closeButton.setSize(80, 22);
     content.setChildIndex(saveButton, content.numChildren - 1);
     content.setChildIndex(closeButton, content.numChildren - 1);

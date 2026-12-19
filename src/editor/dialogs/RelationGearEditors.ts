@@ -14,7 +14,9 @@ import type { ProjectSnapshotDisplayNode } from "../model/ProjectSnapshot";
 import { createDefaultCustomEasePath } from "../model/TimelinePathData";
 import { showTimelinePathEditor } from "../TimelinePathEditor";
 import {
+    addDialogBackground,
     addInspectorLine,
+    bindDropdownPickerButton,
     bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorCheckButton,
@@ -135,9 +137,9 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     content.setSize(370, 430);
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - Relations`;
+    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - 关联设置`;
     const hint = content.getChild("n2");
-    hint.text = "Relations are staged here and saved as one atomic history group.";
+    hint.text = "在此调整元件关联，保存时将作为单次原子历史记录提交。";
     hint.setXY(16, 32);
     hint.setSize(338, 20);
 
@@ -149,15 +151,15 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     list.setSize(270, 280);
     const addTarget = panel.getChild("add").asButton;
     addTarget.setXY(10, 286);
-    addTarget.title = "Add target";
+    addTarget.title = "添加目标";
     content.addChild(panel);
 
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
-    confirm.title = "Save";
+    confirm.title = "保存";
     confirm.setXY(166, 392);
     confirm.setSize(86, 22);
-    cancel.title = "Cancel";
+    cancel.title = "取消";
     cancel.setXY(268, 392);
     cancel.setSize(86, 22);
 
@@ -308,7 +310,7 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
             if (shortcut) shortcut.text = "";
         }
         if (available.length === 0) {
-            const item = menu.addItem("No other targets", () => undefined);
+            const item = menu.addItem("无其他可选目标", () => undefined);
             const shortcut = item.getChild("shortcut");
             if (shortcut) shortcut.text = "";
             item.enabled = false;
@@ -392,7 +394,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
     gearList.removeChildrenToPool();
     gearList.setSize(270, 344);
     const addGear = gearPanel.getChild("add").asButton;
-    addGear.title = "Add gear";
+    addGear.title = "添加齿轮";
     addGear.setXY(10, 350);
 
     const editorHost = new fgui.GComponent();
@@ -402,10 +404,10 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
     content.addChild(editorHost);
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
-    confirm.title = "Save";
+    confirm.title = "保存";
     confirm.setXY(544, 458);
     confirm.setSize(96, 24);
-    cancel.title = "Cancel";
+    cancel.title = "取消";
     cancel.setXY(648, 458);
     cancel.setSize(96, 24);
 
@@ -495,7 +497,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
         commitEditor = (): void => undefined;
         const gear = draftGears[selectedIndex];
         if (!gear) {
-            addInspectorLine(editorHost, "desktopGearEmpty", "No gears. Use Add gear.", 8, 8, 420, "#bdbdbd");
+            addInspectorLine(editorHost, "desktopGearEmpty", "暂无齿轮，请点击“添加齿轮”。", 8, 8, 420, "#bdbdbd");
             return;
         }
         const controller = findController(String(gear.controllerName || ""));
@@ -509,7 +511,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
             200,
             "#ffffff",
         );
-        addInspectorLine(editorHost, "desktopGearControllerLabel", "Controller", 8, 30, 68, "#bdbdbd");
+        addInspectorLine(editorHost, "desktopGearControllerLabel", "控制器", 8, 30, 68, "#bdbdbd");
         const controllerInput = createTimelineComboBox(
             editorHost,
             "desktopGearController",
@@ -526,7 +528,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
         const modeItems = valueBound ? ["Default", ...pageItems] : pageItems;
         const modeValues = valueBound ? ["default", ...pageValues] : pageValues;
         if (!modeValues.includes(activeMode)) activeMode = modeValues[0];
-        addInspectorLine(editorHost, "desktopGearPageLabel", valueBound ? "Value" : "Page", 8, 58, 68, "#bdbdbd");
+        addInspectorLine(editorHost, "desktopGearPageLabel", valueBound ? "分页值" : "页面", 8, 58, 68, "#bdbdbd");
         const modeInput = createTimelineComboBox(
             editorHost,
             "desktopGearPage",
@@ -555,7 +557,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
             y += 28;
             let conditionInput: fgui.GComboBox | null = null;
             if (gear.kind === "display2") {
-                addInspectorLine(editorHost, "desktopGearConditionLabel", "Combine", 8, y + 4, 68, "#bdbdbd");
+                addInspectorLine(editorHost, "desktopGearConditionLabel", "条件", 8, y + 4, 68, "#bdbdbd");
                 conditionInput = createTimelineComboBox(
                     editorHost,
                     "desktopGearCondition",
@@ -718,12 +720,12 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                 );
                 y += 28;
                 if (gear.tween) {
-                    addInspectorLine(editorHost, "desktopGearDurationLabel", "Duration", 8, y + 4, 78, "#bdbdbd");
+                    addInspectorLine(editorHost, "desktopGearDurationLabel", "时长", 8, y + 4, 78, "#bdbdbd");
                     durationInput = createInspectorTextInput(editorHost, "desktopGearDuration", 88, y, 80, String(gear.tweenDuration ?? 0.3), true);
-                    addInspectorLine(editorHost, "desktopGearDelayLabel", "Delay", 180, y + 4, 44, "#bdbdbd");
+                    addInspectorLine(editorHost, "desktopGearDelayLabel", "延迟", 180, y + 4, 44, "#bdbdbd");
                     delayInput = createInspectorTextInput(editorHost, "desktopGearDelay", 228, y, 72, String(gear.tweenDelay ?? 0), true);
                     y += 28;
-                    addInspectorLine(editorHost, "desktopGearEaseLabel", "Ease", 8, y + 4, 78, "#bdbdbd");
+                    addInspectorLine(editorHost, "desktopGearEaseLabel", "缓动", 8, y + 4, 78, "#bdbdbd");
                     easeInput = createTimelineComboBox(
                         editorHost,
                         "desktopGearEase",
@@ -740,7 +742,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                     });
                     y += 28;
                     if (easeInput.selectedIndex === TRANSITION_EASES.length - 1) {
-                        addInspectorLine(editorHost, "desktopGearCustomEaseLabel", "Curve", 8, y + 4, 78, "#bdbdbd");
+                        addInspectorLine(editorHost, "desktopGearCustomEaseLabel", "曲线", 8, y + 4, 78, "#bdbdbd");
                         customEaseInput = createInspectorTextInput(
                             editorHost,
                             "desktopGearCustomEase",
@@ -856,23 +858,60 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                 renderRows();
                 renderEditor();
             };
+            const tweenControl = row.getChild("tween");
+            const percentControl = row.getChild("positionsInPercent");
+            const onToggleTween = (event: Laya.Event): void => {
+                event.stopPropagation();
+                commitEditor();
+                selectedIndex = index;
+                if (!displayGear) gear.tween = Boolean(tweenControl?.asButton?.selected);
+                renderRows();
+                renderEditor();
+            };
+            const onTogglePercent = (event: Laya.Event): void => {
+                event.stopPropagation();
+                commitEditor();
+                selectedIndex = index;
+                if (!displayGear) gear.positionsInPercent = Boolean(percentControl?.asButton?.selected);
+                renderRows();
+                renderEditor();
+            };
+            const disposeControllerPicker = bindDropdownPickerButton(row.getChild("controller"), {
+                eventOwner: options.eventOwner,
+                getOptions: () => model.controllers.map((ctrl) => ({ label: ctrl.name, value: ctrl.name })),
+                getValue: () => String(gear.controllerName || ""),
+                onSelect: (nextName) => {
+                    if (!nextName || nextName === gear.controllerName) return;
+                    commitEditor();
+                    selectedIndex = index;
+                    normalizeController(gear, nextName);
+                    renderRows();
+                    renderEditor();
+                },
+                emptyLabel: String(gear.controllerName || ""),
+                tooltips: "选择齿轮绑定的控制器",
+            });
             const selectTargets: Array<fgui.GObject | null> = [
                 row,
-                ...["controller", "tween", "gearSettings", "positionsInPercent"].map((childName) => row.getChild(childName)),
+                row.getChild("gearSettings"),
             ];
             for (const target of selectTargets) {
                 target?.onClick(options.eventOwner, select);
             }
+            tweenControl?.onClick(options.eventOwner, onToggleTween);
+            percentControl?.onClick(options.eventOwner, onTogglePercent);
             deleteButton.onClick(options.eventOwner, onDelete);
             rowListenerCleanups.set(row, () => {
+                disposeControllerPicker();
                 for (const target of selectTargets) {
                     target?.offClick(options.eventOwner, select);
                 }
+                tweenControl?.offClick(options.eventOwner, onToggleTween);
+                percentControl?.offClick(options.eventOwner, onTogglePercent);
                 deleteButton.offClick(options.eventOwner, onDelete);
                 rowListenerCleanups.delete(row);
             });
         }
-        gearList.resizeToFit(344);
     };
 
     addGear.onClick(options.eventOwner, () => {
@@ -907,7 +946,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
             if (shortcut) shortcut.text = "";
         }
         if (availableKinds.length === 0) {
-            const item = menu.addItem("No compatible gear types", () => undefined);
+            const item = menu.addItem("无可用齿轮类型", () => undefined);
             item.enabled = false;
             const shortcut = item.getChild("shortcut");
             if (shortcut) shortcut.text = "";

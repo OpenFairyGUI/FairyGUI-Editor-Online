@@ -634,10 +634,7 @@ export class EditorDisplayListAuthoring {
         );
         if (!await this.applyPreparation(preparation, identity) || !this.active) return;
         this.chrome.setDebugAttribute("data-fairy-editor-display-node-delete", deletedIds.join(","));
-        this.chrome.setStatus(
-            `Deleted ${deletedIds.length} display node${deletedIds.length === 1 ? "" : "s"} `
-            + "Canvas updated. Publish to update the runtime preview.",
-        );
+        this.chrome.setStatus(`已删除 ${deletedIds.length} 个元件，发布后可同步运行时预览。`);
     }
 
     onAlignToolbarAction(mode: DesktopCanvasAlignmentMode): void {

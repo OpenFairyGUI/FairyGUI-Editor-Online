@@ -194,7 +194,9 @@ export class ProjectTreeInteractionController {
         const data = cell.treeNode?.data as HierarchyItemData | null;
         if (!data) return;
         event.stopPropagation();
-        this.context.selectHierarchyNode(data);
+        if (!cell.asButton?.selected) {
+            this.context.selectHierarchyNode(data);
+        }
         this.context.showHierarchyContextMenu(cell, data);
     }
 
@@ -231,6 +233,10 @@ export class ProjectTreeInteractionController {
     }
 
     configureLibraryCell(cell: fgui.GComponent, data: LibraryItemData | null): void {
+        if (cell.parent === this.libraryList) {
+            const titleChild = cell.getChild("title");
+            if (titleChild) titleChild.touchable = false;
+        }
         if (cell.text) this.setCellLabel(cell, cell.text);
         cell.off(fgui.Events.DRAG_START, this, this.onLibraryDragStart);
         cell.off(fgui.Events.DRAG_MOVE, this, this.onLibraryDragMove);
@@ -489,24 +495,29 @@ export class ProjectTreeInteractionController {
         stageX: number,
         stageY: number,
     ): HierarchyDropTarget | null {
-        for (let index = 0; index < this.libraryList.numChildren; index += 1) {
-            const item = this.libraryList.getChildAt(index);
-            const data = item.data as LibraryItemData | null;
-            if (!data || data.kind !== "component") continue;
-            const bounds = item.localToGlobalRect(0, 0, item.width, item.height);
-            if (!this.pointInsideRect(stageX, stageY, bounds)) continue;
-            const targetComponent = this.context.getSelectedPackage()?.components.find(
-                (component) => component.id === data.componentId,
-            );
-            if (!targetComponent) return null;
-            return {
-                kind: "reparent",
-                componentId: data.componentId,
-                targetIndex: data.componentId === state.sourceComponentId
-                    ? Math.max(0, targetComponent.children.length - 1)
-                    : targetComponent.children.length,
-                indicator: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-            };
+        if (this.libraryList.visible && this.libraryList.displayObject.displayedInStage) {
+            const listBounds = this.libraryList.localToGlobalRect(0, 0, this.libraryList.width, this.libraryList.height);
+            if (this.pointInsideRect(stageX, stageY, listBounds)) {
+                for (let index = 0; index < this.libraryList.numChildren; index += 1) {
+                    const item = this.libraryList.getChildAt(index);
+                    const data = item.data as LibraryItemData | null;
+                    if (!data || data.kind !== "component") continue;
+                    const bounds = item.localToGlobalRect(0, 0, item.width, item.height);
+                    if (!this.pointInsideRect(stageX, stageY, bounds)) continue;
+                    const targetComponent = this.context.getSelectedPackage()?.components.find(
+                        (component) => component.id === data.componentId,
+                    );
+                    if (!targetComponent) return null;
+                    return {
+                        kind: "reparent",
+                        componentId: data.componentId,
+                        targetIndex: data.componentId === state.sourceComponentId
+                            ? Math.max(0, targetComponent.children.length - 1)
+                            : targetComponent.children.length,
+                        indicator: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+                    };
+                }
+            }
         }
 
         const component = this.context.getSelectedComponent();

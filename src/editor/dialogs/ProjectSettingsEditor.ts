@@ -272,6 +272,10 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
         options.setStatus(error instanceof Error ? error.message : String(error));
     }));
 
+    const importPkgList = content.getChild("importPkgList").asList;
+    importPkgList.selectionMode = fgui.ListSelectionMode.Multiple_SingleClick;
+    const ignoreDiscardedCheck = content.getChild("ignoreDiscarded").asButton;
+    const getIgnoreDiscarded = (): boolean => ignoreDiscardedCheck.selected;
     const importSummaryLine = addInspectorLine(content, "stringsImportSummary", "", 198, 27, 270, "#8ccf7e");
     importSummaryLine.visible = false;
     const previewButton = createInspectorButton(content, "stringsPreviewEntries", "预览条目…", 18, 356, 96);
@@ -281,8 +285,7 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
         importSummaryLine.visible = onImportPage && Boolean(importSummaryLine.text);
     };
     const getSelectedImportPackageIds = (): Set<string> => {
-        const list = content.getChild("importPkgList").asList;
-        return new Set(Array.from({ length: list.numChildren }, (_, index) => list.getChildAt(index).asButton)
+        return new Set(Array.from({ length: importPkgList.numChildren }, (_, index) => importPkgList.getChildAt(index).asButton)
             .filter((item) => item.selected)
             .map((item) => String(item.data || "")));
     };
@@ -298,7 +301,7 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
         importSummaryLine.color = report.missing > 0 || report.empty > 0 ? "#f0c36d" : "#8ccf7e";
         syncPreviewControls();
     };
-    content.getChild("importPkgList").asList.on(fgui.Events.CLICK_ITEM, options.eventOwner, updateImportSummary);
+    importPkgList.on(fgui.Events.CLICK_ITEM, options.eventOwner, updateImportSummary);
     previewButton.onClick(options.eventOwner, () => void (async () => {
         if (page.selectedPage === "2") {
             const selectedIds = getSelectedImportPackageIds();
@@ -317,7 +320,12 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
             return;
         }
         if (mode.selectedIndex === 0) {
-            const report = inspectBrowserLanguageCoverage(options.getWorkingProject(), new Map(), packageIds);
+            const report = inspectBrowserLanguageCoverage(
+                options.getWorkingProject(),
+                new Map(),
+                packageIds,
+                getIgnoreDiscarded(),
+            );
             showBrowserLanguageAuditPreviewDialog(
                 options,
                 "导出字符串条目预览",
@@ -340,12 +348,11 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
     })().catch((error) => options.setStatus(`语言条目预览失败：${error instanceof Error ? error.message : String(error)}`)));
 
     const showImportPackages = (): void => {
-        const list = content.getChild("importPkgList").asList;
-        list.removeChildrenToPool();
+        importPkgList.removeChildrenToPool();
         for (const pkg of project.packages || []) {
             const id = String(pkg.id || "");
             if (!id || ![...importedValues.keys()].some((name) => name.startsWith(id))) continue;
-            const item = list.addItemFromPool().asButton;
+            const item = importPkgList.addItemFromPool().asButton;
             item.title = String(pkg.name || id);
             item.data = id;
             item.selected = true;
@@ -358,23 +365,24 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
             let preserved = new Map<string, string>();
             if (content.getChild("merge").asButton.selected) {
                 try {
-                    const existing = await pickBrowserFile(".xml,text/xml,application/xml", "Merge source selection was cancelled.", "strings-merge");
+                    const existing = await pickBrowserFile(".xml,text/xml,application/xml", "已取消合并源文件选择。", "strings-merge");
                     preserved = readBrowserLanguageValues(await existing.text());
                 } catch (error) {
                     options.setStatus(error instanceof Error ? error.message : String(error));
                     return;
                 }
             }
-            const xml = createBrowserLanguageXml(options.getWorkingProject(), preserved, packageIds);
+            const ignoreDiscarded = getIgnoreDiscarded();
+            const xml = createBrowserLanguageXml(options.getWorkingProject(), preserved, packageIds, ignoreDiscarded);
             options.download(new Blob([xml], { type: "application/xml;charset=utf-8" }), "strings.xml");
-            options.setStatus(`Exported ${collectBrowserLanguageEntries(options.getWorkingProject(), packageIds).length} strings.`);
+            options.setStatus(`已导出 ${collectBrowserLanguageEntries(options.getWorkingProject(), packageIds, ignoreDiscarded).length} 条字符串。`);
             dialog.dispose();
             return;
         }
         if (!importFile) await chooseImportFile();
         importedValues = readBrowserLanguageValues(await importFile!.text());
         showImportPackages();
-    })().catch((error) => options.setStatus(`String operation failed: ${error instanceof Error ? error.message : String(error)}`)));
+    })().catch((error) => options.setStatus(`字符串导入/导出失败：${error instanceof Error ? error.message : String(error)}`)));
     content.getChild("import").asButton.onClick(options.eventOwner, () => void (async () => {
         const list = content.getChild("importPkgList").asList;
         const selectedIds = new Set(Array.from({ length: list.numChildren }, (_, index) => list.getChildAt(index).asButton)
@@ -553,13 +561,37 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
 
     const basic = content.getChild("basic").asCom;
     const projectId = String(project.projectId || "");
+    const projectDisplayName = String((project as { name?: unknown }).name || "").trim() || projectId;
     const projectName = label(basic, "projectName");
-    projectName.title = projectId;
-    projectName.tooltips = projectId;
+    projectName.title = projectDisplayName;
+    projectName.tooltips = projectId ? `${projectDisplayName} (ID: ${projectId})` : projectDisplayName;
     setOverflowText(projectName.getTextField(), projectId);
+    if (projectDisplayName !== projectId) {
+        setOverflowText(projectName.getTextField(), projectDisplayName);
+        projectName.tooltips = `${projectDisplayName} (ID: ${projectId})`;
+    }
+    const PROJECT_TYPE_LABELS: Record<string, string> = {
+        "0": "Flash",
+        "1": "Starling",
+        "2": "Unity",
+        "3": "Egret",
+        "4": "LayaBox",
+        "5": "Cocos2dx",
+        "6": "CryEngine",
+        "7": "MonoGame",
+        "8": "Vision",
+        "9": "Pixi",
+        "10": "CocosCreator",
+        "11": "ThreeJS",
+        "12": "Unreal",
+        "13": "Godot",
+        "14": "Defold",
+        "15": "OpenFL",
+    };
+    const rawProjectType = String(project.projectType ?? "");
     const projectType = basic.getChild("projectType").asComboBox;
-    projectType.items = [String(project.projectType ?? "")];
-    projectType.values = projectType.items;
+    projectType.items = [PROJECT_TYPE_LABELS[rawProjectType] ? `${PROJECT_TYPE_LABELS[rawProjectType]} (${rawProjectType})` : rawProjectType];
+    projectType.values = [rawProjectType];
     projectType.selectedIndex = 0;
     projectName.enabled = false;
     projectType.enabled = false;
@@ -628,7 +660,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     commonPanel.getChild("pivot").asComboBox.value = String(common.pivot ?? "default");
     const scrollBars = object(common.scrollBars);
     const scrollDisplay = commonPanel.getChild("scrollBarDisplay").asComboBox;
-    scrollDisplay.items = ["Default", "Visible", "Auto", "Hidden"];
+    scrollDisplay.items = ["默认", "总是显示", "自动隐藏", "隐藏"];
     scrollDisplay.values = ["default", "visible", "auto", "hidden"];
     scrollDisplay.value = String(scrollBars.defaultDisplay ?? "default");
     label(commonPanel, "vtScrollBarRes").title = String(scrollBars.vertical ?? "");
@@ -643,7 +675,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     setScheme("fontSizeScheme", common.fontSizeScheme);
     setScheme("fontScheme", common.fontScheme);
     setScheme("colorScheme", common.colorScheme);
-    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 348, 355, 84);
+    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 328, 355, 84);
     quickPickColorButton.tooltips = "使用取色器向颜色快捷方案追加一行记录";
     quickPickColorButton.onClick(options.eventOwner, () => {
         disposeQuickColorPicker?.();
@@ -750,17 +782,21 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
             const input = inputContent.getChild("input").asCom.getChild("title").asTextInput;
             input.text = "";
             input.promptText = placeholder;
+            let settled = false;
             const close = (value: string | null): void => {
-                inputDialog.dispose();
+                if (settled) return;
+                settled = true;
+                if (!inputDialog.isDisposed) inputDialog.dispose();
                 resolve(value);
             };
             const confirm = (): void => {
                 const value = input.text.trim();
                 if (value) close(value);
-                else inputContent.getChild("prompt").text = "Branch name is required.";
+                else inputContent.getChild("prompt").text = "请输入分支名称。";
             };
             inputContent.getChild("ok").asButton.onClick(options.eventOwner, confirm);
-            inputContent.getChild("cancel").asButton.onClick(options.eventOwner, close, [null]);
+            inputContent.getChild("cancel").asButton.onClick(options.eventOwner, () => close(null));
+            inputDialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => close(null));
             input.on(Laya.Event.KEY_DOWN, options.eventOwner, (event: Laya.Event) => {
                 if (event.key === "Enter") confirm();
                 else if (event.key === "Escape") close(null);
@@ -770,7 +806,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
         });
     branchPanel.getChild("addBranch").asButton.onClick(options.eventOwner, () => void (async () => {
         const suggestion = nextProjectBranchName(getLiveBranches());
-        const name = await requestBranchName("Create branch", `Branch name (suggested: ${suggestion})`, suggestion);
+        const name = await requestBranchName("新建分支", `请输入分支名称（建议：${suggestion}）`, suggestion);
         if (name && !dialog.isDisposed) {
             await runBranch(prepareAddProjectBranch(options.getWorkingProject(), name), name);
         }

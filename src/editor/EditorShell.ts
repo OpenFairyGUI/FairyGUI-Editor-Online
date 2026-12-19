@@ -94,14 +94,18 @@ import {
 import type { ActiveDocumentSelection } from "./ui/ActiveDocumentController";
 import {
     DesktopLayoutController,
+    type DesktopHierarchyPanelMode,
+    type DesktopInspectorPanelMode,
     type DesktopLeftTopPanelMode,
     type DesktopLayoutPanels as ShellPanels,
 } from "./ui/DesktopLayoutController";
 import {
+    bindModalDialogLifecycle,
     disposePopupMenu,
     openBrowserColorPicker,
     setActionEnabled as setEditorFormActionEnabled,
 } from "./ui/EditorFormControls";
+import { EDITOR_NUMERIC_COMMIT_EVENT } from "./runtime/DesktopNumericStep";
 import type {
     EditorConsoleItem,
 } from "./ui/EditorUiExtensions";
@@ -214,6 +218,10 @@ export class EditorShell {
     private set leftDockVisible(value: boolean) { this.desktopLayout.leftDockVisible = value; }
     private get leftTopPanelMode(): DesktopLeftTopPanelMode { return this.desktopLayout.leftTopPanelMode; }
     private set leftTopPanelMode(value: DesktopLeftTopPanelMode) { this.desktopLayout.leftTopPanelMode = value; }
+    private get hierarchyPanelMode(): DesktopHierarchyPanelMode { return this.desktopLayout.hierarchyPanelMode; }
+    private set hierarchyPanelMode(value: DesktopHierarchyPanelMode) { this.desktopLayout.hierarchyPanelMode = value; }
+    private get inspectorPanelMode(): DesktopInspectorPanelMode { return this.desktopLayout.inspectorPanelMode; }
+    private set inspectorPanelMode(value: DesktopInspectorPanelMode) { this.desktopLayout.inspectorPanelMode = value; }
     private get timelineVisible(): boolean { return this.desktopLayout.timelineVisible; }
     private set timelineVisible(value: boolean) { this.desktopLayout.timelineVisible = value; }
     private get consoleVisible(): boolean { return this.desktopLayout.consoleVisible; }
@@ -340,6 +348,14 @@ export class EditorShell {
                 }
                 this.leftTopPanelMode = mode;
             },
+            showReferencePanel: () => {
+                this.showEditorWorkspace();
+                if (!this.desktopLayout.inspectorDockVisible) {
+                    this.desktopLayout.inspectorDockVisible = true;
+                    this.saveDesktopLayoutState();
+                }
+                this.inspectorPanelMode = "reference";
+            },
             setTransientStatus: (message) => this.setTransientStatus(message),
         });
         this.inspectorCommandPanel = inspector;
@@ -358,7 +374,21 @@ export class EditorShell {
             getWorkingProject: () => this.liveSessionBridge.getWorkingProject(),
             isDirty: () => this.commandAdapter.getSessionState().dirty,
             requiresRuntimePublish: () => this.runtimePreview.requiresRuntimePublish(),
-            setToolbarActive: (active) => { this.toolbar.getController("test").selectedIndex = active ? 1 : 0; },
+            setToolbarActive: (active) => {
+                this.toolbar.getController("test").selectedIndex = active ? 1 : 0;
+                this.controllerTimeline.setTestMode(active);
+                if (active) {
+                    this.controllerTimeline.stopPlaybackAndClearOverrides();
+                    const zoom = this.publishedTest.getZoom();
+                    const combo = this.toolbar.getChild("viewScale").asComboBox;
+                    const idx = combo.values.indexOf(String(zoom));
+                    if (idx >= 0) combo.selectedIndex = idx;
+                    else combo.text = `${Math.round(zoom * 100)}%`;
+                } else {
+                    const view = this.runtimePreview.getViewState();
+                    this.onPreviewViewChanged(view.zoom, view.panX, view.panY);
+                }
+            },
             requestLayout: () => this.layout(),
             setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
             setStatus: (message) => this.setStatus(message),
@@ -372,7 +402,8 @@ export class EditorShell {
             setConsoleVisible: (visible) => { this.consoleVisible = visible; },
             getLeftDockVisible: () => this.leftDockVisible,
             setLeftDockVisible: (visible) => { this.leftDockVisible = visible; },
-            setLeftTopPanelMode: (mode) => { this.leftTopPanelMode = mode; },
+            showTransitionPanel: () => { this.hierarchyPanelMode = "transition"; },
+            playTestTransition: (name) => this.publishedTest.playTransition(name),
             showEditorWorkspace: () => this.showEditorWorkspace(),
             layout: () => this.layout(),
             saveLayout: () => this.saveDesktopLayoutState(),
@@ -458,6 +489,10 @@ export class EditorShell {
             panels: this.panels,
             libraryDock: this.libraryDock,
             hierarchyDock: this.hierarchyDock,
+            previewDock: chrome.previewDock,
+            inspectorDock: chrome.inspectorDock,
+            bottomDock: chrome.bottomDock,
+            bottomDockCloseButton: chrome.bottomDockCloseButton,
             favoritesView: this.favoritesView,
             searchView: this.searchView,
             referenceView: this.referenceView,
@@ -475,6 +510,7 @@ export class EditorShell {
                 this.runtimePreview.layout();
                 this.layoutInspectorLines();
             },
+            onLibraryColumnsResized: () => this.libraryController.relayoutTwoColumnList(),
             setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
             setStatus: (message) => this.setStatus(message),
         });
@@ -519,7 +555,7 @@ export class EditorShell {
         Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
         Laya.stage.on(Laya.Event.KEY_DOWN, this, this.onStageKeyDown);
         Laya.stage.on(Laya.Event.KEY_UP, this, this.onStageKeyUp);
-        this.setStatus("Loading project snapshot.");
+        this.setStatus("正在加载项目快照…");
     }
 
     dispose(): void {
@@ -666,7 +702,7 @@ export class EditorShell {
         this.applyEditorPreferences();
         if (previewChanged) this.projectExplorer.resourcePreview.refreshComponentPreview();
         this.layout();
-        this.setStatus("Editor preferences saved in this browser.");
+        this.setStatus("偏好设置已保存到当前浏览器。");
     }
 
     private applyEditorPreferences(): void {
@@ -682,7 +718,18 @@ export class EditorShell {
             if (!(object instanceof fgui.GComponent)) return;
             for (let index = 0; index < object.numChildren; index += 1) applyFont(object.getChildAt(index));
         };
-        for (const root of [this.menuBar, this.toolbar, this.startScene, this.statusLine, ...Object.values(this.panels)]) {
+        for (const root of [
+            this.menuBar,
+            this.toolbar,
+            this.startScene,
+            this.statusLine,
+            this.libraryDock,
+            this.hierarchyDock,
+            this.chrome.previewDock,
+            this.chrome.inspectorDock,
+            this.chrome.bottomDock,
+            ...Object.values(this.panels),
+        ]) {
             applyFont(root);
         }
         this.setDebugAttribute("data-fairy-editor-language", language);
@@ -802,28 +849,28 @@ export class EditorShell {
         const packageButton = this.toolbar.getChild("tbCreatePkg");
         packageButton.grayed = false;
         packageButton.touchable = true;
-        packageButton.tooltips = "Add an empty package.";
+        packageButton.tooltips = "新建空白资源包";
         const componentButton = this.toolbar.getChild("tbCreateCom");
         componentButton.grayed = false;
         componentButton.touchable = true;
-        componentButton.tooltips = "Add an empty component to the selected package.";
+        componentButton.tooltips = "在当前资源包中新建空白组件";
         const buttonButton = this.toolbar.getChild("tbCreateButton");
         buttonButton.grayed = false;
         buttonButton.touchable = true;
-        buttonButton.tooltips = "Create a Button component in the selected package.";
+        buttonButton.tooltips = "在当前资源包中新建按钮组件";
         const labelButton = this.toolbar.getChild("tbCreateLabel");
         labelButton.grayed = false;
         labelButton.touchable = true;
-        labelButton.tooltips = "Create a Label component in the selected package.";
+        labelButton.tooltips = "在当前资源包中新建标签组件";
         for (const [childName, templateName] of [
-            ["tbCreateComboBox", "ComboBox"],
-            ["tbCreateProgressBar", "ProgressBar"],
-            ["tbCreateSlider", "Slider"],
+            ["tbCreateComboBox", "下拉框"],
+            ["tbCreateProgressBar", "进度条"],
+            ["tbCreateSlider", "滑动条"],
         ] as const) {
             const button = this.toolbar.getChild(childName);
             button.grayed = false;
             button.touchable = true;
-            button.tooltips = `Create a ${templateName} component in the selected package.`;
+            button.tooltips = `在当前资源包中新建${templateName}组件`;
         }
         for (const [childName, tooltip] of [
             ["tbCreateFont", "使用 FNT 和纹理新建位图字体"],
@@ -884,13 +931,17 @@ export class EditorShell {
         this.populateInspectorFromSnapshot();
         this.layoutInspectorLines();
         this.projectExplorer.refreshProjectSearch();
-        if (this.leftTopPanelMode === "reference") this.projectExplorer.refreshProjectReferences();
+        if (this.inspectorPanelMode === "reference") this.projectExplorer.refreshProjectReferences();
     }
 
     private populateDocumentFromSnapshot(): void {
         const snapshot = this.projectSnapshot;
         if (!snapshot) return;
         this.documentAuthoring.render(snapshot);
+        const objToolbar = this.panels.document.getChild("objToolbar")?.asCom;
+        const canCreate = Boolean(this.getSelectedComponent()) && this.commandAdapter.getSessionState().liveSession;
+        const grayedCtrl = objToolbar?.getController("grayed");
+        if (grayedCtrl) grayedCtrl.selectedIndex = canCreate ? 0 : 1;
         this.controllerTimeline.populateControllerPanel();
         this.controllerTimeline.populateTransitionList();
         this.controllerTimeline.populateTimeline();
@@ -907,7 +958,7 @@ export class EditorShell {
     private onGroupPathDepthChanged(targetDepth: number): void {
         this.clearResourceSelection();
         this.refreshProjectViews();
-        this.setStatus(targetDepth === 0 ? "Closed group isolation." : `Group isolation moved to depth ${targetDepth}.`);
+        this.setStatus(targetDepth === 0 ? "已退出组隔离。" : `组隔离层级已切换至第 ${targetDepth} 层。`);
     }
 
     private openSelectedGroup(nodeId: string = this.selectedDisplayNodeId): boolean {
@@ -917,7 +968,7 @@ export class EditorShell {
         this.refreshProjectViews();
         this.setDebugAttribute("data-fairy-editor-group-isolation", `open:${path.join("/")}`);
         const group = this.getSelectedComponent()?.children.find((node) => node.id === nodeId);
-        this.setStatus(`Opened group ${group?.name || nodeId}; selection is limited to its direct members.`);
+        this.setStatus(`已进入组 ${group?.name || nodeId}，当前选区限定为其直接子元件。`);
         return true;
     }
 
@@ -927,7 +978,7 @@ export class EditorShell {
         this.clearResourceSelection();
         this.refreshProjectViews();
         this.setDebugAttribute("data-fairy-editor-group-isolation", `close:${closedGroupId}`);
-        this.setStatus("Closed one group-isolation level.");
+        this.setStatus("已退出当前组隔离层级。");
     }
 
     private getActiveDocumentTab(): DesktopDocumentTab | null {
@@ -950,7 +1001,7 @@ export class EditorShell {
     private onDocumentActivated(documentTab: DesktopDocumentTab): void {
         this.finishDocumentActivation(documentTab);
         const component = this.getSelectedComponent();
-        this.setStatus(`Document activated: ${component?.name || documentTab.componentId}.`);
+        this.setStatus(`已切换文档：${component?.name || documentTab.componentId}。`);
     }
 
     private onDocumentTabClose(documentTab: DesktopDocumentTab, event?: Laya.Event): void {
@@ -1075,6 +1126,26 @@ export class EditorShell {
     private onInspectorPanelAction(action: InspectorPanelAction): void {
         switch (action) {
             case "command:sourceSize": void this.displayListAuthoring.applySelectedNodeSourceSize(); return;
+            case "info:locateSource": this.showSelectedDisplayNodeInLibrary(); return;
+            case "graph:editVertices": {
+                const node = this.documentAuthoring.getSelectedNode();
+                if (node?.type === "GGraph" && (node.graphProperties?.graphType === 3 || node.graphProperties?.graphType === 4)) {
+                    this.runtimePreview.setGraphPointEditing(true);
+                    this.setDebugAttribute("data-fairy-editor-graph-point-editing", `active:${node.id}`);
+                    this.setStatus("已进入多边形路径编辑：拖拽顶点、右键增删顶点，双击空白处退出。");
+                }
+                return;
+            }
+            case "resource:edit": {
+                const selection = this.libraryController.getInspectorSelection();
+                if (selection?.kind === "resource") {
+                    const resource = this.findResource(selection.packageId, selection.resourceId);
+                    if (resource?.type === "ImageResource") this.authoringDialogs.showImageEditor();
+                    else if (resource?.type === "MovieClipResource") this.authoringDialogs.showMovieClipEditor();
+                    else if (resource?.type === "FontResource") this.authoringDialogs.showFontEditor();
+                }
+                return;
+            }
             case "properties:common": this.authoringDialogs.showCommonDisplayProperties(); return;
             case "properties:image": this.authoringDialogs.showImageProperties(); return;
             case "properties:movieClip": this.authoringDialogs.showMovieClipProperties(); return;
@@ -1235,10 +1306,10 @@ export class EditorShell {
         ).length || 0;
         this.authoringDialogs.showConfirmation(
             "authoringRemoveComponentConfirmDialog",
-            "Remove component",
-            `Remove ${selectedPackage.name}/${component.name} (${component.childCount} nodes, ${component.controllerCount} controllers, ${component.transitionCount} transitions)?`
-                + ` Detach ${referenceCount} incoming reference${referenceCount === 1 ? "" : "s"}; shared resources remain. Undo remains available after Save.`,
-            "Remove",
+            "删除组件",
+            `确定删除组件 ${selectedPackage.name}/${component.name}（${component.childCount} 个元件、${component.controllerCount} 个控制器、${component.transitionCount} 个动效）？`
+                + `将断开 ${referenceCount} 处引用，共享资源保持不变，保存后仍可撤销。`,
+            "删除",
             "data-fairy-editor-transaction-remove-component-confirmation",
             "Confirm component removal.",
             "Component removal cancelled.",
@@ -1574,7 +1645,11 @@ export class EditorShell {
         this.listenEvent(this.toolbar.getChild("lang"), fgui.Events.STATE_CHANGED, this.onToolbarLanguageChanged);
         this.listenEvent(this.toolbar.getChild("viewScale"), fgui.Events.STATE_CHANGED, this.onToolbarViewScaleChanged);
 
-        this.listenClick(this.statusLine, this.showDesktopConsole);
+        this.listenClick(this.statusLine, this.toggleDesktopConsole);
+        this.listenEvent(this.hierarchyDock.getChild("tab2"), fgui.Events.CLICK_ITEM, this.onHierarchyDockTabClick);
+        this.listenEvent(this.chrome.inspectorDock.getChild("tab2"), fgui.Events.CLICK_ITEM, this.onInspectorDockTabClick);
+        this.listenEvent(this.chrome.bottomDock.getChild("tab2"), fgui.Events.CLICK_ITEM, this.onBottomDockTabClick);
+        this.listenClick(this.chrome.bottomDockCloseButton, this.closeBottomDock);
         this.listenClick(this.consoleView.getChild("btnClear"), this.clearDesktopConsole);
         this.listenClick(this.consoleView.getChild("btnCopy"), this.copyDesktopConsole);
         this.listenClick(this.panels.library.getChild("btnRefresh"), this.onAction, ["library:refresh"]);
@@ -1657,6 +1732,12 @@ export class EditorShell {
             this.runtimePreview.hasCanvasFocus() ? "true" : "false",
         );
         this.setDebugAttribute("data-fairy-editor-focus", fgui.GRoot.inst.focus?.name || "");
+        if (event.key === "Escape" && fgui.GRoot.inst.hasAnyPopup) {
+            fgui.GRoot.inst.hidePopup();
+            this.onActionMenuClosed();
+            event.preventDefault();
+            return;
+        }
         if (fgui.GRoot.inst.focus instanceof fgui.GTextInput) return;
         if (fgui.GRoot.inst.hasModalWindow) return;
         if (this.handleLibraryKey(event)) return;
@@ -1752,16 +1833,16 @@ export class EditorShell {
         if (this.publishedTest.isActive()) this.publishedTest.stop();
         else if (this.desktopObjectTool) {
             this.setDesktopObjectTool(null);
-            this.setStatus("Canvas object creation cancelled.");
+            this.setStatus("已取消创建对象。");
         } else if (this.cancelDockSplitterDrag(true)) {
-            this.setStatus("Desktop splitter resize cancelled.");
+            this.setStatus("已取消面板拖拽缩放。");
         } else if (this.controllerTimeline.cancelTimelineDrag(true)) {
-            this.setStatus("Timeline drag cancelled.");
+            this.setStatus("已取消时间轴拖拽。");
         } else if (this.runtimePreview.cancelActiveInteraction()) {
-            this.setStatus("Canvas drag cancelled.");
+            this.setStatus("已取消画布拖拽。");
         } else if (this.runtimePreview.cancelGraphPointEditing()) {
             this.setDebugAttribute("data-fairy-editor-graph-point-editing", "inactive");
-            this.setStatus("Polygon point editing exited.");
+            this.setStatus("已退出多边形路径编辑。");
         } else {
             return false;
         }
@@ -1773,19 +1854,31 @@ export class EditorShell {
         if ((event.key !== " " && event.key !== "Space") || !this.runtimePreview.hasCanvasFocus()) return false;
         event.preventDefault();
         this.runtimePreview.setPanShortcutActive(true);
-        this.setStatus("Hold Space and drag to pan the canvas.");
+        this.panels.document.getController("editType").selectedIndex = 1;
+        this.setStatus("按住空格拖拽可平移画布。");
         return true;
     }
 
     private handleModifiedEditorKey(event: Laya.Event): void {
         const key = event.key.toLowerCase();
         const canvasFocused = this.runtimePreview.hasCanvasFocus();
+        if (this.publishedTest.isActive() && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
+            event.preventDefault();
+            const nextZoom = key === "0" || key === "1"
+                ? 1
+                : this.publishedTest.getZoom() * (key === "-" ? 0.8 : 1.25);
+            this.publishedTest.setZoom(nextZoom);
+            const combo = this.toolbar.getChild("viewScale").asComboBox;
+            combo.text = `${Math.round(this.publishedTest.getZoom() * 100)}%`;
+            this.setStatus(`测试视口缩放：${Math.round(this.publishedTest.getZoom() * 100)}%。`);
+            return;
+        }
         if (canvasFocused && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
             event.preventDefault();
             if (key === "0" || key === "1") this.runtimePreview.resetView();
             else this.runtimePreview.adjustZoom(key === "-" ? 0.8 : 1.25);
             const view = this.runtimePreview.getViewState();
-            this.setStatus(`Canvas view ${Math.round(view.zoom * 100)}% pan ${view.panX},${view.panY}.`);
+            this.setStatus(`画布缩放 ${Math.round(view.zoom * 100)}%（平移 ${view.panX},${view.panY}）。`);
         } else if (key === "z" && event.shiftKey && this.commandAdapter.canRedo()) {
             event.preventDefault();
             void this.redoCommand();
@@ -1818,7 +1911,7 @@ export class EditorShell {
             "data-fairy-editor-canvas-snap",
             this.desktopSnapEnabled ? `${this.canvasSettings.gridSize}px` : "off",
         );
-        this.setStatus(`Canvas snap ${this.desktopSnapEnabled ? `enabled at ${this.canvasSettings.gridSize}px` : "disabled"}.`);
+        this.setStatus(`网格吸附已${this.desktopSnapEnabled ? `开启（${this.canvasSettings.gridSize}px）` : "关闭"}。`);
     }
 
     private handleEditorShortcut(id: EditorShortcutId, event: Laya.Event): void {
@@ -1830,6 +1923,7 @@ export class EditorShell {
     private onStageKeyUp(event: Laya.Event): void {
         if (event.key === " " || event.key === "Space") {
             this.runtimePreview.setPanShortcutActive(this.desktopPanToolEnabled);
+            this.panels.document.getController("editType").selectedIndex = this.desktopPanToolEnabled ? 1 : 0;
         }
     }
 
@@ -1840,7 +1934,7 @@ export class EditorShell {
         this.desktopPanToolEnabled = enabled;
         this.runtimePreview.setPanShortcutActive(enabled);
         this.setDebugAttribute("data-fairy-editor-canvas-tool", enabled ? "pan" : "select");
-        this.setStatus(`Canvas ${enabled ? "pan" : "select"} tool active.`);
+        this.setStatus(enabled ? "已切换到画布平移工具。" : "已切换到画布选择工具。");
     }
 
     private setDesktopObjectTool(kind: PrimitiveDisplayNodeKind | null): void {
@@ -1851,7 +1945,7 @@ export class EditorShell {
         this.runtimePreview.setCreationMode(!!kind);
         this.panels.document.getController("editType").selectedIndex = 0;
         this.setDebugAttribute("data-fairy-editor-canvas-tool", kind ? `create-${kind}` : "select");
-        if (kind) this.setStatus(`Canvas ${kind} tool active; click inside the component.`);
+        if (kind) this.setStatus(`已选择创建工具，请在画布中点击放置对象。`);
     }
 
     private async placeDesktopPrimitive(point: { x: number; y: number }): Promise<boolean> {
@@ -1867,6 +1961,11 @@ export class EditorShell {
 
     private onMenuItemClick(item: fgui.GButton): void {
         const action = item.data as ShellAction;
+        if (this.startScene.visible && (action === "menu:edit" || action === "menu:resource")) {
+            this.menuBar.getChild("list").asList.selectedIndex = -1;
+            this.setTransientStatus("请先在开始页打开或导入一个工作区。");
+            return;
+        }
         if (action === "menu:file") {
             this.showFileMenu(item);
             return;
@@ -1923,7 +2022,7 @@ export class EditorShell {
             case "timelineDuplicate": void this.controllerTimeline.duplicateSelectedTimelineItem(); return;
             case "timelineEdit": this.controllerTimeline.showSelectedTimelineItemEditor(); return;
             case "timelineRemove": void this.controllerTimeline.removeSelectedTimelineItem(); return;
-            case "workspace": this.showEditorWorkspace(); this.setTransientStatus("Editor workspace opened."); return;
+            case "workspace": this.showEditorWorkspace(); this.setTransientStatus("已打开编辑工作区。"); return;
             case "startScene": this.showStartScene(); return;
             case "toggleHierarchy": this.projectExplorer.toggleHierarchyExpansion(); return;
             case "search": this.projectExplorer.showProjectSearch(); return;
@@ -2049,10 +2148,16 @@ export class EditorShell {
 
     private showActionMenu(menu: fgui.PopupMenu, anchor: fgui.GObject | null, name: string, status: string): void {
         menu.contentPane.setSize(248, menu.contentPane.height);
+        menu.contentPane.off(Laya.Event.UNDISPLAY, this, this.onActionMenuClosed);
+        menu.contentPane.on(Laya.Event.UNDISPLAY, this, this.onActionMenuClosed);
         this.setDebugAttribute("data-fairy-editor-menu", name);
         this.setDebugAttribute("data-fairy-editor-file-menu", name === "file" ? "open" : "closed");
         this.setTransientStatus(status);
         menu.show(anchor || undefined);
+    }
+
+    private onActionMenuClosed(): void {
+        this.menuBar.getChild("list").asList.selectedIndex = -1;
     }
 
     private showToolsMenu(anchor: fgui.GObject): void {
@@ -2172,10 +2277,21 @@ export class EditorShell {
             panel.getChild(name).on(fgui.Events.STATE_CHANGED, this, apply);
         }
         for (const name of ["gridSize", "gridColor"]) {
-            const field = numeric(name).getTextField();
-            if (field instanceof fgui.GTextInput) field.on(Laya.Event.BLUR, this, apply);
+            const label = numeric(name);
+            const field = label.getTextField();
+            if (field instanceof fgui.GTextInput) {
+                field.on(Laya.Event.BLUR, this, apply);
+                field.on(Laya.Event.KEY_DOWN, this, (event: Laya.Event) => {
+                    if (event.key === "Enter") {
+                        apply();
+                        field.nativeInput.focus = false;
+                    }
+                });
+            }
+            label.displayObject.on(EDITOR_NUMERIC_COMMIT_EVENT, this, apply);
         }
         panel.on(Laya.Event.UNDISPLAY, this, () => {
+            apply();
             disposePickers();
             queueMicrotask(() => {
                 if (!panel.isDisposed) panel.dispose();
@@ -2269,8 +2385,11 @@ export class EditorShell {
         close.setXY(content.width - close.width - 12, content.height - close.height - 12);
         content.setChildIndex(close, content.numChildren - 1);
         close.onClick(this, () => dialog.dispose());
-        dialog.on(Laya.Event.UNDISPLAY, this, () => {
-            if (this.authoringJsonDialog === dialog) this.authoringJsonDialog = null;
+        bindModalDialogLifecycle(dialog, {
+            eventOwner: this,
+            onDispose: () => {
+                if (this.authoringJsonDialog === dialog) this.authoringJsonDialog = null;
+            },
         });
         this.authoringJsonDialog = dialog;
         dialog.show();
@@ -2295,8 +2414,11 @@ export class EditorShell {
         ].join("\n");
         links.on(Laya.Event.LINK, this, this.onAboutDialogLink);
         content.getChild("n14").asButton.onClick(this, () => dialog.dispose());
-        dialog.on(Laya.Event.UNDISPLAY, this, () => {
-            if (this.authoringJsonDialog === dialog) this.authoringJsonDialog = null;
+        bindModalDialogLifecycle(dialog, {
+            eventOwner: this,
+            onDispose: () => {
+                if (this.authoringJsonDialog === dialog) this.authoringJsonDialog = null;
+            },
         });
         this.authoringJsonDialog = dialog;
         dialog.show();
@@ -2319,12 +2441,12 @@ export class EditorShell {
         if (!resource) {
             this.renderInspectorLines(["未选择资源"]);
             this.layoutInspectorLines();
-            this.setTransientStatus("Resource inspector requires a selected resource.");
+            this.setTransientStatus("显示资源属性需要先在资源库中选择一个资源。");
             return;
         }
 
         this.renderResourceInspector(resource);
-        this.setTransientStatus(`Resource inspector opened: ${resource.name || resource.id}.`);
+        this.setTransientStatus(`已显示资源属性：${resource.name || resource.id}。`);
     }
 
     private showStartScene(): void {
@@ -2334,7 +2456,7 @@ export class EditorShell {
         this.mainView.getController("start").selectedIndex = 1;
         this.startScene.visible = true;
         this.layout();
-        this.setTransientStatus("Start scene opened.");
+        this.setTransientStatus("已打开开始页。");
     }
 
     private populateStartSceneRecentWorkspaces(): void {
@@ -2358,23 +2480,80 @@ export class EditorShell {
         this.layout();
     }
 
-    private toggleTimeline(): void {
-        this.timelineVisible = !this.timelineVisible;
-        if (this.timelineVisible) this.consoleVisible = false;
-        else this.controllerTimeline.setKeyboardActive(false);
+    private onHierarchyDockTabClick(itemObject: fgui.GObject): void {
+        const mode = itemObject.data as DesktopHierarchyPanelMode | null;
+        if (mode !== "hierarchy" && mode !== "transition") return;
+        this.hierarchyPanelMode = mode;
+        if (mode === "transition") this.controllerTimeline.populateTransitionList();
+        else this.projectExplorer.populateHierarchy();
+        this.layout();
+        this.setTransientStatus(mode === "transition" ? "已切换到动效面板。" : "已切换到显示列表面板。");
+    }
+
+    private onInspectorDockTabClick(itemObject: fgui.GObject): void {
+        const mode = itemObject.data as DesktopInspectorPanelMode | null;
+        if (mode !== "inspector" && mode !== "reference") return;
+        this.inspectorPanelMode = mode;
+        if (mode === "reference") this.projectExplorer.refreshProjectReferences();
+        else this.populateInspectorFromSnapshot();
+        this.layout();
+        this.setTransientStatus(mode === "reference" ? "已切换到引用面板。" : "已切换到属性检查器。");
+    }
+
+    private onBottomDockTabClick(itemObject: fgui.GObject): void {
+        const mode = itemObject.data as "timeline" | "console" | null;
+        if (mode === "timeline") {
+            if (this.publishedTest.isActive()) {
+                this.chrome.bottomDock.getChild("tab2").asList.selectedIndex = 1;
+                this.setTransientStatus("运行测试期间不可编辑时间轴，请先退出测试模式。");
+                return;
+            }
+            this.timelineVisible = true;
+            this.consoleVisible = false;
+            this.controllerTimeline.populateTimeline();
+            this.layout();
+            this.saveDesktopLayoutState();
+            this.setTransientStatus("已切换到时间轴面板。");
+        } else if (mode === "console") {
+            this.showDesktopConsole();
+        }
+    }
+
+    private closeBottomDock(): void {
+        if (!this.timelineVisible && !this.consoleVisible) return;
+        this.timelineVisible = false;
+        this.consoleVisible = false;
+        this.controllerTimeline.stopPlaybackAndClearOverrides();
         this.layout();
         this.saveDesktopLayoutState();
-        this.setTransientStatus(`Timeline ${this.timelineVisible ? "shown" : "hidden"}.`);
+        this.setTransientStatus("已关闭底部面板。");
+    }
+
+    private toggleTimeline(): void {
+        if (this.publishedTest.isActive()) {
+            this.setTransientStatus("运行测试期间不可打开时间轴，请先退出测试模式。");
+            return;
+        }
+        this.timelineVisible = !this.timelineVisible;
+        if (this.timelineVisible) {
+            this.consoleVisible = false;
+            this.controllerTimeline.populateTimeline();
+        } else {
+            this.controllerTimeline.stopPlaybackAndClearOverrides();
+        }
+        this.layout();
+        this.saveDesktopLayoutState();
+        this.setTransientStatus(this.timelineVisible ? "已显示时间轴。" : "已隐藏时间轴。");
     }
 
     private showDesktopConsole(): void {
         if (this.consoleVisible) return;
         this.consoleVisible = true;
         this.timelineVisible = false;
-        this.controllerTimeline.setKeyboardActive(false);
+        this.controllerTimeline.stopPlaybackAndClearOverrides();
         this.layout();
         this.saveDesktopLayoutState();
-        this.setTransientStatus("Console shown.");
+        this.setTransientStatus("已显示控制台。");
     }
 
     private toggleDesktopConsole(): void {
@@ -2385,7 +2564,7 @@ export class EditorShell {
         this.consoleVisible = false;
         this.layout();
         this.saveDesktopLayoutState();
-        this.setTransientStatus("Console hidden.");
+        this.setTransientStatus("已隐藏控制台。");
     }
 
     private clearDesktopConsole(): void {
@@ -2397,14 +2576,14 @@ export class EditorShell {
         const list = this.consoleView.getChild("list").asList;
         const text = getDesktopConsoleCopyText(this.consoleEntries, list.getSelection());
         if (!text) {
-            this.setStatus("Select console entries before copying.");
+            this.setStatus("请先选择要复制的控制台条目。");
             return;
         }
         try {
             await navigator.clipboard.writeText(text);
-            this.setStatus("Selected console entries copied.");
+            this.setStatus("已复制选中的控制台条目。");
         } catch (error) {
-            this.setStatus(`Console copy failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+            this.setStatus(`控制台复制失败：${error instanceof Error ? error.message : String(error)}`, "error");
         }
     }
 
@@ -2470,6 +2649,11 @@ export class EditorShell {
     private onToolbarViewScaleChanged(): void {
         const zoom = Number(this.toolbar.getChild("viewScale").asComboBox.value);
         if (!Number.isFinite(zoom) || zoom <= 0) return;
+        if (this.publishedTest.isActive()) {
+            this.publishedTest.setZoom(zoom);
+            this.setStatus(`测试视口缩放：${Math.round(zoom * 100)}%。`);
+            return;
+        }
         const view = this.runtimePreview.getViewState();
         this.runtimePreview.setViewState(zoom, view.panX, view.panY);
     }
@@ -2479,7 +2663,7 @@ export class EditorShell {
         if (data.kind === "component") {
             if (!this.activateDocumentTab({ packageId: data.packageId, componentId: data.componentId })) return;
             this.setDebugAttribute("data-fairy-editor-library-open", `Component:${data.packageId}/${data.componentId}`);
-            this.setStatus(`Opened component ${this.getSelectedComponent()?.name || data.componentId}.`);
+            this.setStatus(`已打开组件：${this.getSelectedComponent()?.name || data.componentId}。`);
             return;
         }
 
@@ -2551,7 +2735,7 @@ export class EditorShell {
             this.clearResourceSelection();
             const selectedPackage = this.projectSnapshot?.packages.find((pkg) => pkg.id === data.packageId) || null;
             this.projectExplorer.populateLibrary();
-            this.setTransientStatus(`Package selected: ${selectedPackage ? selectedPackage.name : data.packageId}.`);
+            this.setTransientStatus(`已选择资源包：${selectedPackage ? selectedPackage.name : data.packageId}。`);
             return;
         }
 
@@ -2570,7 +2754,7 @@ export class EditorShell {
             } else {
                 this.resourcePreview.clear();
             }
-            this.setTransientStatus(`Component selected: ${component ? component.name : data.componentId}.`);
+            this.setTransientStatus(`已选择组件：${component ? component.name : data.componentId}。`);
             return;
         }
 
@@ -2585,7 +2769,7 @@ export class EditorShell {
             });
             this.projectExplorer.populateLibrary();
             this.renderResourceFolderInspector(this.getSelectedResourceFolder());
-            this.setTransientStatus(`Resource folder selected: ${data.path}.`);
+            this.setTransientStatus(`已选择文件夹：${data.path}。`);
             return;
         }
 
@@ -2630,10 +2814,10 @@ export class EditorShell {
         const selectedComponent = this.getSelectedComponent();
         this.setTransientStatus(
             this.selectedDisplayNodeIds.length > 1
-                ? `${this.selectedDisplayNodeIds.length} display nodes selected; primary ${selectedNode?.name || selectedNode?.id || "-"}.`
+                ? `已选择 ${this.selectedDisplayNodeIds.length} 个元件（主选：${selectedNode?.name || selectedNode?.id || "-"}）。`
                 : selectedNode
-                    ? `Display node selected: ${selectedNode.name || selectedNode.id}.`
-                    : `Component selected: ${selectedComponent ? selectedComponent.name : data.componentId}.`,
+                    ? `已选择元件：${selectedNode.name || selectedNode.id}。`
+                    : `已选择组件：${selectedComponent ? selectedComponent.name : data.componentId}。`,
         );
     }
 
@@ -2647,10 +2831,10 @@ export class EditorShell {
         const selectedNode = this.getSelectedDisplayNode();
         this.setTransientStatus(
             this.selectedDisplayNodeIds.length > 1
-                ? `${this.selectedDisplayNodeIds.length} preview objects selected; primary ${selectedNode?.name || selectedNode?.id || "-"}.`
+                ? `画布已选择 ${this.selectedDisplayNodeIds.length} 个元件（主选：${selectedNode?.name || selectedNode?.id || "-"}）。`
                 : selectedNode
-                    ? `Preview object selected: ${selectedNode.name || selectedNode.id}.`
-                    : "Preview selection cleared.",
+                    ? `画布已选择元件：${selectedNode.name || selectedNode.id}。`
+                    : "已清空画布选区。",
         );
     }
 
@@ -2666,13 +2850,13 @@ export class EditorShell {
             const selectedComponent = this.getSelectedComponent();
             if (selectedPackage?.name === result.packageName && selectedComponent) {
                 this.panels.preview.getChild("desc").text =
-                    `${selectedPackage.name}/${selectedComponent.name} runtime ${result.status}: ${result.message}`;
+                    `${selectedPackage.name}/${selectedComponent.name} 运行时预览异常：${result.message}`;
             }
         }
         this.setStatus(
             result.ok
-                ? `Runtime preview package loaded: ${result.packageName}.`
-                : `Runtime preview package ${result.status}: ${result.packageName}. ${result.message}`,
+                ? `已加载运行时预览包：${result.packageName}。`
+                : `运行时预览包加载未就绪（${result.packageName}）：${result.message}`,
         );
     }
 
@@ -2680,6 +2864,7 @@ export class EditorShell {
         if (this.disposed) return;
         this.consoleEntries = appendDesktopConsoleEntry(this.consoleEntries, message, consoleLevel);
         this.populateDesktopConsole();
+        (this.statusLine as EditorConsoleItem).setLevel?.(consoleLevel);
         this.setTransientStatus(message);
     }
 
@@ -2715,7 +2900,7 @@ export class EditorShell {
     private showSelectedDisplayNodeInLibrary(): void {
         const selector = this.getSelectedDisplayNodeResourceSelector();
         if (!selector) {
-            this.setStatus("Show in Library requires a resource-backed display node.");
+            this.setStatus("在资源库中定位需要选中带有源资源的元件。");
             return;
         }
         this.showEditorWorkspace();
@@ -2733,7 +2918,7 @@ export class EditorShell {
             `${selector.packageId}/${selector.resourceId}`,
         );
         this.setDebugAttribute("data-fairy-editor-show-in-library", getProjectResourceUrl(selector));
-        this.setStatus(`Shown in Library: ${getProjectResourceUrl(selector)}.`);
+        this.setStatus(`已在资源库中定位：${getProjectResourceUrl(selector)}。`);
     }
 
     private async refreshProjectSnapshot(): Promise<void> {
@@ -2911,9 +3096,9 @@ export class EditorShell {
         this.updatePreviewDescriptionFromSnapshot(
             projection.status === "applied"
                 ? projection.runtimeStatus === "publish-required"
-                    ? `Authoring canvas synced: ${projection.mode} · Runtime publish required`
-                    : `Authoring canvas synced: ${projection.mode}`
-                : "Authoring canvas unaffected",
+                    ? "编辑画布已同步 · 需发布以更新运行时预览"
+                    : "编辑画布已同步"
+                : "编辑画布未受影响",
         );
         return projection;
     }

@@ -236,7 +236,7 @@ for (const snippet of [
     '"FolderPropertyDialog"',
     'prepareSetResourceExported(',
     'prepareAddResourceFolder(',
-    'Move ${selectedResources.length} Selected...',
+    '移动所选 ${selectedResources.length} 项…',
     'for (const [index, resource] of visibleResources.entries())',
     'const node = this.createTreeNode(true, folder.path);',
     'appendFolderContents(node, folder);',

@@ -101,6 +101,7 @@ function appendAuditEntry(
 export function collectBrowserLanguageAuditEntries(
     project: unknown,
     packageIds?: ReadonlySet<string>,
+    ignoreDiscarded = true,
 ): BrowserLanguageAuditEntry[] {
     const entries: BrowserLanguageAuditEntry[] = [];
     for (const packageValue of values(object(project).packages)) {
@@ -131,16 +132,18 @@ export function collectBrowserLanguageAuditEntries(
                 appendAuditEntry(entries, location, "tips", "tooltips", node.tooltips);
 
                 if (["text", "richText", "textInput"].includes(text(node.kind))) {
-                    if (node.autoClearText !== true) appendAuditEntry(entries, location, "", "text", node.text);
+                    if (!ignoreDiscarded || node.autoClearText !== true) appendAuditEntry(entries, location, "", "text", node.text);
                     if (node.kind === "textInput") appendAuditEntry(entries, location, "prompt", "promptText", node.promptText);
                 }
 
                 if (node.kind === "list" || node.kind === "tree") {
-                    values(node.listItems).forEach((itemValue, index) => {
-                        const item = object(itemValue);
-                        appendAuditEntry(entries, location, String(index), `listItem[${index}].title`, item.title);
-                        appendAuditEntry(entries, location, `${index}-0`, `listItem[${index}].selectedTitle`, item.selectedTitle);
-                    });
+                    if (!ignoreDiscarded || node.autoClearItems !== true) {
+                        values(node.listItems).forEach((itemValue, index) => {
+                            const item = object(itemValue);
+                            appendAuditEntry(entries, location, String(index), `listItem[${index}].title`, item.title);
+                            appendAuditEntry(entries, location, `${index}-0`, `listItem[${index}].selectedTitle`, item.selectedTitle);
+                        });
+                    }
                 }
 
                 const instance = object(node.instanceProperties);
@@ -181,8 +184,9 @@ export function collectBrowserLanguageAuditEntries(
 export function collectBrowserLanguageEntries(
     project: unknown,
     packageIds?: ReadonlySet<string>,
+    ignoreDiscarded = true,
 ): BrowserLanguageEntry[] {
-    return collectBrowserLanguageAuditEntries(project, packageIds).map(({ name, nodeName, text: entryText }) => ({
+    return collectBrowserLanguageAuditEntries(project, packageIds, ignoreDiscarded).map(({ name, nodeName, text: entryText }) => ({
         name,
         nodeName,
         text: entryText,
@@ -193,8 +197,9 @@ export function inspectBrowserLanguageCoverage(
     project: unknown,
     targetValues: ReadonlyMap<string, string>,
     packageIds?: ReadonlySet<string>,
+    ignoreDiscarded = true,
 ): BrowserLanguageAuditReport {
-    const sourceEntries = collectBrowserLanguageAuditEntries(project, packageIds);
+    const sourceEntries = collectBrowserLanguageAuditEntries(project, packageIds, ignoreDiscarded);
     const sourceKeys = new Set<string>();
     const items: BrowserLanguageAuditItem[] = [];
     let translated = 0;
@@ -373,8 +378,9 @@ export function createBrowserLanguageXml(
     project: unknown,
     preservedValues: ReadonlyMap<string, string> = new Map(),
     packageIds?: ReadonlySet<string>,
+    ignoreDiscarded = true,
 ): string {
-    const rows = collectBrowserLanguageEntries(project, packageIds).map((entry) => {
+    const rows = collectBrowserLanguageEntries(project, packageIds, ignoreDiscarded).map((entry) => {
         const value = preservedValues.get(entry.name) ?? entry.text;
         return `  <string name="${escapeXml(entry.name)}" mz="${escapeXml(entry.nodeName)}">${escapeXml(value)}</string>`;
     });

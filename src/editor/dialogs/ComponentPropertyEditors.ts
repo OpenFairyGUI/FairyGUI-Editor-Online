@@ -14,6 +14,7 @@ import type { ProjectSnapshotComponent } from "../model/ProjectSnapshot";
 import {
     addInspectorLine,
     addDialogBackground,
+    bindDropdownPickerButton,
     bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
@@ -328,10 +329,10 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         for (const [name, bit] of flagControls) scrollPanel.getChild(name).asButton.selected = Boolean(scrollDraft.scrollBarFlags & bit);
         scrollPanel.getChild("globalSettings").enabled = false;
         const saveScroll = scrollContent.getChild("n1").asButton;
-        saveScroll.title = "Save";
+        saveScroll.title = "保存";
         saveScroll.setXY(92, 550);
         const closeScroll = scrollContent.getChild("n3").asButton;
-        closeScroll.title = "Close";
+        closeScroll.title = "关闭";
         closeScroll.setXY(180, 550);
         saveScroll.onClick(options.eventOwner, () => {
             const margins = ["scrollBarMarginTop", "scrollBarMarginBottom", "scrollBarMarginLeft", "scrollBarMarginRight"]
@@ -376,7 +377,18 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
 
     const pagePanel = fgui.UIPackage.createObject("Builder", "ComPropsPanel2").asCom;
     pagePanel.setXY(310, 177);
-    pagePanel.getChild("pageController").asLabel.title = current.pageController;
+    const pageControllerControl = pagePanel.getChild("pageController");
+    pageControllerControl.asLabel.title = current.pageController;
+    const disposePageControllerPicker = bindDropdownPickerButton(pageControllerControl, {
+        eventOwner: options.eventOwner,
+        getOptions: () => (resource.component?.controllers || [])
+            .map((controller) => String(controller?.name || ""))
+            .filter(Boolean)
+            .map((name) => ({ label: name, value: name })),
+        getValue: () => pageControllerControl.asLabel.title.trim(),
+        onSelect: (value) => { pageControllerControl.asLabel.title = value; },
+        tooltips: "选择分页控制器",
+    });
     content.addChild(pagePanel);
 
     const etcPanel = fgui.UIPackage.createObject("Builder", "ComEtcPropsPanel").asCom;
@@ -385,7 +397,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     etcPanel.getChild("showSound").asLabel.title = current.showSound;
     etcPanel.getChild("hideSound").asLabel.title = current.hideSound;
     etcPanel.getChild("editCustomProps").enabled = false;
-    etcPanel.getChild("editCustomProps").tooltips = "Use the Inspector custom properties action.";
+    etcPanel.getChild("editCustomProps").tooltips = "请在属性检查器的“自定义属性”栏打开编辑。";
     content.addChild(etcPanel);
 
     const advancedInputs = {
@@ -393,14 +405,14 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         clipY: createInspectorTextInput(content, "componentClipY", 490, 420, 80, String(current.clipSoftness.y), true),
         idNum: createInspectorTextInput(content, "componentIdNum", 390, 474, 80, String(current.idNum), true),
     };
-    addInspectorLine(content, "componentClipLabel", "Clip softness X / Y", 320, 400, 250, "#bdbdbd");
-    addInspectorLine(content, "componentIdNumLabel", "Generated ID number", 320, 454, 180, "#bdbdbd");
+    addInspectorLine(content, "componentClipLabel", "边缘羽化 X / Y", 320, 400, 250, "#bdbdbd");
+    addInspectorLine(content, "componentIdNumLabel", "节点自增编号", 320, 454, 180, "#bdbdbd");
 
     const targetNodes = (resource.component.displayList || [])
         .filter((node) => node.kind === "image" || node.kind === "graph")
         .filter((node) => Boolean(node.id));
     const createTargetInput = (name: string, y: number, value: string): fgui.GComboBox => {
-        const items = ["(none)", ...targetNodes.map((node) => (
+        const items = ["(无)", ...targetNodes.map((node) => (
             `${node.name || node.id} (${node.kind}, ${node.id})`
         ))];
         const values = ["", ...targetNodes.map((node) => String(node.id))];
@@ -477,13 +489,13 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         options.setDebugAttribute("data-fairy-editor-component-background-color-draft", "cleared");
     });
 
-    const applyButton = createInspectorButton(content, "componentPropertiesApply", "Apply", 20, 530, 80);
+    const applyButton = createInspectorButton(content, "componentPropertiesApply", "应用", 20, 530, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(260, 530);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(500, 530);
     closeButton.setSize(80, 22);
 
@@ -576,6 +588,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         getActiveDialog: options.getActiveDialog,
         setActiveDialog: options.setActiveDialog,
         onDispose: () => {
+            disposePageControllerPicker();
             removeColorPicker();
             disposePopupMenu(pivotPresetMenu);
             pivotPresetMenu = null;
@@ -677,13 +690,13 @@ export function showComponentExtensionPropertiesEditor(options: ComponentPropert
     }
 
     const buttonY = contentHeight - 36;
-    const applyButton = createInspectorButton(content, "componentExtensionPropertiesApply", "Apply", 20, buttonY, 80);
+    const applyButton = createInspectorButton(content, "componentExtensionPropertiesApply", "应用", 20, buttonY, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(115, buttonY);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(210, buttonY);
     closeButton.setSize(80, 22);
     content.setChildIndex(applyButton, content.numChildren - 1);

@@ -23,6 +23,10 @@ export class EditorShellChrome {
     readonly searchInput: fgui.GTextInput;
     readonly libraryDock: fgui.GComponent;
     readonly hierarchyDock: fgui.GComponent;
+    readonly previewDock: fgui.GComponent;
+    readonly inspectorDock: fgui.GComponent;
+    readonly bottomDock: fgui.GComponent;
+    readonly bottomDockCloseButton: fgui.GButton;
     readonly referenceView: fgui.GComponent;
     readonly referenceInput: fgui.GTextInput;
     readonly transitionListView: fgui.GComponent;
@@ -45,49 +49,55 @@ export class EditorShellChrome {
         this.toolbar = this.requireChild(mainView, "toolbar").asCom;
         this.startScene = this.requireChild(mainView, "startScene").asCom;
         this.statusLine = this.requireChild(mainView, "logItem").asButton;
+        this.statusLine.changeStateOnClick = false;
         this.panels = this.createPanels();
 
         this.favoritesView = this.createPanel("FavoritesView", "desktopFavoritesView");
         this.favoritesView.visible = false;
-        mainView.addChild(this.favoritesView);
         this.searchView = this.createPanel("SearchView", "desktopSearchView");
         this.searchView.visible = false;
-        mainView.addChild(this.searchView);
         this.searchInput = (this.searchView.getChild("keyword") as EditorTextInput).input;
-        this.libraryDock = this.createLibraryDock();
-        this.hierarchyDock = this.createHierarchyDock();
 
         this.referenceView = this.createPanel("ReferenceView", "desktopReferenceView");
         this.referenceView.visible = false;
         this.referenceView.getController("c1").selectedIndex = 0;
         this.referenceView.getChild("showReplace").visible = false;
-        mainView.addChild(this.referenceView);
         this.referenceInput = (this.referenceView.getChild("source") as EditorTextInput).input;
 
         this.transitionListView = this.createPanel("TransitionListView", "desktopTransitionListView");
         this.transitionListView.visible = false;
         this.transitionListView.getChild("list").asList.selectionMode = fgui.ListSelectionMode.Single;
-        mainView.addChild(this.transitionListView);
+
+        this.timelineView = this.createPanel("TimelineView", "desktopTimelineView");
+        this.timelineView.visible = false;
+        this.consoleView = this.createPanel("ConsoleView", "desktopConsoleView");
+        this.consoleView.visible = false;
+        const consoleBg = new fgui.GGraph();
+        consoleBg.name = "consoleOpaqueBackground";
+        consoleBg.touchable = false;
+        consoleBg.drawRect(0, "#292828", "#383838");
+        this.consoleView.addChildAt(consoleBg, 0);
+
+        this.libraryDock = this.createLibraryDock();
+        this.hierarchyDock = this.createHierarchyDock();
+        this.previewDock = this.createPreviewDock();
+        this.inspectorDock = this.createInspectorDock();
+        const bottomDock = this.createBottomDock();
+        this.bottomDock = bottomDock.dock;
+        this.bottomDockCloseButton = bottomDock.closeButton;
+
         this.testView = this.createPanel("TestView", "desktopTestView");
         this.testView.visible = false;
         mainView.addChild(this.testView);
 
-        this.timelineView = this.createPanel("TimelineView", "desktopTimelineView");
-        this.timelineView.visible = false;
-        this.panels.document.addChild(this.timelineView);
-        this.consoleView = this.createPanel("ConsoleView", "desktopConsoleView");
-        this.consoleView.visible = false;
-        this.panels.document.addChild(this.consoleView);
-
         this.roots = [
             this.libraryDock,
-            this.referenceView,
-            this.transitionListView,
+            this.hierarchyDock,
+            this.previewDock,
             this.panels.document,
             this.testView,
-            this.panels.preview,
-            this.hierarchyDock,
-            this.panels.inspector,
+            this.inspectorDock,
+            this.bottomDock,
         ];
     }
 
@@ -218,6 +228,26 @@ export class EditorShellChrome {
         return panel;
     }
 
+    private hideDockTabScrollBars(dock: fgui.GComponent): void {
+        for (const tabName of ["tab", "tab2"]) {
+            const scrollPane = dock.getChild(tabName)?.asCom?.scrollPane as unknown as {
+                _hzScrollBar?: fgui.GObject | null;
+                _vtScrollBar?: fgui.GObject | null;
+            } | null;
+            if (!scrollPane) continue;
+            if (scrollPane._hzScrollBar) {
+                scrollPane._hzScrollBar.displayObject?.removeSelf?.();
+                scrollPane._hzScrollBar.dispose?.();
+                scrollPane._hzScrollBar = null;
+            }
+            if (scrollPane._vtScrollBar) {
+                scrollPane._vtScrollBar.displayObject?.removeSelf?.();
+                scrollPane._vtScrollBar.dispose?.();
+                scrollPane._vtScrollBar = null;
+            }
+        }
+    }
+
     private createLibraryDock(): fgui.GComponent {
         const dock = this.createPanel("ViewGrid", "desktopLibraryDock");
         this.panels.library.getChild("btnTwoColumn").asButton.selected = false;
@@ -238,6 +268,7 @@ export class EditorShellChrome {
             item.data = mode;
         }
         tabs.selectedIndex = 0;
+        this.hideDockTabScrollBars(dock);
         this.mainView.addChild(dock);
         return dock;
     }
@@ -245,12 +276,21 @@ export class EditorShellChrome {
     private createHierarchyDock(): fgui.GComponent {
         const dock = this.createPanel("ViewGrid", "desktopHierarchyDock");
         dock.getController("tabLayout").selectedIndex = 1;
-        dock.getChild("content").asCom.addChild(this.panels.hierarchy);
+        const content = dock.getChild("content").asCom;
+        content.addChild(this.panels.hierarchy);
+        content.addChild(this.transitionListView);
         const tabs = dock.getChild("tab2").asList;
         tabs.removeChildrenToPool();
-        const tab = tabs.addItemFromPool().asButton;
-        tab.title = "显示列表";
-        tab.icon = fgui.UIPackage.getItemURL("Builder", "panel_hierarchy");
+        tabs.selectionMode = fgui.ListSelectionMode.Single;
+        for (const [title, mode, icon] of [
+            ["显示列表", "hierarchy", "panel_hierarchy"],
+            ["动效", "transition", "panel_transitions"],
+        ] as const) {
+            const tab = tabs.addItemFromPool().asButton;
+            tab.title = title;
+            tab.icon = fgui.UIPackage.getItemURL("Builder", icon);
+            tab.data = mode;
+        }
         tabs.selectedIndex = 0;
 
         for (const name of ["status", "rename", "btnRelationDisabled", "btnShowAllInvisibles"]) {
@@ -265,6 +305,83 @@ export class EditorShellChrome {
         this.panels.hierarchy.getChild("lock").tooltips = "锁定/解锁全部元件";
         this.mainView.addChild(dock);
         return dock;
+    }
+
+    private createPreviewDock(): fgui.GComponent {
+        const dock = this.createPanel("ViewGrid", "desktopPreviewDock");
+        dock.getController("tabLayout").selectedIndex = 1;
+        dock.getChild("content").asCom.addChild(this.panels.preview);
+        const tabs = dock.getChild("tab2").asList;
+        tabs.removeChildrenToPool();
+        tabs.selectionMode = fgui.ListSelectionMode.Single;
+        const tab = tabs.addItemFromPool().asButton;
+        tab.title = "预览";
+        tab.icon = fgui.UIPackage.getItemURL("Builder", "panel_preview");
+        tab.data = "preview";
+        tabs.selectedIndex = 0;
+        this.hideDockTabScrollBars(dock);
+        this.mainView.addChild(dock);
+        return dock;
+    }
+
+    private createInspectorDock(): fgui.GComponent {
+        const dock = this.createPanel("ViewGrid", "desktopInspectorDock");
+        dock.getController("tabLayout").selectedIndex = 1;
+        const content = dock.getChild("content").asCom;
+        content.addChild(this.panels.inspector);
+        content.addChild(this.referenceView);
+        const tabs = dock.getChild("tab2").asList;
+        tabs.removeChildrenToPool();
+        tabs.selectionMode = fgui.ListSelectionMode.Single;
+        for (const [title, mode, icon] of [
+            ["检查器", "inspector", "panel_inspector"],
+            ["引用", "reference", "panel_reference"],
+        ] as const) {
+            const tab = tabs.addItemFromPool().asButton;
+            tab.title = title;
+            tab.icon = fgui.UIPackage.getItemURL("Builder", icon);
+            tab.data = mode;
+        }
+        tabs.selectedIndex = 0;
+        this.hideDockTabScrollBars(dock);
+        this.mainView.addChild(dock);
+        return dock;
+    }
+
+    private createBottomDock(): { dock: fgui.GComponent; closeButton: fgui.GButton } {
+        const dock = this.createPanel("ViewGrid", "desktopBottomDock");
+        dock.getController("tabLayout").selectedIndex = 1;
+        const bg = new fgui.GGraph();
+        bg.name = "bottomDockOpaqueBackground";
+        bg.touchable = false;
+        bg.drawRect(0, "#292828", "#383838");
+        dock.addChildAt(bg, 0);
+        const content = dock.getChild("content").asCom;
+        content.addChild(this.timelineView);
+        content.addChild(this.consoleView);
+        const tabs = dock.getChild("tab2").asList;
+        tabs.removeChildrenToPool();
+        tabs.selectionMode = fgui.ListSelectionMode.Single;
+        for (const [title, mode, icon] of [
+            ["时间轴", "timeline", "panel_timeline"],
+            ["控制台", "console", "panel_console"],
+        ] as const) {
+            const tab = tabs.addItemFromPool().asButton;
+            tab.title = title;
+            tab.icon = fgui.UIPackage.getItemURL("Builder", icon);
+            tab.data = mode;
+        }
+        tabs.selectedIndex = 0;
+        const closeButton = fgui.UIPackage.createObject("Basic", "Button").asButton;
+        closeButton.name = "bottomDockClose";
+        closeButton.title = "×";
+        closeButton.setSize(22, 20);
+        closeButton.tooltips = "关闭底部面板";
+        dock.addChild(closeButton);
+        this.hideDockTabScrollBars(dock);
+        dock.visible = false;
+        this.mainView.addChild(dock);
+        return { dock, closeButton };
     }
 
     private requireChild(parent: fgui.GComponent, name: string): fgui.GObject {

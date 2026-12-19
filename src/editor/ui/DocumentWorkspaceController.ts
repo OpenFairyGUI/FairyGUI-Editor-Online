@@ -12,6 +12,7 @@ import {
     reconcileDesktopDocumentTabs,
     type DesktopDocumentTab,
 } from "../runtime/DesktopDocumentTabs";
+import { disposePopupMenu, setOverflowButtonTitle } from "./EditorFormControls";
 
 export type DocumentNodeSelection = { nodeIds: string[]; primaryNodeId: string };
 export type PersistedDocumentGroupPath = DesktopDocumentTab & { groupIds: string[] };
@@ -19,6 +20,8 @@ export type PersistedDocumentGroupPath = DesktopDocumentTab & { groupIds: string
 export type DocumentWorkspaceContext = {
     activateDocument(documentTab: DesktopDocumentTab): void;
     closeDocument(documentTab: DesktopDocumentTab, event?: Laya.Event): void;
+    closeOtherDocuments?(documentTab: DesktopDocumentTab): void;
+    closeAllDocuments?(): void;
     changeGroupPathDepth(targetDepth: number): void;
     setDebugAttribute(name: string, value: string): void;
 };
@@ -30,11 +33,13 @@ export class DocumentWorkspaceController {
     private readonly tabs: fgui.GList;
     private readonly groupPathBar: fgui.GComponent;
     private readonly groupPathList: fgui.GList;
+    private tabContextMenu: fgui.PopupMenu | null = null;
 
     constructor(documentPanel: fgui.GComponent, private readonly context: DocumentWorkspaceContext) {
         this.tabs = documentPanel.getChild("tabs").asList;
         this.groupPathBar = documentPanel.getChild("groupPathBar").asCom;
         this.groupPathList = this.groupPathBar.getChild("list").asList;
+        this.groupPathBar.visible = false;
         this.tabs.on(fgui.Events.CLICK_ITEM, this, this.onTabClick);
         this.groupPathList.on(fgui.Events.CLICK_ITEM, this, this.onGroupPathClick);
     }
@@ -62,12 +67,14 @@ export class DocumentWorkspaceController {
     }
 
     dispose(): void {
+        disposePopupMenu(this.tabContextMenu);
+        this.tabContextMenu = null;
         this.tabs.off(fgui.Events.CLICK_ITEM, this, this.onTabClick);
         this.groupPathList.off(fgui.Events.CLICK_ITEM, this, this.onGroupPathClick);
         this.clear();
     }
 
-    render(snapshot: EditorProjectSnapshot, activeDocument: DesktopDocumentTab | null): void {
+    render(snapshot: EditorProjectSnapshot, activeDocument: DesktopDocumentTab | null, dirty = false): void {
         const availableDocuments = this.getAvailableDocuments(snapshot);
         this.openTabs = reconcileDesktopDocumentTabs(
             this.openTabs,
@@ -75,23 +82,31 @@ export class DocumentWorkspaceController {
             activeDocument,
         ).tabs;
         this.tabs.removeChildrenToPool();
+        const componentIcon = fgui.UIPackage.getItemURL("Builder", "icon_component");
         for (const documentTab of this.openTabs) {
             const pkg = snapshot.packages.find((candidate) => candidate.id === documentTab.packageId);
             const component = pkg?.components.find((candidate) => candidate.id === documentTab.componentId);
             if (!pkg || !component) continue;
             const tab = this.tabs.addItemFromPool().asButton;
             tab.name = `desktopDocumentTab-${component.id}`;
-            tab.title = `${pkg.name}/${component.name}`;
+            const tabLabel = `${pkg.name}/${component.name}`;
+            setOverflowButtonTitle(tab, tabLabel);
+            tab.icon = componentIcon;
             tab.data = documentTab;
-            tab.setSize(Math.min(220, Math.max(110, tab.title.length * 7 + 48)), 28);
-            tab.selected = getDesktopDocumentTabId(documentTab) === (
+            tab.setSize(Math.min(220, Math.max(110, tabLabel.length * 7 + 52)), 28);
+            const isActive = getDesktopDocumentTabId(documentTab) === (
                 activeDocument ? getDesktopDocumentTabId(activeDocument) : ""
             );
-            tab.asCom.getController("modified").selectedIndex = 0;
+            tab.selected = isActive;
+            tab.asCom.getController("modified").selectedIndex = dirty && isActive ? 1 : 0;
             const closeButton = tab.asCom.getChild("closeButton");
-            closeButton.tooltips = `Close ${tab.title}`;
+            closeButton.tooltips = `关闭 ${tabLabel}`;
             closeButton.offClick(this, this.onTabClose);
             closeButton.onClick(this, this.onTabClose, [documentTab]);
+            tab.off(Laya.Event.MOUSE_DOWN, this, this.onTabMouseDown);
+            tab.on(Laya.Event.MOUSE_DOWN, this, this.onTabMouseDown, [documentTab]);
+            tab.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTabRightMouseDown);
+            tab.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTabRightMouseDown, [documentTab, tab]);
         }
         this.tabs.selectedIndex = this.openTabs.findIndex((tab) => (
             activeDocument && getDesktopDocumentTabId(tab) === getDesktopDocumentTabId(activeDocument)
@@ -205,14 +220,26 @@ export class DocumentWorkspaceController {
         const root = this.groupPathList.addItemFromPool().asButton;
         root.name = "desktopGroupPathRoot";
         root.data = 0;
-        root.tooltips = component.name;
+        root.icon = fgui.UIPackage.getItemURL("Builder", "icon_component");
+        root.touchable = true;
+        root.grayed = false;
+        root.tooltips = `返回组件根级：${component.name}`;
+        const groupIcon = fgui.UIPackage.getItemURL("Builder", "icon_group");
         path.forEach((groupId, index) => {
             const group = component.children.find((node) => node.id === groupId);
             const item = this.groupPathList.addItemFromPool().asButton;
+            const isLeaf = index === path.length - 1;
             item.name = `desktopGroupPath-${groupId}`;
             item.data = index + 1;
-            item.tooltips = group?.name || groupId;
+            item.icon = groupIcon;
+            item.touchable = !isLeaf;
+            item.grayed = isLeaf;
+            item.tooltips = isLeaf
+                ? `当前所在组：${group?.name || groupId}`
+                : `返回组：${group?.name || groupId}`;
         });
+        this.groupPathList.resizeToFit();
+        this.groupPathBar.setSize(Math.max(102, this.groupPathList.x + this.groupPathList.width + 6), this.groupPathBar.height);
         this.context.setDebugAttribute("data-fairy-editor-group-path", path.join("/"));
     }
 
@@ -229,6 +256,31 @@ export class DocumentWorkspaceController {
 
     private onTabClose(documentTab: DesktopDocumentTab, event?: Laya.Event): void {
         this.context.closeDocument(documentTab, event);
+    }
+
+    private onTabMouseDown(documentTab: DesktopDocumentTab, event: Laya.Event): void {
+        if (event.button === 1) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.context.closeDocument(documentTab, event);
+        }
+    }
+
+    private onTabRightMouseDown(documentTab: DesktopDocumentTab, anchor: fgui.GObject, event: Laya.Event): void {
+        event.preventDefault();
+        event.stopPropagation();
+        disposePopupMenu(this.tabContextMenu);
+        const menu = new fgui.PopupMenu();
+        this.tabContextMenu = menu;
+        menu.addItem("关闭标签页", () => this.context.closeDocument(documentTab));
+        if (this.context.closeOtherDocuments) {
+            const other = menu.addItem("关闭其他标签页", () => this.context.closeOtherDocuments?.(documentTab));
+            other.enabled = this.openTabs.length > 1;
+        }
+        if (this.context.closeAllDocuments) {
+            menu.addItem("关闭全部标签页", () => this.context.closeAllDocuments?.());
+        }
+        menu.show(anchor);
     }
 
     private onGroupPathClick(itemObject: fgui.GObject): void {

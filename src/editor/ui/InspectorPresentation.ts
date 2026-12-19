@@ -58,15 +58,15 @@ export function getWorkspaceLifecycleFailure(result: BrowserWorkspaceLifecycleRe
 export function describeAuthoringPreviewProjection(
     projection: AuthoringPreviewProjectionPlan | null,
 ): string {
-    if (!projection) return "Authoring canvas refreshed for the active component.";
+    if (!projection) return "已刷新当前组件画布。";
     if (projection.status === "unaffected") {
         return projection.runtimeStatus === "publish-required"
-            ? "Publish to update the runtime preview."
-            : "Canvas is current.";
+            ? "请发布以同步运行时预览。"
+            : "画布已是最新状态。";
     }
     return projection.runtimeStatus === "publish-required"
-        ? "Canvas updated. Publish to update the runtime preview."
-        : "Canvas updated.";
+        ? "画布已更新，发布后可同步运行时预览。"
+        : "画布已更新。";
 }
 
 function buildProjectLines(

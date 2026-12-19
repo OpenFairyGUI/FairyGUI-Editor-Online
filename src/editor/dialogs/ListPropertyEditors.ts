@@ -6,7 +6,10 @@ import type {
     TreeEditableProperties,
 } from "../model/EditorCommand";
 import {
+    addDialogBackground,
     addInspectorLine,
+    bindDropdownPickerButton,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
 } from "../ui/EditorFormControls";
@@ -66,8 +69,27 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
     selectionMode.items = ["Single", "Multiple", "Multiple single click", "None"];
     selectionMode.values = ["0", "1", "2", "3"];
     selectionMode.selectedIndex = current.selectionMode;
+    const ownerComponent = findComponent(options.getWorkingProject(), selector);
+    const getControllerOptions = () => (ownerComponent?.controllers || [])
+        .map((controller) => String(controller?.name || ""))
+        .filter(Boolean)
+        .map((name) => ({ label: name, value: name }));
     label(panel, "selectionController").title = current.selectionController;
     label(panel, "pageController").title = current.pageController;
+    const disposeSelectionControllerPicker = bindDropdownPickerButton(panel.getChild("selectionController"), {
+        eventOwner: options.eventOwner,
+        getOptions: getControllerOptions,
+        getValue: () => label(panel, "selectionController").title.trim(),
+        onSelect: (value) => { label(panel, "selectionController").title = value; },
+        tooltips: "选择联动控制器",
+    });
+    const disposePageControllerPicker = bindDropdownPickerButton(panel.getChild("pageController"), {
+        eventOwner: options.eventOwner,
+        getOptions: getControllerOptions,
+        getValue: () => label(panel, "pageController").title.trim(),
+        onSelect: (value) => { label(panel, "pageController").title = value; },
+        tooltips: "选择分页控制器",
+    });
     label(panel, "margin").title = [
         current.margin.top,
         current.margin.bottom,
@@ -75,7 +97,8 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
         current.margin.right,
     ].join(",");
     panel.getChild("margin").touchable = false;
-    panel.getChild("margin").tooltips = "Edit margins in the details pane.";
+    panel.getChild("margin").grayed = true;
+    panel.getChild("margin").tooltips = "请在右侧“边缘”详情区编辑上下左右边距。";
     panel.getController("c1").selectedIndex = isTree ? 1 : 0;
     const treeEnabled = panel.getChild("treeViewEnabled").asButton;
     treeEnabled.selected = isTree;
@@ -109,11 +132,11 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
     content.addChild(treePanel);
     label(treePanel, "indent").title = String("indent" in current ? current.indent : 0);
     const clickToExpand = treePanel.getChild("clickToExpand").asComboBox;
-    clickToExpand.items = ["No", "Click", "Double click"];
+    clickToExpand.items = ["不展开", "单击展开", "双击展开"];
     clickToExpand.values = ["0", "1", "2"];
     clickToExpand.selectedIndex = "clickToExpand" in current ? current.clickToExpand : 0;
 
-    addInspectorLine(content, "listControllerOverridesLabel", "Controller overrides", 300, isTree ? 420 : 328, 130, "#bdbdbd");
+    addInspectorLine(content, "listControllerOverridesLabel", "控制器覆盖", 300, isTree ? 420 : 328, 130, "#bdbdbd");
     const controllerOverridesInput = createInspectorTextInput(
         content,
         "listControllerOverrides",
@@ -183,13 +206,14 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
         });
     });
 
-    const applyButton = createInspectorButton(content, "listPropertiesApply", "Apply", 165, 570, 80);
+    addDialogBackground(content);
+    const applyButton = createInspectorButton(content, "listPropertiesApply", "应用", 165, 570, 80);
     const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "Save";
+    saveButton.title = "保存";
     saveButton.setXY(260, 570);
     saveButton.setSize(80, 22);
     const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "Close";
+    closeButton.title = "关闭";
     closeButton.setXY(355, 570);
     closeButton.setSize(80, 22);
     content.setChildIndex(saveButton, content.numChildren - 1);
@@ -327,14 +351,20 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
             busy = false;
         }
     };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const listLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            disposeSelectionControllerPicker();
+            disposePageControllerPicker();
+        },
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
-        options.setStatus(`${isTree ? "Tree" : "List"} properties edit cancelled.`);
-        dialog.dispose();
+        options.setStatus(`已取消编辑${isTree ? "树" : "列表"}属性。`);
+        listLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
@@ -356,6 +386,9 @@ function showListItemsEditor(
     dialog.modal = true;
     dialog.name = "desktopListItemsDialog";
     const content = fgui.UIPackage.createObject("Builder", "ListItemsEditDialog").asCom;
+    addDialogBackground(content);
+    const inspectorHint = content.getChild("n85");
+    if (inspectorHint) inspectorHint.visible = false;
     const list = content.getChild("list").asList;
     const clearOnPublish = content.getChild("clearOnPublish").asButton;
     clearOnPublish.selected = initialAutoClearItems;

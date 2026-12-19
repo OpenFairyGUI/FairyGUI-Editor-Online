@@ -278,6 +278,7 @@ export class RuntimePreviewController {
     private readonly previewObjects = new Map<string, fgui.GObject>();
     private readonly authoringProxyIds = new Set<string>();
     private editorHiddenNodeIds = new Set<string>();
+    private scopedNodeIds: Set<string> | null = null;
     private showAllInvisibleNodes = false;
     private previewGearOverridesComponentId = "";
     private previewGearOverrides: ReadonlyMap<string, AuthoringNodeVisualOverride> | null = null;
@@ -353,7 +354,9 @@ export class RuntimePreviewController {
 
         this.canvasBackground = new fgui.GGraph();
         this.canvasBackground.name = CANVAS_BACKGROUND_NAME;
-        this.canvasBackground.touchable = false;
+        this.canvasBackground.touchable = true;
+        this.canvasBackground.on(Laya.Event.MOUSE_DOWN, this, this.onPreviewObjectMouseDown);
+        this.canvasBackground.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onPreviewObjectRightMouseDown);
         this.owner.addChild(this.canvasBackground);
 
         this.componentCanvasBackground = new fgui.GGraph();
@@ -489,6 +492,8 @@ export class RuntimePreviewController {
         if (this.snapHorizontalGuide.parent) {
             this.owner.removeChild(this.snapHorizontalGuide, true);
         }
+        this.canvasBackground.off(Laya.Event.MOUSE_DOWN, this, this.onPreviewObjectMouseDown);
+        this.canvasBackground.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onPreviewObjectRightMouseDown);
         if (this.canvasBackground.parent) {
             this.owner.removeChild(this.canvasBackground, true);
         }
@@ -589,6 +594,7 @@ export class RuntimePreviewController {
         this.runtimePublishRequired = !created;
         root.name = PREVIEW_ROOT_NAME;
         root.touchable = true;
+        root.opaque = true;
         this.previewRoot = root;
         this.previewPackageName = packageName;
         this.previewComponentId = component.id;
@@ -707,6 +713,10 @@ export class RuntimePreviewController {
         if (this.projectedComponent && this.previewComponentId === componentId) {
             this.synchronizeAuthoringObjects(this.projectedComponent);
         }
+    }
+
+    setScopedNodeIds(nodeIds: Iterable<string> | null): void {
+        this.scopedNodeIds = nodeIds ? new Set(nodeIds) : null;
     }
 
     hasCanvasFocus(): boolean {
@@ -925,6 +935,17 @@ export class RuntimePreviewController {
         }
         for (const child of component.children) {
             let object = this.findPreviewObjectById(child.id);
+            if (object && !this.isPreviewObjectCompatible(object, child)) {
+                this.runtimePublishRequired = true;
+                if (this.authoringProxyIds.has(child.id)) {
+                    if (object.parent === root) root.removeChild(object, true);
+                    this.authoringProxyIds.delete(child.id);
+                } else {
+                    object.visible = false;
+                }
+                this.previewObjects.delete(child.id);
+                object = null;
+            }
             if (!object) {
                 object = this.createAuthoringProxy(child);
                 root.addChild(object);
@@ -956,6 +977,23 @@ export class RuntimePreviewController {
             this.selectedNodeId = [...this.selectedNodeIds][0] || "";
         }
         this.updateSelectionFrame();
+    }
+
+    private isPreviewObjectCompatible(object: fgui.GObject, state: ProjectSnapshotDisplayNode): boolean {
+        const isText = state.type === "GTextField" || state.type === "GRichTextField" || state.type === "GTextInput";
+        if (isText) return object instanceof fgui.GTextField;
+        if (state.type === "GGraph") return object instanceof fgui.GGraph;
+        if (this.authoringProxyIds.has(state.id)) {
+            if (object instanceof fgui.GTextField) return false;
+            return true;
+        }
+        if (state.type === "GImage") return object instanceof fgui.GImage;
+        if (state.type === "GMovieClip") return object instanceof fgui.GMovieClip;
+        if (state.type === "GLoader") return object instanceof fgui.GLoader;
+        if (state.type === "GList" || state.type === "GTree") return object instanceof fgui.GList;
+        if (state.type === "GGroup") return object instanceof fgui.GGroup;
+        if (state.type === "GComponent") return object instanceof fgui.GComponent;
+        return true;
     }
 
     private createAuthoringProxy(state: ProjectSnapshotDisplayNode): fgui.GObject {
@@ -1013,7 +1051,7 @@ export class RuntimePreviewController {
         if (override.width !== undefined || override.height !== undefined) {
             const nextWidth = override.width ?? object.width;
             const nextHeight = override.height ?? object.height;
-            if (nextWidth > 0 && nextHeight > 0) object.setSize(nextWidth, nextHeight);
+            if (nextWidth > 0 && nextHeight > 0) object.setSize(nextWidth, nextHeight, true);
         }
         if (override.scaleX !== undefined || override.scaleY !== undefined) {
             object.setScale(override.scaleX ?? object.scaleX, override.scaleY ?? object.scaleY);
@@ -1063,7 +1101,7 @@ export class RuntimePreviewController {
         object.maxWidth = state.maxSize.width;
         object.maxHeight = state.maxSize.height;
         if (state.width > 0 && state.height > 0) {
-            object.setSize(state.width, state.height);
+            object.setSize(state.width, state.height, true);
         }
         if (state.text !== undefined) {
             object.text = object instanceof fgui.GTextField && this.authoringProxyIds.has(state.id)
@@ -1237,7 +1275,11 @@ export class RuntimePreviewController {
             const graph = snapshotState.graphProperties;
             if (!graph) {
                 if (this.authoringProxyIds.has(state.id)) {
-                    object.drawRect(1, "#6db8ff", "rgba(109,184,255,0.18)");
+                    if (state.type === "GGroup") {
+                        object.drawRect(1, "rgba(109,184,255,0.55)", "rgba(109,184,255,0.04)");
+                    } else {
+                        object.drawRect(1, "#6db8ff", "rgba(109,184,255,0.18)");
+                    }
                 }
             } else {
                 this.drawGraphObject(object, graph);
@@ -1423,10 +1465,18 @@ export class RuntimePreviewController {
             : [node.id];
         this.selectNodes(nodeIds, node.id);
         this.onSelectNode(nodeIds, node.id);
-        if (!this.onMoveNode) return;
+        const effectiveNodeIds = [...this.selectedNodeIds];
+        if (!this.onMoveNode || effectiveNodeIds.length === 0) return;
+        if (
+            this.previewTransitionOverridesComponentId === component.id
+            && this.previewTransitionOverrides
+            && effectiveNodeIds.some((id) => this.previewTransitionOverrides?.has(id))
+        ) {
+            return;
+        }
 
         const localPointer = root.globalToLocal(event.stageX, event.stageY);
-        const items = nodeIds.flatMap((nodeId): RuntimePreviewDragItem[] => {
+        const items = effectiveNodeIds.flatMap((nodeId): RuntimePreviewDragItem[] => {
             const selectedObject = this.findPreviewObjectById(nodeId);
             const selectedNode = component.children.find((child) => child.id === nodeId);
             return selectedObject && selectedNode && !selectedNode.locked
@@ -1439,7 +1489,7 @@ export class RuntimePreviewController {
                 }]
                 : [];
         });
-        if (items.length === 0 || items.length !== nodeIds.length) return;
+        if (items.length === 0 || items.length !== effectiveNodeIds.length) return;
 
         this.dragState = {
             touchId: event.touchId,
@@ -1469,31 +1519,6 @@ export class RuntimePreviewController {
             };
             this.bindCanvasInteractionEvents();
             return;
-        }
-        if (
-            event.button === 0
-            && this.canvasFocused
-            && this.previewRoot
-            && !this.panShortcutActive
-            && !this.creationMode
-            && !this.inlineTextSession
-            && !event.altKey
-        ) {
-            const rootPoint = this.previewRoot.globalToLocal(event.stageX, event.stageY);
-            const insideRoot = rootPoint.x >= 0
-                && rootPoint.y >= 0
-                && rootPoint.x <= this.previewRoot.width
-                && rootPoint.y <= this.previewRoot.height;
-            if (!insideRoot) {
-                const now = Date.now();
-                if (now - this.lastEmptyClickAt <= DOUBLE_CLICK_INTERVAL_MS) {
-                    this.lastEmptyClickAt = 0;
-                    this.cancelCanvasInteraction(true);
-                    this.handleEmptyCanvasDoubleClick();
-                } else {
-                    this.lastEmptyClickAt = now;
-                }
-            }
         }
     }
 
@@ -1548,6 +1573,8 @@ export class RuntimePreviewController {
             return;
         }
 
+        event.preventDefault();
+        event.stopPropagation();
         const step = Math.sign(delta) * 48;
         if (event.shiftKey) this.panX -= step;
         else this.panY -= step;
@@ -1647,16 +1674,26 @@ export class RuntimePreviewController {
         });
         const bounds = getDesktopCanvasBounds(items.map((item) => ({
             id: item.nodeId,
-            x: item.object.x,
-            y: item.object.y,
+            x: item.object.x - (item.object.pivotAsAnchor ? item.object.pivotX * item.object.width : 0),
+            y: item.object.y - (item.object.pivotAsAnchor ? item.object.pivotY * item.object.height : 0),
             width: item.object.width,
             height: item.object.height,
         })));
         if (!bounds || items.length !== this.selectedNodeIds.size) return;
-        const centerProject = {
-            x: bounds.x + bounds.width / 2,
-            y: bounds.y + bounds.height / 2,
-        };
+        const singleObject = items.length === 1 ? items[0].object : null;
+        const centerProject = singleObject
+            ? {
+                x: singleObject.pivotAsAnchor
+                    ? singleObject.x
+                    : singleObject.x + singleObject.pivotX * singleObject.width,
+                y: singleObject.pivotAsAnchor
+                    ? singleObject.y
+                    : singleObject.y + singleObject.pivotY * singleObject.height,
+            }
+            : {
+                x: bounds.x + bounds.width / 2,
+                y: bounds.y + bounds.height / 2,
+            };
 
         event.stopPropagation();
         this.cancelCanvasInteraction(true);
@@ -1795,7 +1832,12 @@ export class RuntimePreviewController {
                 );
                 if (!graphPoint.moved) return;
             }
-            const pointer = graphPoint.object.globalToLocal(event.stageX, event.stageY);
+            const rawPointer = graphPoint.object.globalToLocal(event.stageX, event.stageY);
+            const visualOffset = this.getObjectVisualLocalRect(graphPoint.object);
+            const pointer = {
+                x: rawPointer.x - visualOffset.x,
+                y: rawPointer.y - visualOffset.y,
+            };
             if (graphPoint.properties.graphType === 4 && graphPoint.targetDistances) {
                 graphPoint.targetDistances[graphPoint.pointIndex] = resolveDesktopCanvasRegularPolygonDistance(
                     pointer,
@@ -1940,7 +1982,7 @@ export class RuntimePreviewController {
                 const item = resize.items[index];
                 const target = resize.targets[index];
                 item.object.setXY(target.x, target.y);
-                item.object.setSize(target.width, target.height);
+                item.object.setSize(target.width, target.height, true);
             }
             this.updateSelectionFrame();
             return;
@@ -2105,7 +2147,7 @@ export class RuntimePreviewController {
             for (const item of state.items) {
                 if (this.previewObjects.get(item.nodeId) !== item.object) continue;
                 item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
-                item.object.setSize(item.startObjectSize.width, item.startObjectSize.height);
+                item.object.setSize(item.startObjectSize.width, item.startObjectSize.height, true);
             }
         }
         if (!this.disposed) this.updateSelectionFrame();
@@ -2196,7 +2238,7 @@ export class RuntimePreviewController {
             for (const item of resize.items) {
                 if (this.previewObjects.get(item.nodeId) !== item.object) continue;
                 item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
-                item.object.setSize(item.startObjectSize.width, item.startObjectSize.height);
+                item.object.setSize(item.startObjectSize.width, item.startObjectSize.height, true);
             }
         }
         if (restoreObjects && rotate) {
@@ -2279,8 +2321,9 @@ export class RuntimePreviewController {
         const nodeById = new Map((this.projectedComponent?.children || []).map((child) => [child.id, child]));
         const selected = getDesktopCanvasMarqueeSelection(
             [...this.previewObjects].flatMap(([id, object]) => {
-                if (!object.visible || nodeById.get(id)?.locked) return [];
-                const bounds = object.localToGlobalRect(0, 0, object.width, object.height);
+                const node = nodeById.get(id);
+                if (!object.visible || node?.locked || !this.isNodeInInteractionScope(id)) return [];
+                const bounds = this.getObjectGlobalBounds(object, node);
                 return [{
                     id,
                     x: bounds.x,
@@ -2322,23 +2365,25 @@ export class RuntimePreviewController {
             return;
         }
 
+        const nodeById = new Map((this.projectedComponent?.children || []).map((child) => [child.id, child]));
         const globalRect = objects.length > 1
             ? (() => {
-                const bounds = getDesktopCanvasBounds(objects.map((object, index) => ({
-                    id: String(index),
-                    x: object.x - (object.pivotAsAnchor ? object.pivotX * object.width : 0),
-                    y: object.y - (object.pivotAsAnchor ? object.pivotY * object.height : 0),
-                    width: object.width,
-                    height: object.height,
-                })))!;
-                return this.previewRoot!.localToGlobalRect(
-                    bounds.x,
-                    bounds.y,
-                    bounds.width,
-                    bounds.height,
-                );
+                let minX = Number.POSITIVE_INFINITY;
+                let minY = Number.POSITIVE_INFINITY;
+                let maxX = Number.NEGATIVE_INFINITY;
+                let maxY = Number.NEGATIVE_INFINITY;
+                for (const nodeId of this.selectedNodeIds) {
+                    const object = this.findPreviewObjectById(nodeId);
+                    if (!object || !object.visible) continue;
+                    const rect = this.getObjectGlobalBounds(object, nodeById.get(nodeId));
+                    minX = Math.min(minX, rect.x);
+                    minY = Math.min(minY, rect.y);
+                    maxX = Math.max(maxX, rect.x + rect.width);
+                    maxY = Math.max(maxY, rect.y + rect.height);
+                }
+                return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
             })()
-            : objects[0].localToGlobalRect(0, 0, objects[0].width, objects[0].height);
+            : this.getObjectGlobalBounds(objects[0], nodeById.get(this.selectedNodeId));
         const localRect = this.owner.globalToLocalRect(
             globalRect.x,
             globalRect.y,
@@ -2402,26 +2447,28 @@ export class RuntimePreviewController {
         }
         if (lockedSelection) this.hideGraphPointHandles();
         else this.updateGraphPointHandles();
-        if (this.snapEnabled && this.canvasSettings.alignmentGuides && (this.dragState || this.resizeState)) {
+        if (this.canvasSettings.alignmentGuides && (this.dragState || this.resizeState)) {
             const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
             const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
-            const resizeHandle = this.resizeState?.handle || "";
-            const guideX = this.resizeState
-                ? (resizeHandle.includes("w") ? localRect.x : localRect.x + localRect.width)
-                : localRect.x;
-            const guideY = this.resizeState
-                ? (resizeHandle.includes("n") ? localRect.y : localRect.y + localRect.height)
-                : localRect.y;
-            this.snapVerticalGuide.visible = true;
-            this.snapVerticalGuide.setXY(Math.round(guideX), viewportY);
-            this.snapVerticalGuide.setSize(1, Math.max(1, this.viewport.height));
-            this.snapVerticalGuide.drawRect(0, "#57d6ff", "#57d6ff");
-            this.snapHorizontalGuide.visible = true;
-            this.snapHorizontalGuide.setXY(viewportX, Math.round(guideY));
-            this.snapHorizontalGuide.setSize(Math.max(1, this.viewport.width), 1);
-            this.snapHorizontalGuide.drawRect(0, "#57d6ff", "#57d6ff");
-            this.owner.setChildIndex(this.snapVerticalGuide, this.owner.numChildren - 1);
-            this.owner.setChildIndex(this.snapHorizontalGuide, this.owner.numChildren - 1);
+            const guides = this.resolveAlignmentGuides(localRect, nodeById);
+            if (guides.verticalX !== null) {
+                this.snapVerticalGuide.visible = true;
+                this.snapVerticalGuide.setXY(Math.round(guides.verticalX), viewportY);
+                this.snapVerticalGuide.setSize(1, Math.max(1, this.viewport.height));
+                this.snapVerticalGuide.drawRect(0, "#57d6ff", "#57d6ff");
+                this.owner.setChildIndex(this.snapVerticalGuide, this.owner.numChildren - 1);
+            } else {
+                this.snapVerticalGuide.visible = false;
+            }
+            if (guides.horizontalY !== null) {
+                this.snapHorizontalGuide.visible = true;
+                this.snapHorizontalGuide.setXY(viewportX, Math.round(guides.horizontalY));
+                this.snapHorizontalGuide.setSize(Math.max(1, this.viewport.width), 1);
+                this.snapHorizontalGuide.drawRect(0, "#57d6ff", "#57d6ff");
+                this.owner.setChildIndex(this.snapHorizontalGuide, this.owner.numChildren - 1);
+            } else {
+                this.snapHorizontalGuide.visible = false;
+            }
         } else {
             this.hideSnapGuides();
         }
@@ -2480,11 +2527,15 @@ export class RuntimePreviewController {
             this.owner.addChild(handle);
             this.graphPointHandles.push(handle);
         }
+        const visualOrigin = this.getObjectVisualLocalRect(object, node);
         for (let index = 0; index < this.graphPointHandles.length; index += 1) {
             const handle = this.graphPointHandles[index];
             handle.visible = index < pointCount;
             if (!handle.visible) continue;
-            const point = object.localToGlobal(points[index * 2], points[index * 2 + 1]);
+            const point = object.localToGlobal(
+                visualOrigin.x + points[index * 2],
+                visualOrigin.y + points[index * 2 + 1],
+            );
             const local = this.owner.globalToLocal(point.x, point.y);
             handle.setXY(
                 Math.round(local.x - handle.width / 2),
@@ -2566,7 +2617,8 @@ export class RuntimePreviewController {
         if (!session || !this.previewRoot) return;
         const object = this.findPreviewObjectById(session.nodeId);
         if (!object) return;
-        const globalRect = object.localToGlobalRect(0, 0, object.width, object.height);
+        const node = this.projectedComponent?.children.find((child) => child.id === session.nodeId);
+        const globalRect = this.getObjectGlobalBounds(object, node);
         const localRect = this.owner.globalToLocalRect(
             globalRect.x,
             globalRect.y,
@@ -2658,6 +2710,114 @@ export class RuntimePreviewController {
         return node.type !== "GGroup" && node.type !== "GLoader3D";
     }
 
+    private isNodeInInteractionScope(nodeId: string): boolean {
+        return !this.scopedNodeIds || this.scopedNodeIds.has(nodeId);
+    }
+
+    private getObjectVisualLocalRect(
+        object: fgui.GObject,
+        node?: ProjectSnapshotDisplayNode | null,
+    ): { x: number; y: number; width: number; height: number } {
+        const minTextWidth = object instanceof fgui.GTextField ? 20 : 1;
+        const minTextHeight = object instanceof fgui.GTextField
+            ? Math.max(18, (object.fontSize || node?.fontSize || 12) + 6)
+            : 1;
+        const width = Math.max(object.width, object instanceof fgui.GTextField ? Math.max(node?.width || 0, minTextWidth) : 0);
+        const height = Math.max(object.height, object instanceof fgui.GTextField ? Math.max(node?.height || 0, minTextHeight) : 0);
+        const x = object.pivotAsAnchor ? -object.pivotX * object.width : 0;
+        const y = object.pivotAsAnchor ? -object.pivotY * object.height : 0;
+        return { x, y, width: Math.max(1, width), height: Math.max(1, height) };
+    }
+
+    private getObjectGlobalBounds(
+        object: fgui.GObject,
+        node?: ProjectSnapshotDisplayNode | null,
+    ): { x: number; y: number; width: number; height: number } {
+        const local = this.getObjectVisualLocalRect(object, node);
+        const corners = [
+            object.localToGlobal(local.x, local.y),
+            object.localToGlobal(local.x + local.width, local.y),
+            object.localToGlobal(local.x + local.width, local.y + local.height),
+            object.localToGlobal(local.x, local.y + local.height),
+        ];
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const pt of corners) {
+            minX = Math.min(minX, pt.x);
+            minY = Math.min(minY, pt.y);
+            maxX = Math.max(maxX, pt.x);
+            maxY = Math.max(maxY, pt.y);
+        }
+        return {
+            x: minX,
+            y: minY,
+            width: Math.max(1, maxX - minX),
+            height: Math.max(1, maxY - minY),
+        };
+    }
+
+    private resolveAlignmentGuides(
+        localRect: { x: number; y: number; width: number; height: number },
+        nodeById: Map<string, ProjectSnapshotDisplayNode>,
+    ): { verticalX: number | null; horizontalY: number | null } {
+        const threshold = 4;
+        const activeX = [localRect.x, localRect.x + localRect.width / 2, localRect.x + localRect.width];
+        const activeY = [localRect.y, localRect.y + localRect.height / 2, localRect.y + localRect.height];
+        const candidateX: number[] = [];
+        const candidateY: number[] = [];
+        if (this.previewRoot) {
+            const rootGlobal = this.previewRoot.localToGlobalRect(0, 0, this.previewRoot.width, this.previewRoot.height);
+            const rootLocal = this.owner.globalToLocalRect(rootGlobal.x, rootGlobal.y, rootGlobal.width, rootGlobal.height);
+            candidateX.push(rootLocal.x, rootLocal.x + rootLocal.width / 2, rootLocal.x + rootLocal.width);
+            candidateY.push(rootLocal.y, rootLocal.y + rootLocal.height / 2, rootLocal.y + rootLocal.height);
+        }
+        for (const [id, object] of this.previewObjects) {
+            if (!object.visible || this.selectedNodeIds.has(id) || !this.isNodeInInteractionScope(id)) continue;
+            const global = this.getObjectGlobalBounds(object, nodeById.get(id));
+            const local = this.owner.globalToLocalRect(global.x, global.y, global.width, global.height);
+            candidateX.push(local.x, local.x + local.width / 2, local.x + local.width);
+            candidateY.push(local.y, local.y + local.height / 2, local.y + local.height);
+        }
+        let verticalX: number | null = null;
+        let bestDx = threshold + 0.01;
+        for (const ax of activeX) {
+            for (const cx of candidateX) {
+                const dist = Math.abs(ax - cx);
+                if (dist < bestDx) {
+                    bestDx = dist;
+                    verticalX = cx;
+                }
+            }
+        }
+        let horizontalY: number | null = null;
+        let bestDy = threshold + 0.01;
+        for (const ay of activeY) {
+            for (const cy of candidateY) {
+                const dist = Math.abs(ay - cy);
+                if (dist < bestDy) {
+                    bestDy = dist;
+                    horizontalY = cy;
+                }
+            }
+        }
+        if (this.snapEnabled) {
+            const resizeHandle = this.resizeState?.handle || "";
+            if (verticalX === null) {
+                verticalX = this.resizeState
+                    ? (resizeHandle.includes("w") ? localRect.x : localRect.x + localRect.width)
+                    : localRect.x;
+            }
+            if (horizontalY === null) {
+                horizontalY = this.resizeState
+                    ? (resizeHandle.includes("n") ? localRect.y : localRect.y + localRect.height)
+                    : localRect.y;
+            }
+        }
+        return { verticalX, horizontalY };
+    }
+
     private findPreviewNodeAt(
         component: ProjectSnapshotComponent,
         stageX: number,
@@ -2665,12 +2825,18 @@ export class RuntimePreviewController {
     ): ProjectSnapshotDisplayNode | null {
         for (let index = component.children.length - 1; index >= 0; index -= 1) {
             const node = component.children[index];
-            if (node.locked) continue;
+            if (node.locked || !this.isNodeInInteractionScope(node.id)) continue;
             const object = this.previewObjects.get(node.id);
             if (!object || !object.visible) continue;
 
             const point = object.globalToLocal(stageX, stageY);
-            if (point.x >= 0 && point.y >= 0 && point.x <= object.width && point.y <= object.height) {
+            const visual = this.getObjectVisualLocalRect(object, node);
+            if (
+                point.x >= visual.x
+                && point.y >= visual.y
+                && point.x <= visual.x + visual.width
+                && point.y <= visual.y + visual.height
+            ) {
                 return node;
             }
         }

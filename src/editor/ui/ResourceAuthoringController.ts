@@ -1328,24 +1328,40 @@ export class ResourceAuthoringController {
 
     showResourceMenu(anchor: fgui.GObject | null = null): void {
         const menu = this.createActionMenu();
-        const templateEnabled = this.options.isLiveSession()
-            && Boolean(this.getSelectedPackage());
-        const addFolder = this.addMenuItem(menu, "desktopMenuAddResourceFolder", "Create Folder...", () => {
+        const liveSession = this.options.isLiveSession();
+        const selectedPackage = this.getSelectedPackage();
+        const templateEnabled = liveSession && Boolean(selectedPackage);
+
+        const addPkg = this.addMenuItem(menu, "desktopMenuCreatePackage", "新建资源包…", () => {
+            void this.applyAuthoringAddPackage();
+        });
+        this.setActionEnabled(addPkg, liveSession);
+        const addCom = this.addMenuItem(menu, "desktopMenuCreateComponent", "新建空白组件…", () => {
+            void this.applyAuthoringAddComponent();
+        });
+        this.setActionEnabled(addCom, templateEnabled);
+        const addFolder = this.addMenuItem(menu, "desktopMenuAddResourceFolder", "新建文件夹…", () => {
             void this.addResourceFolder();
         });
         this.setActionEnabled(addFolder, templateEnabled);
+        const createSubmenu = this.addMenuItem(menu, "desktopMenuCreateTemplates", "新建扩展组件与资源 ▸", () => {
+            this.showCreateTemplatesMenu(anchor);
+        });
+        this.setActionEnabled(createSubmenu, templateEnabled);
+
         const selectedFolder = this.getSelectedResourceFolder();
         if (selectedFolder) {
-            this.addMenuItem(menu, "desktopMenuResourceFolderProperties", "Folder Properties...", () => {
+            menu.addSeperator();
+            this.addMenuItem(menu, "desktopMenuResourceFolderProperties", "文件夹属性…", () => {
                 this.showResourceFolderPropertiesEditor();
             });
-            this.addMenuItem(menu, "desktopMenuRenameResourceFolder", "Rename Folder...", () => {
+            this.addMenuItem(menu, "desktopMenuRenameResourceFolder", "重命名文件夹…", () => {
                 void this.renameSelectedResourceFolder();
             });
-            this.addMenuItem(menu, "desktopMenuMoveResourceFolder", "Move Folder...", () => {
+            this.addMenuItem(menu, "desktopMenuMoveResourceFolder", "移动文件夹…", () => {
                 void this.moveSelectedResourceFolder();
             });
-            this.addMenuItem(menu, "desktopMenuRemoveResourceFolder", "Remove Empty Folder", () => {
+            this.addMenuItem(menu, "desktopMenuRemoveResourceFolder", "删除空文件夹", () => {
                 this.removeSelectedResourceFolder();
             });
             this.addMenuItem(
@@ -1356,7 +1372,6 @@ export class ResourceAuthoringController {
             );
         }
         const selectedResource = this.getSelectedResource();
-        const selectedPackage = this.getSelectedPackage();
         const selectedComponent = selectedResource?.type === "Component" ? this.getSelectedComponent() : null;
         if (selectedResource) {
             menu.addSeperator();
@@ -1368,8 +1383,8 @@ export class ResourceAuthoringController {
             const move = this.addMenuItem(menu, "desktopMenuMoveResource", "移动资源…", () => {
                 void this.applyAuthoringResourceMove();
             });
-            this.setActionEnabled(rename, editable && this.options.isLiveSession());
-            this.setActionEnabled(move, editable && this.options.isLiveSession());
+            this.setActionEnabled(rename, editable && liveSession);
+            this.setActionEnabled(move, editable && liveSession);
             if (selectedResource.type === "MiscResource") {
                 this.addMenuItem(menu, "desktopMenuReplaceBinaryResource", "替换文件…", () => {
                     void this.applyAuthoringReplaceBinaryResource();
@@ -1456,157 +1471,147 @@ export class ResourceAuthoringController {
         }
         const selectedResources = this.getSelectedLibraryResourceSelectors();
         if (selectedResources.length > 1) {
-            this.addMenuItem(menu, "desktopMenuMoveSelectedResources", `Move ${selectedResources.length} Selected...`, () => {
+            menu.addSeperator();
+            this.addMenuItem(menu, "desktopMenuMoveSelectedResources", `移动所选 ${selectedResources.length} 项…`, () => {
                 void this.moveSelectedResources(selectedResources);
             });
-            this.addMenuItem(menu, "desktopMenuDuplicateSelectedResources", `Duplicate ${selectedResources.length} Selected`, () => {
+            this.addMenuItem(menu, "desktopMenuDuplicateSelectedResources", `复制所选 ${selectedResources.length} 项`, () => {
                 void this.duplicateSelectedResources(selectedResources);
             });
-            this.addMenuItem(menu, "desktopMenuRemoveSelectedResources", `Remove ${selectedResources.length} Selected`, () => {
+            this.addMenuItem(menu, "desktopMenuRemoveSelectedResources", `删除所选 ${selectedResources.length} 项`, () => {
                 this.removeSelectedResources(selectedResources);
             });
         }
         menu.addSeperator();
+        this.addMenuItem(menu, "desktopMenuImportResourcesSubmenu", "导入外部资源与包 ▸", () => {
+            this.showImportResourcesMenu(anchor);
+        });
+        this.addMenuItem(menu, "desktopMenuExportResourcesSubmenu", "导出资源与工作区 ▸", () => {
+            this.showExportResourcesMenu(anchor, selectedResources);
+        });
+        const inspect = this.addMenuItem(menu, "desktopMenuInspectResource", "显示资源属性", () => {
+            this.showSelectedResourceInspector();
+        });
+        this.setActionEnabled(inspect, Boolean(selectedResource));
+        this.showActionMenu(menu, anchor, "resource", "已打开资源菜单。");
+    }
+
+    private showCreateTemplatesMenu(anchor: fgui.GObject | null): void {
+        const menu = this.createActionMenu();
+        const templateEnabled = this.options.isLiveSession() && Boolean(this.getSelectedPackage());
         for (const [name, title, kind] of [
-            ["desktopMenuCreateComboBox", "Create ComboBox...", "comboBox"],
-            ["desktopMenuCreateProgressBar", "Create ProgressBar...", "progressBar"],
-            ["desktopMenuCreateSlider", "Create Slider...", "slider"],
-            ["desktopMenuCreateScrollBar", "Create ScrollBar...", "scrollBar"],
-            ["desktopMenuCreateWindowFrame", "Create Window Frame...", "windowFrame"],
-            ["desktopMenuCreatePopupMenu", "Create Popup Menu...", "popupMenu"],
+            ["desktopMenuCreateButton", "新建按钮…", "button"],
+            ["desktopMenuCreateLabel", "新建标签…", "label"],
+            ["desktopMenuCreateComboBox", "新建下拉框…", "comboBox"],
+            ["desktopMenuCreateProgressBar", "新建进度条…", "progressBar"],
+            ["desktopMenuCreateSlider", "新建滑动条…", "slider"],
+            ["desktopMenuCreateScrollBar", "新建滚动条…", "scrollBar"],
+            ["desktopMenuCreateWindowFrame", "新建窗口框架…", "windowFrame"],
+            ["desktopMenuCreatePopupMenu", "新建弹出菜单…", "popupMenu"],
         ] as const) {
             const item = this.addMenuItem(menu, name, title, () => this.authoringDialogs.showComponentTemplate(kind));
             this.setActionEnabled(item, templateEnabled);
         }
         menu.addSeperator();
-        const createMovieClip = this.addMenuItem(menu, "desktopMenuCreateMovieClip", "新建动画...", () => {
+        const createMovieClip = this.addMenuItem(menu, "desktopMenuCreateMovieClip", "新建动画…", () => {
             this.showCreateMovieClipDialog();
         });
-        const createBitmapFont = this.addMenuItem(menu, "desktopMenuCreateBitmapFont", "新建位图字体...", () => {
+        const createBitmapFont = this.addMenuItem(menu, "desktopMenuCreateBitmapFont", "新建位图字体…", () => {
             this.showCreateBitmapFontDialog();
         });
         this.setActionEnabled(createMovieClip, templateEnabled);
         this.setActionEnabled(createBitmapFont, templateEnabled);
-        const importImage = this.addMenuItem(menu, "desktopMenuImportImage", "导入图片...", () => {
+        this.showActionMenu(menu, anchor, "resource-create", "已打开新建扩展组件与资源菜单。");
+    }
+
+    private showImportResourcesMenu(anchor: fgui.GObject | null): void {
+        const menu = this.createActionMenu();
+        const liveSession = this.options.isLiveSession();
+        const canImportIntoPkg = liveSession && Boolean(this.getSelectedPackage());
+        const importImage = this.addMenuItem(menu, "desktopMenuImportImage", "导入图片…", () => {
             void this.importImageResource();
         });
-        this.setActionEnabled(
-            importImage,
-            this.options.isLiveSession() && Boolean(this.getSelectedPackage()),
-        );
-        const importBinary = this.addMenuItem(menu, "desktopMenuImportBinary", "导入其他文件...", () => {
-            void this.applyAuthoringAddBinaryResource();
+        this.setActionEnabled(importImage, canImportIntoPkg);
+        const importMovieClip = this.addMenuItem(menu, "desktopMenuImportMovieClip", "导入动画帧序列…", () => {
+            void this.importMovieClipResource();
         });
-        this.setActionEnabled(
-            importBinary,
-            this.options.isLiveSession() && Boolean(this.getSelectedPackage()),
-        );
-        const importMovieClip = this.addMenuItem(
-            menu,
-            "desktopMenuImportMovieClip",
-            "Import MovieClip Frames...",
-            () => {
-                void this.importMovieClipResource();
-            },
-        );
-        this.setActionEnabled(
-            importMovieClip,
-            this.options.isLiveSession() && Boolean(this.getSelectedPackage()),
-        );
-        const importMovieClipSpriteSheet = this.addMenuItem(
-            menu,
-            "desktopMenuImportMovieClipSpriteSheet",
-            "Import MovieClip Sprite Sheet...",
-            () => {
-                void this.importMovieClipSpriteSheetResource();
-            },
-        );
-        this.setActionEnabled(
-            importMovieClipSpriteSheet,
-            this.options.isLiveSession() && Boolean(this.getSelectedPackage()),
-        );
-        const importSound = this.addMenuItem(menu, "desktopMenuImportSound", "导入声音...", () => {
+        this.setActionEnabled(importMovieClip, canImportIntoPkg);
+        const importMovieClipSpriteSheet = this.addMenuItem(menu, "desktopMenuImportMovieClipSpriteSheet", "导入动画精灵表…", () => {
+            void this.importMovieClipSpriteSheetResource();
+        });
+        this.setActionEnabled(importMovieClipSpriteSheet, canImportIntoPkg);
+        const importSound = this.addMenuItem(menu, "desktopMenuImportSound", "导入声音…", () => {
             void this.importSoundResource();
         });
-        this.setActionEnabled(
-            importSound,
-            this.options.isLiveSession() && Boolean(this.getSelectedPackage()),
-        );
-        const importBitmapFont = this.addMenuItem(
-            menu,
-            "desktopMenuImportBitmapFont",
-            "Import Bitmap Font...",
-            () => {
-                void this.importBitmapFontResource();
-            },
-        );
-        this.setActionEnabled(
-            importBitmapFont,
-            this.options.isLiveSession() && Boolean(this.getSelectedPackage()),
-        );
-        const transferActions = [
-            "resource:importFairyPackage",
-            "resource:importFairyPackageResources",
-            "resource:exportFairyPackage",
-            "resource:exportFairyPackageResources",
-        ] as const;
-        if (transferActions.some((action) => this.options.hasEditorAction(action))) {
+        this.setActionEnabled(importSound, canImportIntoPkg);
+        const importBitmapFont = this.addMenuItem(menu, "desktopMenuImportBitmapFont", "导入位图字体…", () => {
+            void this.importBitmapFontResource();
+        });
+        this.setActionEnabled(importBitmapFont, canImportIntoPkg);
+        const importBinary = this.addMenuItem(menu, "desktopMenuImportBinary", "导入其他文件…", () => {
+            void this.applyAuthoringAddBinaryResource();
+        });
+        this.setActionEnabled(importBinary, canImportIntoPkg);
+        if (
+            this.options.hasEditorAction("resource:importFairyPackage")
+            || this.options.hasEditorAction("resource:importFairyPackageResources")
+            || this.options.hasEditorAction("workspace:importProject")
+        ) {
             menu.addSeperator();
         }
         if (this.options.hasEditorAction("resource:importFairyPackage")) {
-            const item = this.addMenuItem(menu, "desktopMenuImportFairyPackage", "Import FairyGUI Package...", () => {
+            const item = this.addMenuItem(menu, "desktopMenuImportFairyPackage", "导入资源包 (.fairypackage)…", () => {
                 this.runEditorAction("resource:importFairyPackage");
             });
-            this.setActionEnabled(item, this.options.isLiveSession());
+            this.setActionEnabled(item, liveSession);
         }
         if (this.options.hasEditorAction("resource:importFairyPackageResources")) {
-            const item = this.addMenuItem(
-                menu,
-                "desktopMenuImportFairyPackageResources",
-                "Import Resources into Existing Package...",
-                () => this.runEditorAction("resource:importFairyPackageResources"),
-            );
-            this.setActionEnabled(item, this.options.isLiveSession());
-        }
-        if (this.options.hasEditorAction("resource:exportFairyPackage")) {
-            const item = this.addMenuItem(menu, "desktopMenuExportFairyPackage", "Export Selected Package...", () => {
-                this.runEditorAction("resource:exportFairyPackage");
+            const item = this.addMenuItem(menu, "desktopMenuImportFairyPackageResources", "导入资源到当前资源包…", () => {
+                this.runEditorAction("resource:importFairyPackageResources");
             });
-            this.setActionEnabled(item, this.options.isLiveSession() && Boolean(this.libraryPackageId));
+            this.setActionEnabled(item, liveSession);
         }
-        if (this.options.hasEditorAction("resource:exportFairyPackageResources")) {
-            const item = this.addMenuItem(
-                menu,
-                "desktopMenuExportSelectedFairyPackageResources",
-                "Export Selected Resources...",
-                () => this.runEditorAction("resource:exportFairyPackageResources"),
-            );
-            this.setActionEnabled(
-                item,
-                this.options.isLiveSession()
-                    && selectedResources.length > 0
-                    && selectedResources.every((selector) => selector.packageId === selectedResources[0].packageId),
-            );
+        if (this.options.hasEditorAction("workspace:importProject")) {
+            this.addMenuItem(menu, "desktopMenuImportProject", "导入项目…", () => {
+                this.runEditorAction("workspace:importProject");
+            });
         }
+        menu.addSeperator();
         this.addMenuItem(menu, "desktopMenuResourceImportHistory", "导入历史与失败重试…", () => {
             this.showImportHistoryMenu(anchor);
         });
-        menu.addSeperator();
-        const inspect = this.addMenuItem(menu, "desktopMenuInspectResource", "显示资源属性", () => {
-            this.showSelectedResourceInspector();
-        });
-        this.setActionEnabled(inspect, Boolean(selectedResource));
-        if (this.options.hasEditorAction("workspace:importProject")) {
-            this.addMenuItem(menu, "desktopMenuImportProject", "导入项目...", () => {
-                this.runEditorAction("workspace:importProject");
+        this.showActionMenu(menu, anchor, "resource-import", "已打开资源导入菜单。");
+    }
+
+    private showExportResourcesMenu(
+        anchor: fgui.GObject | null,
+        selectedResources: EditorResourceSelector[],
+    ): void {
+        const menu = this.createActionMenu();
+        const liveSession = this.options.isLiveSession();
+        if (this.options.hasEditorAction("resource:exportFairyPackage")) {
+            const item = this.addMenuItem(menu, "desktopMenuExportFairyPackage", "导出所选资源包…", () => {
+                this.runEditorAction("resource:exportFairyPackage");
             });
+            this.setActionEnabled(item, liveSession && Boolean(this.libraryPackageId));
+        }
+        if (this.options.hasEditorAction("resource:exportFairyPackageResources")) {
+            const item = this.addMenuItem(menu, "desktopMenuExportSelectedFairyPackageResources", "导出所选资源…", () => {
+                this.runEditorAction("resource:exportFairyPackageResources");
+            });
+            this.setActionEnabled(
+                item,
+                liveSession
+                    && selectedResources.length > 0
+                    && selectedResources.every((selector) => selector.packageId === selectedResources[0].packageId),
+            );
         }
         if (this.options.hasEditorAction("toolbar:exportWorkspace")) {
             this.addMenuItem(menu, "desktopMenuExportWorkspace", "导出工作区 ZIP", () => {
                 this.runEditorAction("toolbar:exportWorkspace");
             });
         }
-        this.showActionMenu(menu, anchor, "resource", "Resource menu opened.");
+        this.showActionMenu(menu, anchor, "resource-export", "已打开资源导出菜单。");
     }
 
     async addResourceFolder(): Promise<void> {
@@ -1614,10 +1619,10 @@ export class ResourceAuthoringController {
         if (!pkg) return;
         const path = await this.authoringDialogs.requestTextInput(
             "desktopAddResourceFolderDialog",
-            "Create resource folder",
-            "Folder path",
+            "新建资源文件夹",
+            "文件夹路径",
             "/NewFolder/",
-            "Create",
+            "创建",
         );
         if (path === null) return;
         const preparation = prepareAddResourceFolder(
