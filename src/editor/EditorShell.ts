@@ -15,7 +15,12 @@ import {
     type HighRiskTransactionPreparation,
     type PrimitiveDisplayNodeKind
 } from "./commands/HighRiskAuthoringTransactions";
-import { showBrowserWorkspaceDialog as openBrowserWorkspaceDialog } from "./dialogs/BrowserWorkspaceDialog";
+import {
+    showBrowserWorkspaceDialog as openBrowserWorkspaceDialog,
+    showWorkspaceIssueGuidanceDialog,
+} from "./dialogs/BrowserWorkspaceDialog";
+import { readBrowserWorkspaceQuarantine } from "./runtime/BrowserWorkspaceRegistry";
+import { inspectBrowserStorageQuota } from "./services/BrowserWorkspaceDiagnostics";
 import type { ExportedControllerDefinition } from "./dialogs/ComponentInstancePropertyEditors";
 import { showPreferencesDialog as openPreferencesDialog } from "./dialogs/PreferencesDialog";
 import {
@@ -453,6 +458,16 @@ export class EditorShell {
             },
             showStartScene: () => this.showStartScene(),
             stopPublishedTestQuietly: () => this.publishedTest.stop(false),
+            showWorkspaceIssueGuidance: (guidance) => showWorkspaceIssueGuidanceDialog({
+                getActiveDialog: () => this.authoringJsonDialog,
+                setActiveDialog: (dialog) => { this.authoringJsonDialog = dialog; },
+                setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
+                setStatus: (message) => this.setStatus(message),
+                importProject: () => this.runEditorAction("workspace:importProject"),
+                openWorkspaces: () => this.showBrowserWorkspaceSelector(),
+                retryConnect: () => void this.workspaceLifecycle.initialize(),
+                eventOwner: this,
+            }, guidance),
         });
         this.restoreEditorPreferences();
         this.restoreDesktopLayoutState();
@@ -2544,6 +2559,23 @@ export class EditorShell {
             activeId: this.workspaceLifecycle.registry.activeId,
             select: (entry) => void this.workspaceLifecycle.switch(entry),
             create: () => void this.createBrowserWorkspace(),
+            importProject: () => this.runEditorAction("workspace:importProject"),
+            getStorageQuota: async () => {
+                const storageState = await this.projectStorage.getState().catch(() => null);
+                return inspectBrowserStorageQuota(storageState?.kind || "");
+            },
+            getQuarantineReasons: async (entries) => {
+                const reasons = new Map<string, string>();
+                await Promise.all(entries.map(async (entry) => {
+                    try {
+                        const reason = await readBrowserWorkspaceQuarantine(entry.id);
+                        if (reason) reasons.set(entry.id, reason);
+                    } catch (error) {
+                        reasons.set(entry.id, error instanceof Error ? error.message : String(error));
+                    }
+                }));
+                return reasons;
+            },
             getActiveDialog: () => this.authoringJsonDialog,
             setActiveDialog: (dialog) => { this.authoringJsonDialog = dialog; },
             setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),

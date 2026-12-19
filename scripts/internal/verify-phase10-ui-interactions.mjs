@@ -169,6 +169,7 @@ const browserLanguageFiles = await importTypeScriptModule("src/editor/services/B
 const resourceHealthAudit = await importTypeScriptModule("src/editor/runtime/ResourceHealthAudit.ts");
 const editorPreferences = await importTypeScriptModule("src/editor/runtime/EditorPreferences.ts");
 const browserWorkspaceRegistry = await importTypeScriptModule("src/editor/runtime/BrowserWorkspaceRegistry.ts");
+const browserWorkspaceDiagnostics = await importTypeScriptModule("src/editor/services/BrowserWorkspaceDiagnostics.ts");
 const browserPluginHost = await importTypeScriptModule("src/editor/runtime/BrowserPluginHost.ts");
 const projectImportDialog = await importTypeScriptModule("src/editor/dialogs/ProjectImportDialog.ts");
 const resourcePreview = await importTypeScriptModule("src/editor/ui/ResourcePreviewController.ts");
@@ -1202,11 +1203,91 @@ for (const snippet of [
 ]) {
     assert(browserPluginsModuleSource.includes(snippet), `BrowserPluginsModule is missing wiring: ${snippet}`);
 }
+assert.equal(browserWorkspaceDiagnostics.evaluateBrowserStorageQuota(null, "opfs").level, "unavailable");
+const okQuota = browserWorkspaceDiagnostics.evaluateBrowserStorageQuota({ usage: 20 * 1024 * 1024, quota: 1024 * 1024 * 1024 }, "opfs");
+assert.equal(okQuota.level, "ok");
+assert(okQuota.summary.includes("OPFS") && okQuota.summary.includes("20.0 MB"));
+const warnQuota = browserWorkspaceDiagnostics.evaluateBrowserStorageQuota({ usage: 850 * 1024 * 1024, quota: 1000 * 1024 * 1024 }, "indexeddb");
+assert.equal(warnQuota.level, "warning");
+assert(warnQuota.summary.includes("IndexedDB"));
+const criticalQuota = browserWorkspaceDiagnostics.evaluateBrowserStorageQuota({ usage: 995 * 1024 * 1024, quota: 1000 * 1024 * 1024 }, "opfs");
+assert.equal(criticalQuota.level, "critical");
+
+const quarantineGuidance = browserWorkspaceDiagnostics.classifyWorkspaceIssue({
+    quarantineReason: "rollback failed",
+    workspaceName: "Demo",
+});
+assert.equal(quarantineGuidance?.kind, "quarantine");
+assert.equal(quarantineGuidance?.actions.canReimport, true);
+assert.equal(quarantineGuidance?.actions.canSwitchWorkspace, true);
+const lockGuidance = browserWorkspaceDiagnostics.classifyWorkspaceIssue({
+    errorMessage: "EEXIST: Browser session lock is already held: @openfairygui/backend:opfs://demo/project.lock",
+    workspaceName: "Demo",
+});
+assert.equal(lockGuidance?.kind, "lock_conflict");
+assert.equal(lockGuidance?.actions.canRetryConnect, true);
+assert.equal(lockGuidance?.actions.canSwitchWorkspace, true);
+const quotaGuidance = browserWorkspaceDiagnostics.classifyWorkspaceIssue({
+    errorMessage: "QuotaExceededError: The quota has been exceeded.",
+});
+assert.equal(quotaGuidance?.kind, "quota_exceeded");
+const fidelityGuidance = browserWorkspaceDiagnostics.classifyWorkspaceIssue({
+    errorMessage: "uam_fidelity_unsupported: source cannot be saved safely",
+});
+assert.equal(fidelityGuidance?.kind, "fidelity_unsupported");
+assert.equal(browserWorkspaceDiagnostics.classifyWorkspaceIssue({ errorMessage: "random unrelated message" }), null);
+
+const quickLanguageAudit = browserLanguageFiles.inspectBrowserLanguageCoverage({
+    packages: [{
+        id: "p1",
+        name: "Main",
+        resources: [{
+            id: "c1",
+            kind: "component",
+            name: "Panel",
+            component: {
+                displayList: [
+                    { id: "n1", kind: "text", name: "title", text: "Hello" },
+                    { id: "n2", kind: "text", name: "sub", text: "World" },
+                ],
+            },
+        }],
+    }],
+}, new Map([["p1c1-n1", "你好"]]));
+assert.equal(quickLanguageAudit.translated, 1);
+assert.equal(quickLanguageAudit.missing, 1);
+assert(browserLanguageFiles.formatBrowserLanguageAuditSummary(quickLanguageAudit).includes("50%"));
+
 assert(browserWorkspaceDialogSource.includes('createObject("Builder", "ConfirmDialog")'));
 assert(browserWorkspaceDialogSource.includes('getItemURL("Builder", "RecentItem")'));
 assert(!browserWorkspaceDialogSource.includes('createObject("Builder", "ChoosePackageDialog")'));
-for (const label of ["浏览器工作区", "默认工作区", "[当前]", "Folder 绑定跟随当前工作区", "新建工作区…", "打开"]) {
+for (const label of ["浏览器工作区", "默认工作区", "[当前]", "[已隔离]", "Folder 绑定跟随当前工作区", "新建工作区…", "重新导入恢复…", "打开"]) {
     assert(browserWorkspaceDialogSource.includes(label), `Workspace dialog is missing product copy: ${label}`);
+}
+for (const snippet of [
+    "showWorkspaceIssueGuidanceDialog",
+    "data-fairy-editor-workspace-quota",
+    "data-fairy-editor-workspace-guidance",
+]) {
+    assert(browserWorkspaceDialogSource.includes(snippet), `Workspace dialog is missing guidance wiring: ${snippet}`);
+}
+for (const snippet of [
+    "检查译文…",
+    "预览条目…",
+    "预览差异…",
+    "复制当前列表",
+    "inspectBrowserLanguageCoverage",
+    "titleField.ubbEnabled = false",
+]) {
+    assert(projectSettingsEditorSource.includes(snippet), `ProjectSettingsEditor is missing language audit wiring: ${snippet}`);
+}
+for (const snippet of [
+    "classifyWorkspaceIssue",
+    "data-fairy-editor-workspace-lock",
+    "data-fairy-editor-workspace-guidance",
+    "showWorkspaceIssueGuidance",
+]) {
+    assert(workspaceLifecycleModuleSource.includes(snippet), `WorkspaceLifecycleModule is missing diagnostics wiring: ${snippet}`);
 }
 for (const label of ["资源健康", "重复资源", "未使用资源", "名称冲突", "在资源库中定位", "全选", "反选", "清除"]) {
     assert(resourceHealthDialogSource.includes(label), `Resource health dialog is missing visible label: ${label}`);

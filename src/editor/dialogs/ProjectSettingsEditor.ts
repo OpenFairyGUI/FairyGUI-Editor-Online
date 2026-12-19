@@ -10,8 +10,14 @@ import {
     collectBrowserLanguageEntries,
     createBrowserLanguageCommands,
     createBrowserLanguageXml,
+    formatBrowserLanguageAuditCopyText,
+    formatBrowserLanguageAuditItemLine,
+    formatBrowserLanguageAuditSummary,
+    inspectBrowserLanguageCoverage,
     normalizeBrowserLanguagePath,
     readBrowserLanguageValues,
+    type BrowserLanguageAuditFilter,
+    type BrowserLanguageAuditReport,
 } from "../services/BrowserLanguageFiles";
 import { pickBrowserFile } from "../services/BrowserProjectImport";
 import type { SetDisplayNodePropsCommand } from "../model/EditorCommand";
@@ -23,7 +29,14 @@ import type {
 } from "../model/EditorCommand";
 import { createOpId, findDisplayNode } from "../commands/AuthoringTransactionSupport";
 import { readListProperties, readTextInputProperties } from "../commands/DisplayListReaders";
-import { addDialogBackground, setOverflowText } from "../ui/EditorFormControls";
+import {
+    addDialogBackground,
+    addInspectorLine,
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    setActionEnabled,
+    setOverflowText,
+} from "../ui/EditorFormControls";
 
 type JsonObject = Record<string, unknown>;
 
@@ -40,6 +53,145 @@ export interface ProjectSettingsEditorContext {
     }) => Promise<void>): Promise<void>;
     setStatus(message: string): void;
     eventOwner: object;
+}
+
+function showBrowserLanguageAuditPreviewDialog(
+    options: Pick<ProjectSettingsEditorContext, "setStatus" | "eventOwner">,
+    title: string,
+    report: BrowserLanguageAuditReport,
+    sourceOnly: boolean,
+    registerChildDialog: (dialog: fgui.Window | null) => void,
+): void {
+    const previewDialog = new fgui.Window();
+    previewDialog.modal = true;
+    previewDialog.name = "desktopLanguageAuditPreviewDialog";
+    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+    content.setSize(660, 500);
+    previewDialog.contentPane = content;
+    content.getChild("frame").asLabel.title = title;
+    content.getChild("n1").visible = false;
+    content.getChild("n2").visible = false;
+    content.getChild("n3").visible = false;
+
+    const summaryText = formatBrowserLanguageAuditSummary(report, sourceOnly);
+    const summaryLine = addInspectorLine(content, "languageAuditSummary", summaryText, 14, 30, 632, "#bdbdbd");
+    setOverflowText(summaryLine, summaryText);
+
+    const filters: Array<{ key: BrowserLanguageAuditFilter; label: string }> = sourceOnly
+        ? [{ key: "all", label: `全部 (${report.totalSource})` }]
+        : [
+            { key: "all", label: `全部 (${report.items.length})` },
+            { key: "missing", label: `缺失 (${report.missing})` },
+            { key: "empty", label: `空值 (${report.empty})` },
+            { key: "unchanged", label: `同源文 (${report.unchanged})` },
+            { key: "extra", label: `冗余 (${report.extra})` },
+        ];
+    let activeFilter: BrowserLanguageAuditFilter = !sourceOnly && report.missing > 0 ? "missing" : "all";
+    const filterButtons = new Map<BrowserLanguageAuditFilter, fgui.GButton>();
+    let filterX = 12;
+    for (const entry of filters) {
+        const width = Math.max(88, Math.min(126, 40 + entry.label.length * 7));
+        const button = createInspectorButton(content, `languageAuditFilter_${entry.key}`, entry.label, filterX, 54, width);
+        filterButtons.set(entry.key, button);
+        filterX += width + 6;
+    }
+
+    const listHost = fgui.UIPackage.createObject("Builder", "ConsoleView").asCom;
+    listHost.name = "languageAuditListHost";
+    listHost.setXY(12, 84);
+    listHost.setSize(636, 360);
+    for (const childName of ["btnCopy", "btnClear", "n12", "n9"]) {
+        const child = listHost.getChild(childName);
+        if (child) child.visible = false;
+    }
+    const list = listHost.getChild("list").asList;
+    list.name = "languageAuditList";
+    list.setXY(0, 0);
+    list.setSize(636, 360);
+    list.selectionMode = fgui.ListSelectionMode.Multiple;
+    content.addChild(listHost);
+
+    const emptyLine = addInspectorLine(content, "languageAuditEmpty", "当前筛选条件下没有条目。", 24, 102, 580, "#878787");
+    const copyButton = createInspectorButton(content, "languageAuditCopy", "复制当前列表", 12, 458, 120);
+    const closeButton = createInspectorButton(content, "languageAuditClose", "关闭", 552, 458, 96);
+
+    const renderList = (): void => {
+        for (const [key, button] of filterButtons.entries()) {
+            button.selected = key === activeFilter;
+        }
+        list.removeChildrenToPool();
+        const items = activeFilter === "all"
+            ? report.items
+            : report.items.filter((item) => item.status === activeFilter);
+        const rowWidth = Math.max(240, list.width - 18);
+        const visibleLimit = 300;
+        const shown = items.slice(0, visibleLimit);
+        for (const [index, item] of shown.entries()) {
+            const row = list.addItemFromPool().asButton;
+            const icon = row.asCom.getChild("icon");
+            if (icon) icon.visible = false;
+            const bg = row.asCom.getController("bg");
+            if (bg) bg.selectedIndex = index % 2;
+            const titleField = row.asCom.getChild("title").asRichTextField;
+            titleField.ubbEnabled = false;
+            titleField.setXY(8, 3);
+            titleField.setSize(rowWidth - 16, 18);
+            titleField.color = item.status === "missing" || item.status === "empty"
+                ? "#f0c36d"
+                : item.status === "extra"
+                    ? "#ff9b9b"
+                    : item.status === "unchanged"
+                        ? "#9ecbff"
+                        : "#bdbdbd";
+            const lineText = formatBrowserLanguageAuditItemLine(item, sourceOnly);
+            titleField.text = lineText;
+            titleField.ensureSizeCorrect();
+            row.setSize(rowWidth, Math.max(22, Math.ceil(titleField.height) + 6));
+            row.tooltips = lineText;
+        }
+        if (items.length > visibleLimit) {
+            const noteRow = list.addItemFromPool().asButton;
+            const icon = noteRow.asCom.getChild("icon");
+            if (icon) icon.visible = false;
+            const titleField = noteRow.asCom.getChild("title").asRichTextField;
+            titleField.ubbEnabled = false;
+            titleField.setXY(8, 3);
+            titleField.setSize(rowWidth - 16, 18);
+            titleField.color = "#878787";
+            titleField.text = `… 已显示前 ${visibleLimit} 条（共 ${items.length} 条），点击“复制当前列表”可获取全部条目。`;
+            titleField.ensureSizeCorrect();
+            noteRow.setSize(rowWidth, Math.max(22, Math.ceil(titleField.height) + 6));
+        }
+        emptyLine.visible = items.length === 0;
+        setActionEnabled(copyButton, items.length > 0);
+    };
+
+    for (const [key, button] of filterButtons.entries()) {
+        button.onClick(options.eventOwner, () => {
+            activeFilter = key;
+            renderList();
+        });
+    }
+    copyButton.onClick(options.eventOwner, () => {
+        const text = formatBrowserLanguageAuditCopyText(title, report, activeFilter, sourceOnly);
+        if (!navigator.clipboard?.writeText) {
+            options.setStatus("当前浏览器环境不支持剪贴板写入。");
+            return;
+        }
+        void navigator.clipboard.writeText(text).then(
+            () => options.setStatus("已复制当前语言检查列表到剪贴板。"),
+            (error) => options.setStatus(`复制失败：${error instanceof Error ? error.message : String(error)}`),
+        );
+    });
+    const lifecycle = bindModalDialogLifecycle(previewDialog, {
+        eventOwner: options.eventOwner,
+        onDispose: () => registerChildDialog(null),
+    });
+    closeButton.onClick(options.eventOwner, lifecycle.close);
+    registerChildDialog(previewDialog);
+    renderList();
+    previewDialog.show();
+    previewDialog.centerOn(fgui.GRoot.inst, true);
 }
 
 export function showStringsFunctionDialog(options: ProjectSettingsEditorContext): void {
@@ -84,6 +236,11 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
 
     let importFile: File | null = null;
     let importedValues = new Map<string, string>();
+    let childPreviewDialog: fgui.Window | null = null;
+    const setChildPreviewDialog = (next: fgui.Window | null): void => {
+        if (childPreviewDialog && childPreviewDialog !== next) childPreviewDialog.dispose();
+        childPreviewDialog = next;
+    };
     const chooseImportFile = async (): Promise<void> => {
         importFile = await pickBrowserFile(".xml,text/xml,application/xml", "String import was cancelled.", "strings-import");
         content.getChild("importFile").asLabel.title = importFile.name;
@@ -91,6 +248,73 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
     content.getChild("browse").asButton.onClick(options.eventOwner, () => void chooseImportFile().catch((error) => {
         options.setStatus(error instanceof Error ? error.message : String(error));
     }));
+
+    const importSummaryLine = addInspectorLine(content, "stringsImportSummary", "", 198, 27, 270, "#8ccf7e");
+    importSummaryLine.visible = false;
+    const previewButton = createInspectorButton(content, "stringsPreviewEntries", "预览条目…", 18, 356, 96);
+    const syncPreviewControls = (): void => {
+        const onImportPage = page.selectedPage === "2";
+        previewButton.title = onImportPage ? "预览差异…" : "预览条目…";
+        importSummaryLine.visible = onImportPage && Boolean(importSummaryLine.text);
+    };
+    const getSelectedImportPackageIds = (): Set<string> => {
+        const list = content.getChild("importPkgList").asList;
+        return new Set(Array.from({ length: list.numChildren }, (_, index) => list.getChildAt(index).asButton)
+            .filter((item) => item.selected)
+            .map((item) => String(item.data || "")));
+    };
+    const updateImportSummary = (): void => {
+        const selectedIds = getSelectedImportPackageIds();
+        const report = inspectBrowserLanguageCoverage(
+            options.getWorkingProject(),
+            importedValues,
+            selectedIds.size > 0 ? selectedIds : undefined,
+        );
+        const text = `已译 ${report.translated} · 缺失 ${report.missing} · 同源 ${report.unchanged} · 冗余 ${report.extra}`;
+        setOverflowText(importSummaryLine, text);
+        importSummaryLine.color = report.missing > 0 || report.empty > 0 ? "#f0c36d" : "#8ccf7e";
+        syncPreviewControls();
+    };
+    content.getChild("importPkgList").asList.on(fgui.Events.CLICK_ITEM, options.eventOwner, updateImportSummary);
+    previewButton.onClick(options.eventOwner, () => void (async () => {
+        if (page.selectedPage === "2") {
+            const selectedIds = getSelectedImportPackageIds();
+            const report = inspectBrowserLanguageCoverage(
+                options.getWorkingProject(),
+                importedValues,
+                selectedIds.size > 0 ? selectedIds : undefined,
+            );
+            showBrowserLanguageAuditPreviewDialog(
+                options,
+                `导入译文差异预览（${importFile?.name || "strings.xml"}）`,
+                report,
+                false,
+                setChildPreviewDialog,
+            );
+            return;
+        }
+        if (mode.selectedIndex === 0) {
+            const report = inspectBrowserLanguageCoverage(options.getWorkingProject(), new Map(), packageIds);
+            showBrowserLanguageAuditPreviewDialog(
+                options,
+                "导出字符串条目预览",
+                report,
+                true,
+                setChildPreviewDialog,
+            );
+            return;
+        }
+        if (!importFile) await chooseImportFile();
+        importedValues = readBrowserLanguageValues(await importFile!.text());
+        const report = inspectBrowserLanguageCoverage(options.getWorkingProject(), importedValues);
+        showBrowserLanguageAuditPreviewDialog(
+            options,
+            `译文检查（${importFile!.name}）`,
+            report,
+            false,
+            setChildPreviewDialog,
+        );
+    })().catch((error) => options.setStatus(`语言条目预览失败：${error instanceof Error ? error.message : String(error)}`)));
 
     const showImportPackages = (): void => {
         const list = content.getChild("importPkgList").asList;
@@ -104,6 +328,7 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
             item.selected = true;
         }
         page.selectedPage = "2";
+        updateImportSummary();
     };
     content.getChild("next").asButton.onClick(options.eventOwner, () => void (async () => {
         if (mode.selectedIndex === 0) {
@@ -199,6 +424,7 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
     })());
     content.getChild("close").asButton.onClick(options.eventOwner, () => dialog.dispose());
     dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+        setChildPreviewDialog(null);
         if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     });
     dialog.contentPane = content;
@@ -431,11 +657,73 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
 
     const i18nPanel = content.getChild("i18n").asCom;
     const languageList = i18nPanel.getChild("langs").asList;
+    let languageAuditChildDialog: fgui.Window | null = null;
+    const setLanguageAuditChildDialog = (next: fgui.Window | null): void => {
+        if (languageAuditChildDialog && languageAuditChildDialog !== next) languageAuditChildDialog.dispose();
+        languageAuditChildDialog = next;
+    };
     const languageFiles = Array.isArray(object(settings.i18n).langFiles)
         ? object(settings.i18n).langFiles as Array<{ name?: unknown; path?: unknown }>
         : [];
     fillRows(languageList, languageFiles.map((item) => ({ name: String(item.name ?? ""), path: String(item.path ?? "") }))
         .map(({ name, path }) => ({ title: name, path })));
+    const inspectLanguageButton = createInspectorButton(i18nPanel, "inspectLangFile", "检查译文…", 134, 6, 92);
+    const i18nAuditSummary = addInspectorLine(
+        i18nPanel,
+        "i18nAuditSummary",
+        "选择语言行后点击“检查译文…”可预览条目与缺失译文；未选择时预览源工程条目。",
+        6,
+        360,
+        427,
+        "#bdbdbd",
+    );
+    i18nAuditSummary.singleLine = false;
+    i18nAuditSummary.setSize(427, 48);
+    inspectLanguageButton.onClick(options.eventOwner, () => void (async () => {
+        const row = readRows(languageList, ["title", "path"])[languageList.selectedIndex];
+        const workingProject = options.getWorkingProject();
+        if (!row || !row.path.trim()) {
+            const report = inspectBrowserLanguageCoverage(workingProject, new Map());
+            const summary = formatBrowserLanguageAuditSummary(report, true);
+            i18nAuditSummary.color = "#bdbdbd";
+            i18nAuditSummary.text = summary;
+            options.setStatus(summary);
+            showBrowserLanguageAuditPreviewDialog(
+                options,
+                "源工程可本地化字符串预览",
+                report,
+                true,
+                setLanguageAuditChildDialog,
+            );
+            return;
+        }
+        try {
+            const normalizedPath = normalizeBrowserLanguagePath(row.path.trim());
+            await options.runWorkspaceTextFileTask(async (files) => {
+                const existing = await files.read(normalizedPath);
+                const values = existing !== null ? readBrowserLanguageValues(existing) : new Map<string, string>();
+                const report = inspectBrowserLanguageCoverage(workingProject, values);
+                const summary = existing === null
+                    ? `${normalizedPath} 尚未生成 · ${formatBrowserLanguageAuditSummary(report, false)}`
+                    : `${row.title || normalizedPath}：${formatBrowserLanguageAuditSummary(report, false)}`;
+                i18nAuditSummary.color = report.missing > 0 || report.empty > 0 ? "#f0c36d" : "#8ccf7e";
+                i18nAuditSummary.text = summary;
+                options.setStatus(summary);
+                showBrowserLanguageAuditPreviewDialog(
+                    options,
+                    `译文覆盖检查（${row.title || normalizedPath}）`,
+                    report,
+                    false,
+                    setLanguageAuditChildDialog,
+                );
+            });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            i18nAuditSummary.color = "#ff9b9b";
+            i18nAuditSummary.text = `译文检查失败：${message}`;
+            options.setStatus(`译文检查失败：${message}`);
+        }
+    })());
     i18nPanel.getChild("addLang").asButton.onClick(options.eventOwner, () => {
         const suffix = languageList.numChildren + 1;
         const row = languageList.addItemFromPool().asButton;
@@ -578,6 +866,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     content.getChild("apply").asButton.onClick(options.eventOwner, () => void commit(false));
     content.getChild("cancel").asButton.onClick(options.eventOwner, () => dialog.dispose());
     dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+        setLanguageAuditChildDialog(null);
         if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     });
     options.setActiveDialog(dialog);

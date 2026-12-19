@@ -6,6 +6,10 @@ import type {
 import type { BrowserProjectImportResult } from "../services/BrowserProjectImport";
 import type { BrowserLiveSessionIdentity } from "../services/BrowserLiveSessionBridge";
 import { createDisplayNodeSaveTarget } from "../services/BrowserSaveTargetVerifier";
+import {
+    classifyWorkspaceIssue,
+    type WorkspaceIssueGuidance,
+} from "../services/BrowserWorkspaceDiagnostics";
 import { loadProjectSnapshot } from "../services/ProjectSnapshotLoader";
 import type {
     BrowserWorkspaceRegistry,
@@ -28,6 +32,7 @@ export type WorkspaceLifecycleHost = {
     resetAndRestoreWorkspaceViewState(): void;
     showStartScene(): void;
     stopPublishedTestQuietly(): void;
+    showWorkspaceIssueGuidance?: (guidance: WorkspaceIssueGuidance) => void;
 };
 
 export function recordWorkspaceLifecycleDebug(
@@ -224,10 +229,27 @@ export class EditorWorkspaceLifecycle {
                 );
                 return;
             }
-            this.chrome.setStatus(`Browser workspace save failed: ${getBrowserSaveFailure(result)}.`);
+            const failure = getBrowserSaveFailure(result);
+            this.chrome.setStatus(`Browser workspace save failed: ${failure}.`);
+            const guidance = classifyWorkspaceIssue({
+                errorMessage: failure,
+                workspaceName: this.activeWorkspaceName(),
+            });
+            if (guidance) {
+                this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", guidance.debugCode);
+                this.host?.showWorkspaceIssueGuidance?.(guidance);
+            }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             this.chrome.setStatus(`Browser workspace save failed: ${message}`, "error");
+            const guidance = classifyWorkspaceIssue({
+                errorMessage: message,
+                workspaceName: this.activeWorkspaceName(),
+            });
+            if (guidance) {
+                this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", guidance.debugCode);
+                this.host?.showWorkspaceIssueGuidance?.(guidance);
+            }
             console.error("[Workspace] save failed", error);
         }
     }
@@ -448,6 +470,14 @@ export class EditorWorkspaceLifecycle {
         this.recordSessionState(this.session.liveSessionBridge.getState());
         this.host?.showStartScene();
         this.chrome.setDebugAttribute("data-fairy-editor-workspace-quarantined", workspaceId);
+        const guidance = classifyWorkspaceIssue({
+            quarantineReason: reason,
+            workspaceName: this.activeWorkspaceName(workspaceId),
+        });
+        if (guidance) {
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", guidance.debugCode);
+            this.host?.showWorkspaceIssueGuidance?.(guidance);
+        }
         this.chrome.setStatus(reason, "error");
         return false;
     }
@@ -456,6 +486,8 @@ export class EditorWorkspaceLifecycle {
         const { state, synchronized } = await this.session.connectNow();
         this.recordSessionState(state);
         if (state.status === "connected") {
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-lock", "acquired");
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", "");
             if (!synchronized) {
                 const message = "Browser live session connected without a synchronized project snapshot.";
                 this.chrome.setDebugAttribute("data-fairy-editor-session-error", "snapshot_sync_missing");
@@ -466,12 +498,30 @@ export class EditorWorkspaceLifecycle {
             this.chrome.setStatus("Editor session connected.");
             return true;
         }
-        this.chrome.setStatus(
-            `Editor session ${state.status}: ${state.error || "unavailable"}`,
-            state.status === "failed" ? "error" : "warning",
-        );
+        const guidance = classifyWorkspaceIssue({
+            errorMessage: state.error,
+            workspaceName: this.activeWorkspaceName(),
+        });
+        if (guidance) {
+            if (guidance.kind === "lock_conflict") {
+                this.chrome.setDebugAttribute("data-fairy-editor-workspace-lock", "conflict");
+            }
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-guidance", guidance.debugCode);
+            this.chrome.setStatus(`${guidance.title}：${guidance.summary}`, "error");
+            this.host?.showWorkspaceIssueGuidance?.(guidance);
+        } else {
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-lock", "");
+            this.chrome.setStatus(
+                `Editor session ${state.status}: ${state.error || "unavailable"}`,
+                state.status === "failed" ? "error" : "warning",
+            );
+        }
         if (state.status === "failed") console.warn("[Editor Session] browser live session bridge failed", state);
         return false;
+    }
+
+    private activeWorkspaceName(workspaceId = this.registry.activeId): string {
+        return this.registry.entries.find((entry) => entry.id === workspaceId)?.name || workspaceId;
     }
 
     private createSaveTarget(): BrowserSaveTarget | undefined {

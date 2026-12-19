@@ -196,6 +196,28 @@ assert.equal(languageCommands.gearUpdates[0].gears[0].states[0].value.text, "状
 assert.equal(languageCommands.gearUpdates[0].gears[0].defaultValue.text, "默认");
 assert.match(languageFiles.createBrowserLanguageXml(languageProject), /pkgcomponent-text/);
 
+const auditMap = new Map([
+    ["pkgcomponent-text", "你好"],
+    ["pkgcomponent-text-tips", ""],
+    ["pkgcomponent-list-0", "One"],
+    ["pkgcomponent-obsolete", "多余"],
+]);
+const languageAudit = languageFiles.inspectBrowserLanguageCoverage(languageProject, auditMap);
+assert.equal(languageAudit.totalSource, 6);
+assert.equal(languageAudit.translated, 1);
+assert.equal(languageAudit.empty, 1);
+assert.equal(languageAudit.unchanged, 1);
+assert.equal(languageAudit.missing, 3);
+assert.equal(languageAudit.extra, 1);
+assert.equal(languageAudit.items.filter((item) => item.status === "missing").length, 3);
+const auditSummary = languageFiles.formatBrowserLanguageAuditSummary(languageAudit);
+assert(auditSummary.includes("已译 1") && auditSummary.includes("缺失 3") && auditSummary.includes("空值 1") && auditSummary.includes("同源文 1") && auditSummary.includes("冗余 1"));
+const missingOnlyCopy = languageFiles.formatBrowserLanguageAuditCopyText("Missing Check", languageAudit, "missing");
+assert(missingOnlyCopy.includes("pkgcomponent-list-0-0"));
+assert(!missingOnlyCopy.includes("pkgcomponent-obsolete"));
+const extraCopy = languageFiles.formatBrowserLanguageAuditCopyText("Extra Check", languageAudit, "extra");
+assert(extraCopy.includes("[冗余] pkgcomponent-obsolete"));
+
 const report = {
     ok: true,
     openfairyguiVersion: version,
@@ -203,7 +225,7 @@ const report = {
     packageSettings: { saveReload: true, inverse: true },
     branches: { add: true, rename: true, remove: true, emptyBranchPersisted: true },
     publishBrowser: { codeGenerationRejectedBeforeWrite: true, selectivePackage: "browser-only", safePathRequiresBrowser: true },
-    languageFiles: { export: true, merge: true, importCommands: true },
+    languageFiles: { export: true, merge: true, importCommands: true, coverageAudit: true },
 };
 mkdirSync("verification/reports", { recursive: true });
 writeFileSync("verification/reports/project-settings-report.json", `${JSON.stringify(report, null, 2)}\n`);

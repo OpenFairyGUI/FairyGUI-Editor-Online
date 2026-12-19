@@ -14,6 +14,41 @@ export interface BrowserLanguageEntry {
     text: string;
 }
 
+export interface BrowserLanguageAuditEntry extends BrowserLanguageEntry {
+    packageId: string;
+    packageName: string;
+    componentId: string;
+    componentName: string;
+    field: string;
+}
+
+export type BrowserLanguageAuditStatus = "translated" | "missing" | "empty" | "unchanged" | "extra";
+
+export type BrowserLanguageAuditFilter = "all" | BrowserLanguageAuditStatus;
+
+export interface BrowserLanguageAuditItem {
+    name: string;
+    status: BrowserLanguageAuditStatus;
+    packageId: string;
+    packageName: string;
+    componentName: string;
+    nodeName: string;
+    field: string;
+    sourceText: string;
+    translatedText: string | null;
+}
+
+export interface BrowserLanguageAuditReport {
+    totalSource: number;
+    translated: number;
+    missing: number;
+    empty: number;
+    unchanged: number;
+    extra: number;
+    coverageRatio: number;
+    items: BrowserLanguageAuditItem[];
+}
+
 export interface BrowserLanguageGearUpdate {
     selector: { packageId: string; componentResourceId: string; displayNodeId: string };
     gears: unknown[];
@@ -35,31 +70,44 @@ function isLocalizable(value: string): boolean {
     return Array.from(value).some((character) => (character.codePointAt(0) ?? 0) >= 65);
 }
 
-function appendEntry(
-    entries: BrowserLanguageEntry[],
-    prefix: string,
+function appendAuditEntry(
+    entries: BrowserLanguageAuditEntry[],
+    location: {
+        packageId: string;
+        packageName: string;
+        componentId: string;
+        componentName: string;
+        prefix: string;
+        nodeName: string;
+    },
     suffix: string,
-    nodeName: string,
+    field: string,
     value: unknown,
 ): void {
     const source = text(value);
     if (!isLocalizable(source)) return;
     entries.push({
-        name: `${prefix}${suffix ? `-${suffix}` : ""}`,
-        nodeName,
+        name: `${location.prefix}${suffix ? `-${suffix}` : ""}`,
+        nodeName: location.nodeName,
         text: source,
+        packageId: location.packageId,
+        packageName: location.packageName,
+        componentId: location.componentId,
+        componentName: location.componentName,
+        field,
     });
 }
 
-export function collectBrowserLanguageEntries(
+export function collectBrowserLanguageAuditEntries(
     project: unknown,
     packageIds?: ReadonlySet<string>,
-): BrowserLanguageEntry[] {
-    const entries: BrowserLanguageEntry[] = [];
+): BrowserLanguageAuditEntry[] {
+    const entries: BrowserLanguageAuditEntry[] = [];
     for (const packageValue of values(object(project).packages)) {
         const pkg = object(packageValue);
         const packageId = text(pkg.id);
         if (!packageId || packageIds && !packageIds.has(packageId)) continue;
+        const packageName = text(pkg.name) || packageId;
         const components = values(pkg.resources)
             .map(object)
             .filter((resource) => resource.kind === "component")
@@ -67,43 +115,50 @@ export function collectBrowserLanguageEntries(
         for (const resource of components) {
             const resourceId = text(resource.id);
             if (!resourceId) continue;
+            const componentName = text(resource.name) || resourceId;
             for (const nodeValue of values(object(resource.component).displayList)) {
                 const node = object(nodeValue);
                 const nodeId = text(node.id);
                 if (!nodeId) continue;
-                const prefix = `${packageId}${resourceId}-${nodeId}`;
-                const nodeName = text(node.name);
-                appendEntry(entries, prefix, "tips", nodeName, node.tooltips);
+                const location = {
+                    packageId,
+                    packageName,
+                    componentId: resourceId,
+                    componentName,
+                    prefix: `${packageId}${resourceId}-${nodeId}`,
+                    nodeName: text(node.name),
+                };
+                appendAuditEntry(entries, location, "tips", "tooltips", node.tooltips);
 
                 if (["text", "richText", "textInput"].includes(text(node.kind))) {
-                    if (node.autoClearText !== true) appendEntry(entries, prefix, "", nodeName, node.text);
-                    if (node.kind === "textInput") appendEntry(entries, prefix, "prompt", nodeName, node.promptText);
+                    if (node.autoClearText !== true) appendAuditEntry(entries, location, "", "text", node.text);
+                    if (node.kind === "textInput") appendAuditEntry(entries, location, "prompt", "promptText", node.promptText);
                 }
 
                 if (node.kind === "list" || node.kind === "tree") {
                     values(node.listItems).forEach((itemValue, index) => {
                         const item = object(itemValue);
-                        appendEntry(entries, prefix, String(index), nodeName, item.title);
-                        appendEntry(entries, prefix, `${index}-0`, nodeName, item.selectedTitle);
+                        appendAuditEntry(entries, location, String(index), `listItem[${index}].title`, item.title);
+                        appendAuditEntry(entries, location, `${index}-0`, `listItem[${index}].selectedTitle`, item.selectedTitle);
                     });
                 }
 
                 const instance = object(node.instanceProperties);
                 const extensionType = text(instance.extensionType);
                 if (node.kind === "component" && extensionType) {
-                    appendEntry(entries, prefix, "", nodeName, instance.title);
-                    if (extensionType === "Button") appendEntry(entries, prefix, "0", nodeName, instance.selectedTitle);
-                    if (extensionType === "Label") appendEntry(entries, prefix, "prompt", nodeName, instance.promptText);
+                    appendAuditEntry(entries, location, "", "title", instance.title);
+                    if (extensionType === "Button") appendAuditEntry(entries, location, "0", "selectedTitle", instance.selectedTitle);
+                    if (extensionType === "Label") appendAuditEntry(entries, location, "prompt", "promptText", instance.promptText);
                     if (extensionType === "ComboBox") {
                         values(instance.items).forEach((itemValue, index) => {
-                            appendEntry(entries, prefix, String(index), nodeName, object(itemValue).title);
+                            appendAuditEntry(entries, location, String(index), `item[${index}].title`, object(itemValue).title);
                         });
                     }
                 } else if (["button", "label", "comboBox"].includes(text(node.kind))) {
-                    appendEntry(entries, prefix, "", nodeName, node.title);
-                    if (node.kind === "button") appendEntry(entries, prefix, "0", nodeName, node.selectedTitle);
+                    appendAuditEntry(entries, location, "", "title", node.title);
+                    if (node.kind === "button") appendAuditEntry(entries, location, "0", "selectedTitle", node.selectedTitle);
                     if (node.kind === "comboBox") {
-                        values(node.items).forEach((item, index) => appendEntry(entries, prefix, String(index), nodeName, item));
+                        values(node.items).forEach((item, index) => appendAuditEntry(entries, location, String(index), `item[${index}]`, item));
                     }
                 }
 
@@ -111,14 +166,190 @@ export function collectBrowserLanguageEntries(
                     const gear = object(gearValue);
                     if (gear.kind !== "text") continue;
                     values(gear.states).forEach((stateValue, index) => {
-                        appendEntry(entries, prefix, `texts_${index}`, nodeName, object(object(stateValue).value).text);
+                        appendAuditEntry(entries, location, `texts_${index}`, `gearText[${index}]`, object(object(stateValue).value).text);
                     });
-                    appendEntry(entries, prefix, "texts_def", nodeName, object(gear.defaultValue).text);
+                    appendAuditEntry(entries, location, "texts_def", "gearText.default", object(gear.defaultValue).text);
                 }
             }
         }
     }
     return entries;
+}
+
+export function collectBrowserLanguageEntries(
+    project: unknown,
+    packageIds?: ReadonlySet<string>,
+): BrowserLanguageEntry[] {
+    return collectBrowserLanguageAuditEntries(project, packageIds).map(({ name, nodeName, text: entryText }) => ({
+        name,
+        nodeName,
+        text: entryText,
+    }));
+}
+
+export function inspectBrowserLanguageCoverage(
+    project: unknown,
+    targetValues: ReadonlyMap<string, string>,
+    packageIds?: ReadonlySet<string>,
+): BrowserLanguageAuditReport {
+    const sourceEntries = collectBrowserLanguageAuditEntries(project, packageIds);
+    const sourceKeys = new Set<string>();
+    const items: BrowserLanguageAuditItem[] = [];
+    let translated = 0;
+    let missing = 0;
+    let empty = 0;
+    let unchanged = 0;
+
+    for (const entry of sourceEntries) {
+        sourceKeys.add(entry.name);
+        if (!targetValues.has(entry.name)) {
+            missing += 1;
+            items.push({
+                name: entry.name,
+                status: "missing",
+                packageId: entry.packageId,
+                packageName: entry.packageName,
+                componentName: entry.componentName,
+                nodeName: entry.nodeName,
+                field: entry.field,
+                sourceText: entry.text,
+                translatedText: null,
+            });
+            continue;
+        }
+        const value = targetValues.get(entry.name) ?? "";
+        if (value.trim() === "") {
+            empty += 1;
+            items.push({
+                name: entry.name,
+                status: "empty",
+                packageId: entry.packageId,
+                packageName: entry.packageName,
+                componentName: entry.componentName,
+                nodeName: entry.nodeName,
+                field: entry.field,
+                sourceText: entry.text,
+                translatedText: value,
+            });
+            continue;
+        }
+        if (value === entry.text) {
+            unchanged += 1;
+            items.push({
+                name: entry.name,
+                status: "unchanged",
+                packageId: entry.packageId,
+                packageName: entry.packageName,
+                componentName: entry.componentName,
+                nodeName: entry.nodeName,
+                field: entry.field,
+                sourceText: entry.text,
+                translatedText: value,
+            });
+            continue;
+        }
+        translated += 1;
+        items.push({
+            name: entry.name,
+            status: "translated",
+            packageId: entry.packageId,
+            packageName: entry.packageName,
+            componentName: entry.componentName,
+            nodeName: entry.nodeName,
+            field: entry.field,
+            sourceText: entry.text,
+            translatedText: value,
+        });
+    }
+
+    let extra = 0;
+    const packagePrefixes = packageIds ? [...packageIds] : null;
+    for (const [name, value] of targetValues.entries()) {
+        if (sourceKeys.has(name)) continue;
+        if (packagePrefixes && !packagePrefixes.some((id) => name.startsWith(id))) continue;
+        extra += 1;
+        items.push({
+            name,
+            status: "extra",
+            packageId: "",
+            packageName: "语言文件",
+            componentName: "-",
+            nodeName: "-",
+            field: "unused",
+            sourceText: "",
+            translatedText: value,
+        });
+    }
+
+    const totalSource = sourceEntries.length;
+    return {
+        totalSource,
+        translated,
+        missing,
+        empty,
+        unchanged,
+        extra,
+        coverageRatio: totalSource === 0 ? 1 : translated / totalSource,
+        items,
+    };
+}
+
+const AUDIT_STATUS_LABELS: Record<BrowserLanguageAuditStatus, string> = {
+    translated: "已译",
+    missing: "缺失",
+    empty: "空值",
+    unchanged: "同源文",
+    extra: "冗余",
+};
+
+export function formatBrowserLanguageAuditSummary(
+    report: BrowserLanguageAuditReport,
+    sourceOnly = false,
+): string {
+    if (sourceOnly) {
+        return `共 ${report.totalSource} 条可本地化字符串（当前仅预览源工程条目）`;
+    }
+    const percent = Math.round(report.coverageRatio * 100);
+    return `共 ${report.totalSource} 条 · 已译 ${report.translated}（${percent}%）· 缺失 ${report.missing} · 空值 ${report.empty} · 同源文 ${report.unchanged} · 冗余 ${report.extra}`;
+}
+
+export function formatBrowserLanguageAuditItemLine(
+    item: BrowserLanguageAuditItem,
+    sourceOnly = false,
+): string {
+    const location = item.status === "extra"
+        ? item.name
+        : `${item.packageName}/${item.componentName}/${item.nodeName || item.name} (${item.field})`;
+    const compact = (value: string): string => value.replace(/\r?\n/g, "\\n");
+    if (sourceOnly) {
+        return `[源文] ${location} · ${item.name} = ${compact(item.sourceText)}`;
+    }
+    const badge = AUDIT_STATUS_LABELS[item.status];
+    if (item.status === "missing") {
+        return `[${badge}] ${location} · ${item.name} | 源文：${compact(item.sourceText)}`;
+    }
+    if (item.status === "extra") {
+        return `[${badge}] ${item.name} | 译文：${compact(item.translatedText ?? "")}`;
+    }
+    return `[${badge}] ${location} · ${item.name} | ${compact(item.sourceText)} => ${compact(item.translatedText ?? "")}`;
+}
+
+export function formatBrowserLanguageAuditCopyText(
+    title: string,
+    report: BrowserLanguageAuditReport,
+    filter: BrowserLanguageAuditFilter = "all",
+    sourceOnly = false,
+): string {
+    const filtered = filter === "all"
+        ? report.items
+        : report.items.filter((item) => item.status === filter);
+    const lines = [
+        title,
+        formatBrowserLanguageAuditSummary(report, sourceOnly),
+        "",
+        ...filtered.map((item) => formatBrowserLanguageAuditItemLine(item, sourceOnly)),
+    ];
+    return lines.join("\n");
 }
 
 export function readBrowserLanguageValues(xml: string): Map<string, string> {
