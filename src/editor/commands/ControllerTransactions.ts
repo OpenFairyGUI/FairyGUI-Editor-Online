@@ -21,7 +21,7 @@ export function insertControllerPageDraft(
     let pageId = "0";
     while (ids.has(pageId)) pageId = String(Number(pageId) + 1);
     const index = Math.max(0, Math.min(pages.length, Math.trunc(atIndex)));
-    pages.splice(index, 0, { id: pageId, name: "" });
+    pages.splice(index, 0, { id: pageId, name: "", remark: "" });
     controller.selectedIndex = index;
     return pageId;
 }
@@ -142,8 +142,8 @@ export function prepareUpdateControllerModel(
     if (pageIds.some((id) => !id) || new Set(pageIds).size !== pageIds.length) {
         return { ok: false, code: "invalid_controller_pages", message: "Controller pages require unique non-empty IDs." };
     }
-    if (updated.pages.some((page) => typeof page.name !== "string")) {
-        return { ok: false, code: "invalid_controller_pages", message: "Every controller page requires a string name." };
+    if (updated.pages.some((page) => typeof page.name !== "string" || typeof page.remark !== "string")) {
+        return { ok: false, code: "invalid_controller_pages", message: "Every controller page requires string name and remark fields." };
     }
     if (updated.actions.some((action) => (
         !action
@@ -343,8 +343,8 @@ export function prepareCreateController(
         homePageType: "default",
         homePage: "",
         pages: [
-            { id: "0", name: "page1" },
-            { id: "1", name: "page2" },
+            { id: "0", name: "page1", remark: "" },
+            { id: "1", name: "page2", remark: "" },
         ],
         actions: [],
     };

@@ -11,6 +11,103 @@ export type EditorDialogContext = {
 
 export type EditorPackageChoice = { id: string; name: string };
 
+export interface NestedDialogOptions {
+    eventOwner: object;
+    setStatus?: (message: string) => void;
+    parentDialog?: fgui.Window | null;
+}
+
+export function requestNestedEditorTextInput(
+    options: NestedDialogOptions,
+    dialogName: string,
+    title: string,
+    prompt: string,
+    initialValue: string,
+    confirmTitle = "确定",
+    validate?: (value: string) => string | null,
+): Promise<string | null> {
+    return new Promise((resolve) => {
+        const dialog = new fgui.Window();
+        dialog.modal = true;
+        dialog.name = dialogName;
+        const content = fgui.UIPackage.createObject("Builder", "InputDialog").asCom;
+        dialog.contentPane = content;
+        content.getChild("frame").asLabel.title = title;
+        content.getChild("prompt").text = prompt;
+        const input = content.getChild("input").asCom.getChild("title").asTextInput;
+        input.text = initialValue;
+        let settled = false;
+        const onParentUndisplay = (): void => close(null);
+        const close = (value: string | null): void => {
+            if (settled) return;
+            if (value !== null) {
+                const validationError = validate?.(value);
+                if (validationError) {
+                    content.getChild("prompt").text = validationError;
+                    options.setStatus?.(validationError);
+                    return;
+                }
+            }
+            settled = true;
+            options.parentDialog?.off(Laya.Event.UNDISPLAY, options.eventOwner, onParentUndisplay);
+            dialog.dispose();
+            resolve(value);
+        };
+        const ok = content.getChild("ok").asButton;
+        ok.title = confirmTitle;
+        content.getChild("cancel").asButton.onClick(options.eventOwner, () => close(null));
+        ok.onClick(options.eventOwner, () => close(input.text));
+        input.on(Laya.Event.KEY_DOWN, options.eventOwner, (event: Laya.Event) => {
+            if (event.key === "Enter") close(input.text);
+            else if (event.key === "Escape") close(null);
+        });
+        dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => close(null));
+        options.parentDialog?.on(Laya.Event.UNDISPLAY, options.eventOwner, onParentUndisplay);
+        dialog.show();
+        dialog.centerOn(fgui.GRoot.inst, true);
+        input.requestFocus();
+    });
+}
+
+export function requestNestedEditorConfirm(
+    options: NestedDialogOptions,
+    dialogName: string,
+    title: string,
+    message: string,
+    confirmTitle = "确定",
+    cancelTitle = "取消",
+): Promise<boolean> {
+    return new Promise((resolve) => {
+        const dialog = new fgui.Window();
+        dialog.modal = true;
+        dialog.name = dialogName;
+        const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+        dialog.contentPane = content;
+        const frame = content.getChild("frame");
+        if (frame) frame.asLabel.title = title;
+        content.getChild("n2").text = message;
+        const confirm = content.getChild("n1").asButton;
+        const cancel = content.getChild("n3").asButton;
+        confirm.title = confirmTitle;
+        cancel.title = cancelTitle;
+        let settled = false;
+        const onParentUndisplay = (): void => close(false);
+        const close = (confirmed: boolean): void => {
+            if (settled) return;
+            settled = true;
+            options.parentDialog?.off(Laya.Event.UNDISPLAY, options.eventOwner, onParentUndisplay);
+            dialog.dispose();
+            resolve(confirmed);
+        };
+        confirm.onClick(options.eventOwner, () => close(true));
+        cancel.onClick(options.eventOwner, () => close(false));
+        dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => close(false));
+        options.parentDialog?.on(Laya.Event.UNDISPLAY, options.eventOwner, onParentUndisplay);
+        dialog.show();
+        dialog.centerOn(fgui.GRoot.inst, true);
+    });
+}
+
 export function requestEditorTextInput(
     options: EditorDialogContext,
     dialogName: string,

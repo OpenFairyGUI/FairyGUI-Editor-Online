@@ -133,11 +133,19 @@ export function prepareUpdateTransitionModel(
     };
 }
 
+export interface TransitionPropertiesUpdate {
+    fps?: number;
+    autoPlay?: boolean;
+    autoPlayTimes?: number;
+    autoPlayDelay?: number;
+    options?: number;
+}
+
 export function prepareUpdateTransition(
     projectValue: unknown,
     selector: EditorComponentSelector,
     transitionName: string,
-    autoPlay: boolean,
+    update: boolean | TransitionPropertiesUpdate,
 ): HighRiskTransactionPreparation {
     const component = findComponent(projectValue, selector);
     const transition = findNamedTransition(component, transitionName);
@@ -150,7 +158,35 @@ export function prepareUpdateTransition(
     }
 
     const updated = cloneJson(transition) as UamTransitionLike;
-    updated.autoPlay = autoPlay;
+    if (typeof update === "boolean") {
+        updated.autoPlay = update;
+    } else {
+        if (update.fps !== undefined) {
+            if (!Number.isInteger(update.fps) || update.fps < 1 || update.fps > 240) {
+                return { ok: false, code: "invalid_transition_model", message: "Transition FPS must be an integer from 1 to 240." };
+            }
+            updated.fps = update.fps;
+        }
+        if (update.autoPlay !== undefined) updated.autoPlay = update.autoPlay;
+        if (update.autoPlayTimes !== undefined) {
+            if (!Number.isInteger(update.autoPlayTimes) || update.autoPlayTimes < -1) {
+                return { ok: false, code: "invalid_transition_model", message: "Auto-play repeat count must be an integer >= -1." };
+            }
+            updated.autoPlayTimes = update.autoPlayTimes;
+        }
+        if (update.autoPlayDelay !== undefined) {
+            if (!Number.isFinite(update.autoPlayDelay) || update.autoPlayDelay < 0) {
+                return { ok: false, code: "invalid_transition_model", message: "Auto-play delay must be a non-negative number." };
+            }
+            updated.autoPlayDelay = update.autoPlayDelay;
+        }
+        if (update.options !== undefined) {
+            if (!Number.isInteger(update.options) || update.options < 0 || update.options > 7) {
+                return { ok: false, code: "invalid_transition_model", message: "Transition options mask is invalid." };
+            }
+            updated.options = update.options;
+        }
+    }
     return prepareUpdateTransitionModel(projectValue, selector, transition.name, updated);
 }
 

@@ -11,9 +11,12 @@ import {
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorDisplayNodeSelector } from "../model/EditorCommand";
 import type { ProjectSnapshotDisplayNode } from "../model/ProjectSnapshot";
+import { createDefaultCustomEasePath } from "../model/TimelinePathData";
+import { showTimelinePathEditor } from "../TimelinePathEditor";
 import {
     addInspectorLine,
     bindModalDialogLifecycle,
+    createInspectorButton,
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
@@ -411,6 +414,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
     let activeMode = "default";
     let commitEditor = (): void => undefined;
     let addMenu: fgui.PopupMenu | null = null;
+    let curveDialog: fgui.Window | null = null;
     const gearLifecycle = bindModalDialogLifecycle(dialog, {
         eventOwner: options.eventOwner,
         getActiveDialog: options.getActiveDialog,
@@ -418,6 +422,8 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
         onDispose: () => {
             disposePopupMenu(addMenu);
             addMenu = null;
+            curveDialog?.dispose();
+            curveDialog = null;
             options.setDebugAttribute("data-fairy-editor-gears-dialog", "closed");
         },
     });
@@ -426,6 +432,19 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
     };
     const findController = (name: string) => model.controllers.find((controller) => controller.name === name)
         || model.controllers[0];
+    const resolveFallbackGearValue = (gear: TypedGearModel, controllerName: string): unknown => {
+        if (gear.defaultValue !== null && gear.defaultValue !== undefined) {
+            return structuredClone(gear.defaultValue);
+        }
+        const created = createTypedGearModel(options.getWorkingProject(), selector, String(gear.kind || ""), controllerName);
+        if (created.ok && created.gear.defaultValue !== undefined && created.gear.defaultValue !== null) {
+            return structuredClone(created.gear.defaultValue);
+        }
+        const existingState = (gear.states || []).find(
+            (item) => item && typeof item === "object" && (item as { value?: unknown }).value != null,
+        ) as { value?: unknown } | undefined;
+        return existingState?.value != null ? structuredClone(existingState.value) : null;
+    };
     const normalizeController = (gear: TypedGearModel, controllerName: string): void => {
         const controller = findController(controllerName);
         gear.controllerName = controller.name;
@@ -441,7 +460,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
             if (gear.states.length === 0) {
                 gear.states.push({
                     pageId: controller.pages[0].id,
-                    value: structuredClone(gear.defaultValue),
+                    value: gear.defaultValue !== undefined ? structuredClone(gear.defaultValue) : null,
                 });
             }
         }
@@ -564,7 +583,27 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                 ? null
                 : states.find((item) => item.pageId === activeMode) || null;
             let overrideControl: ReturnType<typeof createCheckButton> | null = null;
-            if (activeMode !== "default") {
+            if (activeMode === "default") {
+                overrideControl = createCheckButton(
+                    editorHost,
+                    "desktopGearDefaultOverride",
+                    "Explicit default value",
+                    8,
+                    y,
+                    220,
+                    gear.defaultValue !== null && gear.defaultValue !== undefined,
+                    () => {
+                        if (gear.defaultValue !== null && gear.defaultValue !== undefined) {
+                            gear.defaultValue = null;
+                        } else {
+                            gear.defaultValue = resolveFallbackGearValue(gear, controller.name);
+                        }
+                        renderEditor();
+                        renderRows();
+                    },
+                );
+                y += 28;
+            } else {
                 overrideControl = createCheckButton(
                     editorHost,
                     "desktopGearPageOverride",
@@ -577,7 +616,10 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                         if (state?.value) {
                             gear.states = states.filter((item) => item.pageId !== activeMode);
                         } else {
-                            state = { pageId: activeMode, value: structuredClone(gear.defaultValue) };
+                            state = {
+                                pageId: activeMode,
+                                value: resolveFallbackGearValue(gear, controller.name),
+                            };
                             gear.states = [...states.filter((item) => item.pageId !== activeMode), state];
                         }
                         renderEditor();
@@ -692,6 +734,10 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                         TRANSITION_EASES.map((_, index) => String(index)),
                         Math.max(0, Math.min(TRANSITION_EASES.length - 1, Number(gear.easeType ?? 5))),
                     );
+                    easeInput.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+                        commitEditor();
+                        renderEditor();
+                    });
                     y += 28;
                     if (easeInput.selectedIndex === TRANSITION_EASES.length - 1) {
                         addInspectorLine(editorHost, "desktopGearCustomEaseLabel", "Curve", 8, y + 4, 78, "#bdbdbd");
@@ -700,10 +746,34 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                             "desktopGearCustomEase",
                             88,
                             y,
-                            212,
+                            152,
                             String(gear.customEasePath || ""),
                             true,
                         );
+                        const editCurveButton = createInspectorButton(
+                            editorHost,
+                            "desktopGearCustomEaseEdit",
+                            "编辑…",
+                            246,
+                            y,
+                            54,
+                        );
+                        editCurveButton.onClick(options.eventOwner, () => {
+                            curveDialog?.dispose();
+                            const opened = showTimelinePathEditor({
+                                mode: "ease",
+                                value: customEaseInput?.text || String(gear.customEasePath || ""),
+                                defaultPoints: createDefaultCustomEasePath(),
+                                onApply: (encoded) => {
+                                    gear.customEasePath = encoded;
+                                    if (customEaseInput) customEaseInput.text = encoded;
+                                },
+                            });
+                            curveDialog = opened;
+                            opened.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+                                if (curveDialog === opened) curveDialog = null;
+                            });
+                        });
                     }
                 }
             }

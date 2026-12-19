@@ -1,6 +1,7 @@
 import { prepareUpdateProjectSettings, type HighRiskTransactionPreparation } from "../commands/HighRiskAuthoringTransactions";
 import type { ProjectSnapshotPackage } from "../model/ProjectSnapshot";
 import { addDialogBackground } from "../ui/EditorFormControls";
+import { requestNestedEditorTextInput } from "./EditorDialogs";
 
 export interface PackageGroupDefinition {
     name: string;
@@ -109,24 +110,56 @@ export function showPackageGroupsEditor(options: PackageGroupsEditorContext): vo
     content.getChild("selectAll").onClick(options.eventOwner, () => { packageList.selectAll(); dirty = true; commitSelection(); renderPackages(); });
     content.getChild("selectReverse").onClick(options.eventOwner, () => { packageList.selectReverse(); dirty = true; commitSelection(); renderPackages(); });
     content.getChild("selectNone").onClick(options.eventOwner, () => { packageList.clearSelection(); dirty = true; commitSelection(); renderPackages(); });
-    content.getChild("addGroup").onClick(options.eventOwner, () => {
-        const name = window.prompt("分组名称", `分组${groups.length + 1}`)?.trim();
-        if (!name || groups.some((group) => group.name.toLocaleLowerCase() === name.toLocaleLowerCase())) return;
+    content.getChild("addGroup").onClick(options.eventOwner, () => void (async () => {
+        const answer = await requestNestedEditorTextInput(
+            { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+            "desktopAddPackageGroupDialog",
+            "新建分组",
+            "请输入分组名称：",
+            `分组${groups.length + 1}`,
+            "确定",
+            (value) => {
+                const trimmed = value.trim();
+                if (!trimmed) return "分组名称不能为空。";
+                if (groups.some((group) => group.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase())) {
+                    return `分组 "${trimmed}" 已存在。`;
+                }
+                return null;
+            },
+        );
+        const name = answer?.trim();
+        if (!name || dialog.isDisposed) return;
         commitSelection();
         groups.push({ name, pkgs: [] });
         selectedGroup = groups.length;
         dirty = true;
         renderGroups();
-    });
-    content.getChild("editGroup").onClick(options.eventOwner, () => {
+    })());
+    content.getChild("editGroup").onClick(options.eventOwner, () => void (async () => {
         const group = groups[selectedGroup - 1];
         if (!group) return;
-        const name = window.prompt("重命名分组", group.name)?.trim();
-        if (!name || groups.some((candidate) => candidate !== group && candidate.name.toLocaleLowerCase() === name.toLocaleLowerCase())) return;
+        const answer = await requestNestedEditorTextInput(
+            { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+            "desktopRenamePackageGroupDialog",
+            "重命名分组",
+            "请输入新的分组名称：",
+            group.name,
+            "确定",
+            (value) => {
+                const trimmed = value.trim();
+                if (!trimmed) return "分组名称不能为空。";
+                if (groups.some((candidate) => candidate !== group && candidate.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase())) {
+                    return `分组 "${trimmed}" 已存在。`;
+                }
+                return null;
+            },
+        );
+        const name = answer?.trim();
+        if (!name || dialog.isDisposed) return;
         group.name = name;
         dirty = true;
         renderGroups();
-    });
+    })());
     content.getChild("removeGroup").onClick(options.eventOwner, () => {
         if (selectedGroup <= 0) return;
         groups.splice(selectedGroup - 1, 1);

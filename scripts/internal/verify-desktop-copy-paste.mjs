@@ -125,7 +125,6 @@ const project = {
                 branch: "",
                 branchItemIds: [],
                 dimensions: { width: 2, height: 3 },
-                metadata: { scaleMode: "default" },
                 sourceBytes: new Uint8Array([1, 2, 3]),
             },
         ],
@@ -148,6 +147,10 @@ const project = {
     }],
 };
 for (const pkg of project.packages) {
+    pkg.compressPNG ??= null;
+    pkg.jpegQuality ??= null;
+    pkg.branchNames ??= [];
+    pkg.folders ??= [];
     for (const resource of pkg.resources) {
         resource.favorite ??= false;
         if (resource.kind === "image") {
@@ -172,16 +175,36 @@ for (const pkg of project.packages) {
             displayNode.name ??= displayNode.id;
             displayNode.position ??= { x: 0, y: 0 };
             displayNode.size ??= { width: 0, height: 0 };
+            displayNode.locked ??= false;
+            displayNode.aspect ??= false;
+            displayNode.minSize ??= { width: 0, height: 0 };
+            displayNode.maxSize ??= { width: 0, height: 0 };
+            displayNode.scale ??= { x: 1, y: 1 };
+            displayNode.skew ??= { x: 0, y: 0 };
             displayNode.visible ??= true;
             displayNode.touchable ??= true;
             displayNode.grayed ??= false;
             displayNode.alpha ??= 1;
             displayNode.rotation ??= 0;
+            displayNode.tooltips ??= "";
+            displayNode.blendMode ??= "normal";
+            displayNode.filter ??= "";
+            displayNode.filterData ??= "";
             displayNode.customData ??= "";
             displayNode.group ??= "";
             displayNode.relations ??= [];
             displayNode.gears ??= [];
-            if (displayNode.kind === "text") {
+            if (displayNode.kind === "image") {
+                Object.assign(displayNode, {
+                    color: "#FFFFFF",
+                    flip: 0,
+                    fillMethod: 0,
+                    fillOrigin: 0,
+                    fillClockwise: true,
+                    fillAmount: 1,
+                    ...displayNode,
+                });
+            } else if (displayNode.kind === "text") {
                 Object.assign(displayNode, {
                     text: "",
                     font: "",

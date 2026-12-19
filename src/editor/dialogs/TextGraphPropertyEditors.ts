@@ -117,7 +117,7 @@ export function showImagePropertiesEditor(options: PropertyEditorContext): void 
             fillMethod: method,
             fillOrigin: method === 0 ? 0 : fillOrigin.selectedIndex,
             fillClockwise: method === 0 || panel.getChild("fillClockwise").asButton.selected,
-            fillAmount: method === 0 ? 100 : amountPercent / 100,
+            fillAmount: method === 0 ? 1 : amountPercent / 100,
         };
         if (!Number.isFinite(amountPercent) || amountPercent < 0 || amountPercent > 100) {
             options.setStatus("Image fill amount must be between 0 and 100.");
@@ -626,24 +626,33 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
     type.values = ["0", "1", "2", "3", "4"];
     type.selectedIndex = currentProperties.graphType;
     const shape = panel.getController("shape");
-    shape.selectedPage = shapePages[currentProperties.graphType] || "blank";
-    type.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+    const verticesEditing = panel.getController("verticesEditing");
+    const syncGraphShapeControllers = (): void => {
         shape.selectedPage = shapePages[type.selectedIndex] || "blank";
+        if (verticesEditing) {
+            verticesEditing.selectedIndex = type.selectedIndex === 3 || type.selectedIndex === 4 ? 1 : 0;
+        }
+    };
+    syncGraphShapeControllers();
+    type.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+        syncGraphShapeControllers();
+        renderCurrentPoint();
     });
     label("lineSize").title = String(currentProperties.lineSize);
     label("cornerRadius").title = currentProperties.cornerRadius?.join(",") || "";
     label("sides").title = String(currentProperties.sides);
     label("startAngle").title = String(currentProperties.startAngle);
 
-    for (const [name, color] of [
-        ["lineColor", currentProperties.lineColor],
-        ["fillColor", currentProperties.fillColor],
-    ] as const) {
-        const colorControl = panel.getChild(name);
-        colorControl.enabled = false;
-        colorControl.tooltips = "Edit the hexadecimal value beside this swatch.";
-        colorControl.asCom.getChild("n1").asGraph.color = color;
-    }
+    const lineColorControl = panel.getChild("lineColor").asButton;
+    const fillColorControl = panel.getChild("fillColor").asButton;
+    const lineColorSwatch = lineColorControl.getChild("n1").asGraph;
+    const fillColorSwatch = fillColorControl.getChild("n1").asGraph;
+    lineColorControl.enabled = true;
+    fillColorControl.enabled = true;
+    lineColorControl.tooltips = "点击选择边框颜色，或编辑右侧十六进制色值。";
+    fillColorControl.tooltips = "点击选择填充颜色，或编辑右侧十六进制色值。";
+    lineColorSwatch.fillColor = currentProperties.lineColor.slice(0, 7);
+    fillColorSwatch.fillColor = currentProperties.fillColor.slice(0, 7);
     let points = currentProperties.points ? [...currentProperties.points] : [];
     let distances = currentProperties.distances ? [...currentProperties.distances] : [];
     let pointIndex = 0;
@@ -725,6 +734,40 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
         currentProperties.fillColor,
         true,
     );
+    let disposeGraphColorPicker: (() => void) | null = null;
+    const bindGraphColorControl = (
+        button: fgui.GButton,
+        swatch: fgui.GGraph,
+        input: fgui.GTextInput,
+        ariaLabel: string,
+    ): void => {
+        input.on(Laya.Event.INPUT, options.eventOwner, () => {
+            const value = input.text.trim();
+            if (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value)) {
+                swatch.fillColor = value.slice(0, 7);
+            }
+        });
+        button.onClick(options.eventOwner, () => {
+            disposeGraphColorPicker?.();
+            const raw = input.text.trim();
+            const alphaSuffix = /^#[0-9a-f]{8}$/i.test(raw) ? raw.slice(7) : "";
+            const initialHex = /^#[0-9a-f]{6}/i.test(raw) ? raw.slice(0, 7) : "#000000";
+            const dispose = openBrowserColorPicker({
+                initialColor: initialHex,
+                ariaLabel,
+                onInput: (nextColor) => {
+                    swatch.fillColor = nextColor;
+                    input.text = `${nextColor}${alphaSuffix}`;
+                },
+                onClose: () => {
+                    if (disposeGraphColorPicker === dispose) disposeGraphColorPicker = null;
+                },
+            });
+            disposeGraphColorPicker = dispose;
+        });
+    };
+    bindGraphColorControl(lineColorControl, lineColorSwatch, lineColorInput, "Graph line color");
+    bindGraphColorControl(fillColorControl, fillColorSwatch, fillColorInput, "Graph fill color");
     const applyButton = createInspectorButton(content, "graphPropertiesApply", "应用", 20, 260, 80);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
@@ -824,6 +867,10 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
         eventOwner: options.eventOwner,
         getActiveDialog: options.getActiveDialog,
         setActiveDialog: options.setActiveDialog,
+    });
+    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
+        disposeGraphColorPicker?.();
+        disposeGraphColorPicker = null;
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));

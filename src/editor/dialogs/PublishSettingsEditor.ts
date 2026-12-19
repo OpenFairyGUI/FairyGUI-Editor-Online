@@ -6,6 +6,7 @@ import {
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorHighRiskTransaction } from "../model/EditorCommand";
 import { addDialogBackground, createInspectorButton } from "../ui/EditorFormControls";
+import { requestNestedEditorTextInput } from "./EditorDialogs";
 
 type JsonObject = Record<string, unknown>;
 type PackageLike = JsonObject & {
@@ -187,14 +188,25 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
 
     const addExcluded = createInspectorButton(packagePanel, "addExcluded", "+", 490, 342, 23);
     addExcluded.tooltips = "添加发布时排除的资源";
-    addExcluded.onClick(options.eventOwner, () => {
+    addExcluded.onClick(options.eventOwner, () => void (async () => {
         const pkg = project.packages!.find((candidate) => candidate.id === selectedPackageId);
         const resources = Array.isArray(pkg?.resources) ? pkg.resources.map(object) : [];
-        const answer = window.prompt(
-            `输入要排除的资源名称或 ID：\n${resources.slice(0, 80).map((resource) => `${resource.name || resource.id} (${resource.id})`).join(", ")}`,
+        const answer = (await requestNestedEditorTextInput(
+            { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
+            "desktopPublishAddExcludedDialog",
+            "添加排除资源",
+            `输入要排除的资源名称或 ID：${resources.slice(0, 20).map((resource) => `${resource.name || resource.id}(${resource.id})`).join(", ")}`,
             "",
-        )?.trim();
-        if (!answer) return;
+            "添加",
+            (value) => {
+                const trimmed = value.trim();
+                if (!trimmed) return "请输入资源名称或 ID。";
+                const matched = resources.find((candidate) => candidate.id === trimmed || candidate.name === trimmed);
+                if (!matched) return "Excluded resource was not found in the selected package.";
+                return null;
+            },
+        ))?.trim();
+        if (!answer || dialog.isDisposed) return;
         const resource = resources.find((candidate) => candidate.id === answer || candidate.name === answer);
         if (!resource) {
             options.setStatus("Excluded resource was not found in the selected package.");
@@ -207,7 +219,7 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         if (!ids.includes(String(resource.id))) ids.push(String(resource.id));
         draft.publish = { ...current, excludedResourceIds: ids };
         renderExcluded();
-    });
+    })());
     packagePanel.getChild("removeExcluded").asButton.onClick(options.eventOwner, () => {
         const item = excludedList.selectedIndex >= 0 ? excludedList.getChildAt(excludedList.selectedIndex) : null;
         const draft = drafts.get(selectedPackageId);
@@ -297,17 +309,25 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         const addAtlas = createInspectorButton(atlasContent, "addAtlas", "新建", 200, 449, 48);
         const removeAtlas = createInspectorButton(atlasContent, "removeAtlas", "删除", 254, 449, 48);
         const renameAtlas = createInspectorButton(atlasContent, "renameAtlas", "重命名", 308, 449, 60);
-        addAtlas.onClick(options.eventOwner, () => {
+        addAtlas.onClick(options.eventOwner, () => void (async () => {
             storeAtlas();
             const used = new Set(atlases.map((atlas) => atlas.index));
             let index = 0;
             while (used.has(index)) index += 1;
-            const name = window.prompt("纹理集名称", `atlas-${index}`)?.trim();
-            if (!name) return;
+            const name = (await requestNestedEditorTextInput(
+                { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: atlasDialog },
+                "desktopAddAtlasDialog",
+                "新建纹理集",
+                "请输入纹理集名称：",
+                `atlas-${index}`,
+                "确定",
+                (value) => (value.trim() ? null : "纹理集名称不能为空。"),
+            ))?.trim();
+            if (!name || atlasDialog.isDisposed) return;
             atlases.push({ index, name, compression: false });
             selectedAtlas = atlases.length - 1;
             renderAtlases();
-        });
+        })());
         removeAtlas.onClick(options.eventOwner, () => {
             const removed = atlases[selectedAtlas];
             if (!removed) return;
@@ -320,14 +340,22 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             selectedAtlas = Math.max(0, selectedAtlas - 1);
             renderAtlases();
         });
-        renameAtlas.onClick(options.eventOwner, () => {
+        renameAtlas.onClick(options.eventOwner, () => void (async () => {
             const atlas = atlases[selectedAtlas];
             if (!atlas) return;
-            const name = window.prompt("纹理集名称", atlas.name)?.trim();
-            if (!name) return;
+            const name = (await requestNestedEditorTextInput(
+                { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: atlasDialog },
+                "desktopRenameAtlasDialog",
+                "重命名纹理集",
+                "请输入新的纹理集名称：",
+                atlas.name,
+                "确定",
+                (value) => (value.trim() ? null : "纹理集名称不能为空。"),
+            ))?.trim();
+            if (!name || atlasDialog.isDisposed) return;
             atlas.name = name;
             renderAtlases();
-        });
+        })());
         atlasContent.getChild("close").asButton.onClick(options.eventOwner, () => {
             storeAtlas();
             const maxAtlasIndex = Number(max.title);

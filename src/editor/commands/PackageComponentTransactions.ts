@@ -10,6 +10,7 @@ import {
 } from "../services/FairyPackageTransfer";
 import {
     UamResourceLike,
+    UamResourceFolderLike,
     UamPackageLike,
     UamComponentLike,
     UamDisplayNodeLike,
@@ -96,6 +97,7 @@ export function readComponentProperties(component: UamComponentLike): ComponentE
         idNum: Number(properties?.idNum || 0),
         initName: String(properties?.initName || ""),
         remark: String(properties?.remark || ""),
+        customExtensionId: String(properties?.customExtensionId || ""),
         extensionType: String(properties?.extensionType || ""),
         opaque: properties?.opaque !== false,
         buttonMode: Number(properties?.buttonMode || 0),
@@ -149,6 +151,10 @@ export function prepareAddPackage(projectValue: unknown): HighRiskTransactionPre
     const pkg = {
         id,
         name,
+        compressPNG: null,
+        jpegQuality: null,
+        branchNames: [] as string[],
+        folders: [] as UamResourceFolderLike[],
         publish: {
             name,
             path: "",
@@ -156,6 +162,16 @@ export function prepareAddPackage(projectValue: unknown): HighRiskTransactionPre
             packageCount: 0,
             genCode: false,
             codePath: "",
+            useGlobalAtlasSettings: true,
+            maxAtlasSize: 2048,
+            sizeOption: "pot",
+            forceSquare: false,
+            allowRotation: false,
+            paging: true,
+            extractAlpha: false,
+            maxAtlasIndex: 0,
+            atlases: [],
+            excludedResourceIds: [],
         },
         resources: [] as UamResourceLike[],
     };
@@ -451,6 +467,208 @@ export function prepareAddLabelComponent(
     });
 }
 
+export interface ButtonStateResourceUrls {
+    upImage?: string;
+    downImage?: string;
+    overImage?: string;
+    selectedOverImage?: string;
+}
+
+export function collectPackageFolderPaths(projectValue: unknown, packageId: string): string[] {
+    const pkg = findPackage(projectValue, packageId);
+    const paths = new Set<string>(["/"]);
+    if (!pkg) return ["/"];
+    for (const folder of pkg.folders || []) {
+        const normalized = normalizeResourcePath(String(folder.path || "/"));
+        if (normalized) paths.add(normalized);
+    }
+    for (const resource of pkg.resources || []) {
+        const normalized = normalizeResourcePath(String(resource.path || "/"));
+        if (normalized) paths.add(normalized);
+    }
+    return ["/", ...[...paths].filter((item) => item !== "/").sort((left, right) => left.localeCompare(right))];
+}
+
+type ResolvedTemplateResourceRef = {
+    packageId: string;
+    resourceId: string;
+    kind: "image" | "component";
+    width: number;
+    height: number;
+};
+
+function resolveTemplateResourceRef(
+    projectValue: unknown,
+    ownerPackageId: string,
+    rawUrl: string | undefined,
+    allowedKinds: Array<"image" | "component">,
+):
+    | { ok: true; ref: ResolvedTemplateResourceRef | null }
+    | { ok: false; code: string; message: string } {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return { ok: true, ref: null };
+    let packageId = ownerPackageId;
+    let resourceId = trimmed;
+    const match = /^ui:\/\/([A-Za-z0-9]{8})(.+)$/.exec(trimmed);
+    if (match) {
+        packageId = match[1];
+        resourceId = match[2];
+    } else if (trimmed.startsWith("ui://")) {
+        return {
+            ok: false,
+            code: "invalid_template_resource_url",
+            message: `Resource URL "${trimmed}" is invalid. Use ui://<packageId><resourceId>.`,
+        };
+    }
+    const resource = findResource(projectValue, { packageId, resourceId });
+    if (!resource || (resource.kind !== "image" && resource.kind !== "component") || !allowedKinds.includes(resource.kind)) {
+        return {
+            ok: false,
+            code: "template_resource_not_found",
+            message: `Template resource "${trimmed}" was not found or has an unsupported kind.`,
+        };
+    }
+    if (resource.kind === "image" && packageId !== ownerPackageId) {
+        return {
+            ok: false,
+            code: "template_cross_package_image_unsupported",
+            message: `Template image slot "${trimmed}" must reference an image in the target package.`,
+        };
+    }
+    const size = resource.kind === "component" ? resource.component?.size : resource.dimensions;
+    return {
+        ok: true,
+        ref: {
+            packageId,
+            resourceId,
+            kind: resource.kind,
+            width: Math.max(1, Math.round(Number(size?.width || 64))),
+            height: Math.max(1, Math.round(Number(size?.height || 64))),
+        },
+    };
+}
+
+function createImageTemplateNode(
+    id: string,
+    name: string,
+    width: number,
+    height: number,
+    resourceId: string,
+    visibleOnPageIds?: string[],
+): UamDisplayNodeLike {
+    return {
+        ...createDisplayTemplateNode("image", id, name, width, height),
+        pivot: { x: 0, y: 0 },
+        pivotAsAnchor: false,
+        resource: { resourceId },
+        color: "#FFFFFF",
+        flip: 0,
+        fillMethod: 0,
+        fillOrigin: 0,
+        fillClockwise: true,
+        fillAmount: 1,
+        relations: createRootSizeRelations(),
+        ...(visibleOnPageIds && visibleOnPageIds.length > 0 && visibleOnPageIds.length < 4 ? {
+            gears: [{
+                kind: "display",
+                name: "",
+                controllerName: "button",
+                visibleOnPageIds,
+            }],
+        } : {}),
+    };
+}
+
+function createComponentTemplateNode(
+    id: string,
+    name: string,
+    width: number,
+    height: number,
+    ownerPackageId: string,
+    ref: ResolvedTemplateResourceRef,
+): UamDisplayNodeLike {
+    return {
+        ...createDisplayTemplateNode("component", id, name, width, height),
+        pivot: { x: 0, y: 0 },
+        pivotAsAnchor: false,
+        resource: {
+            packageId: ref.packageId === ownerPackageId ? "" : ref.packageId,
+            resourceId: ref.resourceId,
+        },
+        relations: [],
+    };
+}
+
+function buildButtonStateDisplayNodes(
+    projectValue: unknown,
+    ownerPackageId: string,
+    width: number,
+    height: number,
+    images?: ButtonStateResourceUrls,
+    autoSize = false,
+):
+    | { ok: true; nodes: UamDisplayNodeLike[]; width: number; height: number }
+    | { ok: false; code: string; message: string } {
+    const rawSlots = {
+        up: String(images?.upImage || "").trim(),
+        down: String(images?.downImage || "").trim(),
+        over: String(images?.overImage || "").trim(),
+        selectedOver: String(images?.selectedOverImage || "").trim(),
+    };
+    if (!rawSlots.up && !rawSlots.down && !rawSlots.over && !rawSlots.selectedOver) {
+        return {
+            ok: true,
+            width,
+            height,
+            nodes: [
+                createButtonGraphTemplateNode("n0", "background", width, height, "#F0F0F0", ["0"]),
+                createButtonGraphTemplateNode("n1", "over", width, height, "#FAFAFA", ["2"]),
+                createButtonGraphTemplateNode("n2", "down", width, height, "#CCCCCC", ["1", "3"]),
+            ],
+        };
+    }
+    const resolved: Record<"up" | "down" | "over" | "selectedOver", ResolvedTemplateResourceRef | null> = {
+        up: null,
+        down: null,
+        over: null,
+        selectedOver: null,
+    };
+    for (const key of ["up", "down", "over", "selectedOver"] as const) {
+        const result = resolveTemplateResourceRef(projectValue, ownerPackageId, rawSlots[key], ["image"]);
+        if (!result.ok) return result;
+        resolved[key] = result.ref;
+    }
+    const primaryRef = resolved.up || resolved.down || resolved.over || resolved.selectedOver;
+    const resolvedWidth = autoSize && primaryRef ? primaryRef.width : width;
+    const resolvedHeight = autoSize && primaryRef ? primaryRef.height : height;
+    const pageToSlot: Array<["0" | "1" | "2" | "3", "up" | "down" | "over" | "selectedOver"]> = [
+        ["0", resolved.up ? "up" : resolved.down ? "down" : resolved.over ? "over" : "selectedOver"],
+        ["1", resolved.down ? "down" : resolved.up ? "up" : resolved.over ? "over" : "selectedOver"],
+        ["2", resolved.over ? "over" : resolved.up ? "up" : resolved.down ? "down" : "selectedOver"],
+        ["3", resolved.selectedOver ? "selectedOver" : resolved.down ? "down" : resolved.over ? "over" : "up"],
+    ];
+    const pagesBySlot = new Map<"up" | "down" | "over" | "selectedOver", string[]>();
+    for (const [pageId, slot] of pageToSlot) {
+        if (!resolved[slot]) continue;
+        pagesBySlot.set(slot, [...(pagesBySlot.get(slot) || []), pageId]);
+    }
+    const slotOrder: Array<{ key: "up" | "down" | "over" | "selectedOver"; nodeName: string }> = [
+        { key: "up", nodeName: "n0" },
+        { key: "down", nodeName: "n1" },
+        { key: "over", nodeName: "n2" },
+        { key: "selectedOver", nodeName: "n3" },
+    ];
+    const nodes: UamDisplayNodeLike[] = [];
+    for (const entry of slotOrder) {
+        const ref = resolved[entry.key];
+        const pages = pagesBySlot.get(entry.key);
+        if (!ref || !pages?.length) continue;
+        const id = `n${nodes.length}`;
+        nodes.push(createImageTemplateNode(id, entry.key === "up" ? "background" : entry.key, resolvedWidth, resolvedHeight, ref.resourceId, pages));
+    }
+    return { ok: true, nodes, width: resolvedWidth, height: resolvedHeight };
+}
+
 export function prepareAddButtonComponent(
     projectValue: unknown,
     selector: { packageId: string },
@@ -462,6 +680,8 @@ export function prepareAddButtonComponent(
         buttonMode: number;
         includeTitle: boolean;
         includeIcon: boolean;
+        autoSize?: boolean;
+        images?: ButtonStateResourceUrls;
     },
 ): HighRiskTransactionPreparation {
     if (![0, 1, 2].includes(input.buttonMode)) {
@@ -470,17 +690,24 @@ export function prepareAddButtonComponent(
     const project = getHighRiskWorkingProject(projectValue);
     const fontSize = Number(project?.settings?.common?.fontSize || 12);
     const textColor = String(project?.settings?.common?.textColor || "#000000");
-    const displayList: UamDisplayNodeLike[] = [
-        createButtonGraphTemplateNode("n0", "background", input.width, input.height, "#F0F0F0", ["0"]),
-        createButtonGraphTemplateNode("n1", "over", input.width, input.height, "#FAFAFA", ["2"]),
-        createButtonGraphTemplateNode("n2", "down", input.width, input.height, "#CCCCCC", ["1", "3"]),
-    ];
+    const visual = buildButtonStateDisplayNodes(
+        projectValue,
+        selector.packageId,
+        input.width,
+        input.height,
+        input.images,
+        Boolean(input.autoSize),
+    );
+    if (!visual.ok) return visual;
+    const width = visual.width;
+    const height = visual.height;
+    const displayList: UamDisplayNodeLike[] = [...visual.nodes];
     if (input.includeTitle) {
-        displayList.push(createTextTemplateNode("n3", "title", input.width, input.height, fontSize, textColor));
+        displayList.push(createTextTemplateNode(`n${displayList.length}`, "title", width, height, fontSize, textColor));
     }
     if (input.includeIcon) {
         displayList.push({
-            ...createDisplayTemplateNode("loader", input.includeTitle ? "n4" : "n3", "icon", input.width, input.height),
+            ...createDisplayTemplateNode("loader", `n${displayList.length}`, "icon", width, height),
             pivot: { x: 0, y: 0 },
             pivotAsAnchor: false,
             ...readLoaderProperties({ align: 1, vAlign: 1 }),
@@ -492,7 +719,7 @@ export function prepareAddButtonComponent(
         name: input.name,
         path: input.path,
         component: {
-            size: { width: input.width, height: input.height },
+            size: { width, height },
             properties: readComponentProperties({
                 properties: {
                     extensionType: "Button",
@@ -511,10 +738,27 @@ export function prepareAddButtonComponent(
 export function prepareAddComboBoxComponent(
     projectValue: unknown,
     selector: { packageId: string },
-    input: { name: string; path: string },
+    input: {
+        name: string;
+        path: string;
+        buttonImages?: ButtonStateResourceUrls;
+        backgroundImage?: string;
+        itemImages?: ButtonStateResourceUrls;
+    },
 ): HighRiskTransactionPreparation {
     const pkg = findPackage(projectValue, selector.packageId);
     if (!pkg) return { ok: false, code: "package_not_found", message: `Package ${selector.packageId} was not found.` };
+    const bgRefResult = resolveTemplateResourceRef(projectValue, selector.packageId, input.backgroundImage, ["image"]);
+    if (!bgRefResult.ok) return bgRefResult;
+    const buttonVisual = input.buttonImages && Object.values(input.buttonImages).some((value) => String(value || "").trim())
+        ? buildButtonStateDisplayNodes(projectValue, selector.packageId, 150, 30, input.buttonImages, true)
+        : null;
+    if (buttonVisual && !buttonVisual.ok) return buttonVisual;
+    const itemVisual = input.itemImages && Object.values(input.itemImages).some((value) => String(value || "").trim())
+        ? buildButtonStateDisplayNodes(projectValue, selector.packageId, 150, 24, input.itemImages, true)
+        : null;
+    if (itemVisual && !itemVisual.ok) return itemVisual;
+
     const reserved = [...(pkg.resources || [])];
     const itemId = createCopyId(reserved, "imported_component");
     reserved.push({ id: itemId });
@@ -525,21 +769,38 @@ export function prepareAddComboBoxComponent(
     const itemName = `${name}_item`;
     const popupName = `${name}_popup`;
     const font = getTemplateFont(projectValue);
-    const itemDisplayList = [createTextTemplateNode("n0", "title", 150, 24, font.size, font.color)];
-    const popupList = createListTemplateNode("n1", "list", 150, 200, `ui://${pkg.id}${itemId}`);
+    const itemWidth = itemVisual ? itemVisual.width : 150;
+    const itemHeight = itemVisual ? itemVisual.height : 24;
+    const itemDisplayList = itemVisual
+        ? [...itemVisual.nodes, createTextTemplateNode(`n${itemVisual.nodes.length}`, "title", itemWidth, itemHeight, font.size, font.color)]
+        : [createTextTemplateNode("n0", "title", 150, 24, font.size, font.color)];
+    const popupWidth = bgRefResult.ref ? Math.max(150, bgRefResult.ref.width) : 150;
+    const popupHeight = bgRefResult.ref ? Math.max(120, bgRefResult.ref.height) : 200;
+    const popupList = createListTemplateNode("n1", "list", popupWidth, popupHeight, `ui://${pkg.id}${itemId}`);
+    const popupBgNode = bgRefResult.ref
+        ? createImageTemplateNode("n0", "background", popupWidth, popupHeight, bgRefResult.ref.resourceId)
+        : createPlainGraphTemplateNode("n0", "background", popupWidth, popupHeight, "#F0F0F0");
+    const mainWidth = buttonVisual ? buttonVisual.width : 150;
+    const mainHeight = buttonVisual ? buttonVisual.height : 30;
+    const mainDisplayList = buttonVisual
+        ? [...buttonVisual.nodes, createTextTemplateNode(`n${buttonVisual.nodes.length}`, "title", Math.max(40, mainWidth - 20), mainHeight, font.size, font.color)]
+        : [
+            createPlainGraphTemplateNode("n0", "background", 150, 30, "#F0F0F0"),
+            createTextTemplateNode("n1", "title", 130, 30, font.size, font.color),
+        ];
     return prepareAddComponentRecipe(projectValue, selector, [
         {
             id: itemId,
             name: itemName,
             path: input.path,
-            component: createTemplateComponent(150, 24, "Button", itemDisplayList, { buttonMode: 2 }, [createButtonController()]),
+            component: createTemplateComponent(itemWidth, itemHeight, "Button", itemDisplayList, { buttonMode: 2 }, [createButtonController()]),
         },
         {
             id: popupId,
             name: popupName,
             path: input.path,
-            component: createTemplateComponent(150, 200, "", [
-                createPlainGraphTemplateNode("n0", "background", 150, 200, "#F0F0F0"),
+            component: createTemplateComponent(popupWidth, popupHeight, "", [
+                popupBgNode,
                 popupList,
             ]),
         },
@@ -547,10 +808,14 @@ export function prepareAddComboBoxComponent(
             id: mainId,
             name,
             path: input.path,
-            component: createTemplateComponent(150, 30, "ComboBox", [
-                createPlainGraphTemplateNode("n0", "background", 150, 30, "#F0F0F0"),
-                createTextTemplateNode("n1", "title", 130, 30, font.size, font.color),
-            ], { dropdown: `ui://${pkg.id}${popupId}` }),
+            component: createTemplateComponent(
+                mainWidth,
+                mainHeight,
+                "ComboBox",
+                mainDisplayList,
+                { dropdown: `ui://${pkg.id}${popupId}` },
+                buttonVisual ? [createButtonController()] : [],
+            ),
         },
     ], `Add ComboBox recipe ${name}`, mainId);
 }
@@ -558,21 +823,37 @@ export function prepareAddComboBoxComponent(
 export function prepareAddProgressBarComponent(
     projectValue: unknown,
     selector: { packageId: string },
-    input: { name: string; path: string; titleType: number; reverse: boolean },
+    input: {
+        name: string;
+        path: string;
+        titleType: number;
+        reverse: boolean;
+        backgroundImage?: string;
+        barImage?: string;
+    },
 ): HighRiskTransactionPreparation {
     if (!Number.isInteger(input.titleType) || input.titleType < 0 || input.titleType > 4) {
         return { ok: false, code: "invalid_title_type", message: "Title type must be None, Percent, Value/Max, Value, or Max." };
     }
+    const bgRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.backgroundImage, ["image"]);
+    if (!bgRef.ok) return bgRef;
+    const barRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.barImage, ["image"]);
+    if (!barRef.ok) return barRef;
+    const width = bgRef.ref?.width || barRef.ref?.width || 200;
+    const height = bgRef.ref?.height || barRef.ref?.height || 20;
     const font = getTemplateFont(projectValue);
-    const displayList = [
-        createPlainGraphTemplateNode("n0", "background", 200, 20, "#F0F0F0"),
-        { ...createPlainGraphTemplateNode("n1", "bar", 200, 6, "#3399FF"), position: { x: 0, y: 7 } },
-    ];
-    if (input.titleType !== 0) displayList.push(createTextTemplateNode("n2", "title", 200, 20, font.size, font.color));
+    const bgNode = bgRef.ref
+        ? createImageTemplateNode("n0", "background", width, height, bgRef.ref.resourceId)
+        : createPlainGraphTemplateNode("n0", "background", width, height, "#F0F0F0");
+    const barNode = barRef.ref
+        ? createImageTemplateNode("n1", "bar", barRef.ref.width, barRef.ref.height, barRef.ref.resourceId)
+        : { ...createPlainGraphTemplateNode("n1", "bar", width, 6, "#3399FF"), position: { x: 0, y: 7 } };
+    const displayList = [bgNode, barNode];
+    if (input.titleType !== 0) displayList.push(createTextTemplateNode("n2", "title", width, height, font.size, font.color));
     return prepareAddComponentSnapshot(projectValue, selector, {
         name: input.name,
         path: input.path,
-        component: createTemplateComponent(200, 20, "ProgressBar", displayList, {
+        component: createTemplateComponent(width, height, "ProgressBar", displayList, {
             titleType: input.titleType,
             reverse: input.reverse,
         }),
@@ -583,7 +864,15 @@ export function prepareAddProgressBarComponent(
 export function prepareAddSliderComponent(
     projectValue: unknown,
     selector: { packageId: string },
-    input: { name: string; path: string; orientation: number; titleType: number },
+    input: {
+        name: string;
+        path: string;
+        orientation: number;
+        titleType: number;
+        backgroundImage?: string;
+        barImage?: string;
+        gripImages?: ButtonStateResourceUrls;
+    },
 ): HighRiskTransactionPreparation {
     if (![0, 1].includes(input.orientation)) {
         return { ok: false, code: "invalid_orientation", message: "Slider orientation must be Horizontal or Vertical." };
@@ -591,18 +880,29 @@ export function prepareAddSliderComponent(
     if (!Number.isInteger(input.titleType) || input.titleType < 0 || input.titleType > 4) {
         return { ok: false, code: "invalid_title_type", message: "Title type must be None, Percent, Value/Max, Value, or Max." };
     }
+    const bgRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.backgroundImage, ["image"]);
+    if (!bgRef.ok) return bgRef;
+    const barRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.barImage, ["image"]);
+    if (!barRef.ok) return barRef;
+    const gripImageUrl = input.gripImages?.upImage || input.gripImages?.downImage || input.gripImages?.overImage || input.gripImages?.selectedOverImage;
+    const gripRef = resolveTemplateResourceRef(projectValue, selector.packageId, gripImageUrl, ["image"]);
+    if (!gripRef.ok) return gripRef;
+
     const horizontal = input.orientation === 0;
-    const width = horizontal ? 200 : 20;
-    const height = horizontal ? 20 : 200;
-    const bar = createPlainGraphTemplateNode("n1", "bar", horizontal ? width : 6, horizontal ? 6 : height, "#3399FF");
-    bar.position = horizontal ? { x: 0, y: 7 } : { x: 7, y: 0 };
-    const grip = createPlainGraphTemplateNode("n2", "grip", 20, 20, "#A9DBF6", true);
-    grip.position = horizontal ? { x: 0, y: 0 } : { x: 0, y: 0 };
-    const displayList = [
-        createPlainGraphTemplateNode("n0", "background", width, height, "#F0F0F0"),
-        bar,
-        grip,
-    ];
+    const width = bgRef.ref?.width || (horizontal ? 200 : 20);
+    const height = bgRef.ref?.height || (horizontal ? 20 : 200);
+    const bgNode = bgRef.ref
+        ? createImageTemplateNode("n0", "background", width, height, bgRef.ref.resourceId)
+        : createPlainGraphTemplateNode("n0", "background", width, height, "#F0F0F0");
+    const bar = barRef.ref
+        ? createImageTemplateNode("n1", "bar", barRef.ref.width, barRef.ref.height, barRef.ref.resourceId)
+        : createPlainGraphTemplateNode("n1", "bar", horizontal ? width : 6, horizontal ? 6 : height, "#3399FF");
+    if (!barRef.ref) bar.position = horizontal ? { x: 0, y: 7 } : { x: 7, y: 0 };
+    const grip = gripRef.ref
+        ? { ...createImageTemplateNode("n2", "grip", gripRef.ref.width, gripRef.ref.height, gripRef.ref.resourceId), relations: [] }
+        : createPlainGraphTemplateNode("n2", "grip", 20, 20, "#A9DBF6", true);
+    grip.position = { x: 0, y: 0 };
+    const displayList = [bgNode, bar, grip];
     if (input.titleType !== 0) {
         const font = getTemplateFont(projectValue);
         displayList.push(createTextTemplateNode("n3", "title", width, height, font.size, font.color));
@@ -618,26 +918,56 @@ export function prepareAddSliderComponent(
 export function prepareAddScrollBarComponent(
     projectValue: unknown,
     selector: { packageId: string },
-    input: { name: string; path: string; orientation: number; includeArrows: boolean },
+    input: {
+        name: string;
+        path: string;
+        orientation: number;
+        includeArrows: boolean;
+        backgroundImage?: string;
+        arrow1Images?: ButtonStateResourceUrls;
+        arrow2Images?: ButtonStateResourceUrls;
+        gripImages?: ButtonStateResourceUrls;
+    },
 ): HighRiskTransactionPreparation {
     if (![0, 1].includes(input.orientation)) {
         return { ok: false, code: "invalid_orientation", message: "ScrollBar orientation must be Vertical or Horizontal." };
     }
+    const bgRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.backgroundImage, ["image"]);
+    if (!bgRef.ok) return bgRef;
+    const pickUrl = (urls?: ButtonStateResourceUrls): string | undefined =>
+        urls?.upImage || urls?.downImage || urls?.overImage || urls?.selectedOverImage;
+    const arrow1Ref = resolveTemplateResourceRef(projectValue, selector.packageId, pickUrl(input.arrow1Images), ["image"]);
+    if (!arrow1Ref.ok) return arrow1Ref;
+    const arrow2Ref = resolveTemplateResourceRef(projectValue, selector.packageId, pickUrl(input.arrow2Images), ["image"]);
+    if (!arrow2Ref.ok) return arrow2Ref;
+    const gripRef = resolveTemplateResourceRef(projectValue, selector.packageId, pickUrl(input.gripImages), ["image"]);
+    if (!gripRef.ok) return gripRef;
+
     const vertical = input.orientation === 0;
-    const width = vertical ? 17 : 200;
-    const height = vertical ? 200 : 17;
+    const width = bgRef.ref?.width || (vertical ? 17 : 200);
+    const height = bgRef.ref?.height || (vertical ? 200 : 17);
     const arrowSize = input.includeArrows ? 17 : 0;
     const displayList: UamDisplayNodeLike[] = [
-        createPlainGraphTemplateNode("n0", "background", width, height, "#F0F0F0"),
+        bgRef.ref
+            ? createImageTemplateNode("n0", "background", width, height, bgRef.ref.resourceId)
+            : createPlainGraphTemplateNode("n0", "background", width, height, "#F0F0F0"),
         createPlainGraphTemplateNode("n1", "bar", width, height, "#E0E0E0"),
     ];
     if (input.includeArrows) {
-        const arrow1 = createPlainGraphTemplateNode("n2", "arrow1", 17, 17, "#A9DBF6", true);
-        const arrow2 = createPlainGraphTemplateNode("n3", "arrow2", 17, 17, "#A9DBF6", true);
-        arrow2.position = vertical ? { x: 0, y: height - 17 } : { x: width - 17, y: 0 };
+        const arrow1 = arrow1Ref.ref
+            ? { ...createImageTemplateNode("n2", "arrow1", arrow1Ref.ref.width, arrow1Ref.ref.height, arrow1Ref.ref.resourceId), relations: [] }
+            : createPlainGraphTemplateNode("n2", "arrow1", 17, 17, "#A9DBF6", true);
+        const arrow2W = arrow2Ref.ref?.width || 17;
+        const arrow2H = arrow2Ref.ref?.height || 17;
+        const arrow2 = arrow2Ref.ref
+            ? { ...createImageTemplateNode("n3", "arrow2", arrow2W, arrow2H, arrow2Ref.ref.resourceId), relations: [] }
+            : createPlainGraphTemplateNode("n3", "arrow2", 17, 17, "#A9DBF6", true);
+        arrow2.position = vertical ? { x: 0, y: Math.max(0, height - arrow2H) } : { x: Math.max(0, width - arrow2W), y: 0 };
         displayList.push(arrow1, arrow2);
     }
-    const grip = createPlainGraphTemplateNode("n4", "grip", vertical ? width : 20, vertical ? 20 : height, "#7CB7D8", true);
+    const grip = gripRef.ref
+        ? { ...createImageTemplateNode("n4", "grip", gripRef.ref.width, gripRef.ref.height, gripRef.ref.resourceId), relations: [] }
+        : createPlainGraphTemplateNode("n4", "grip", vertical ? width : 20, vertical ? 20 : height, "#7CB7D8", true);
     grip.position = vertical ? { x: 0, y: arrowSize } : { x: arrowSize, y: 0 };
     displayList.push(grip);
     return prepareAddComponentSnapshot(projectValue, selector, {
@@ -651,29 +981,50 @@ export function prepareAddScrollBarComponent(
 export function prepareAddWindowFrameComponent(
     projectValue: unknown,
     selector: { packageId: string },
-    input: { name: string; path: string; titleKind: "none" | "text" | "graph"; includeCloseButton: boolean },
+    input: {
+        name: string;
+        path: string;
+        titleKind: "none" | "text" | "graph";
+        includeCloseButton: boolean;
+        backgroundImage?: string;
+        closeButtonResource?: string;
+    },
 ): HighRiskTransactionPreparation {
+    const bgRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.backgroundImage, ["image"]);
+    if (!bgRef.ok) return bgRef;
+    const closeRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.closeButtonResource, ["component", "image"]);
+    if (!closeRef.ok) return closeRef;
+    const width = bgRef.ref?.width || 400;
+    const height = bgRef.ref?.height || 300;
     const font = getTemplateFont(projectValue);
     const displayList: UamDisplayNodeLike[] = [
-        createPlainGraphTemplateNode("n0", "background", 400, 300, "#F0F0F0"),
+        bgRef.ref
+            ? createImageTemplateNode("n0", "background", width, height, bgRef.ref.resourceId)
+            : createPlainGraphTemplateNode("n0", "background", width, height, "#F0F0F0"),
     ];
     if (input.titleKind === "text") {
-        const title = createTextTemplateNode("n1", "title", 400, 30, font.size, font.color);
+        const title = createTextTemplateNode("n1", "title", width, 30, font.size, font.color);
         title.text = input.name.trim();
         displayList.push(title);
     } else if (input.titleKind === "graph") {
-        displayList.push(createPlainGraphTemplateNode("n1", "title", 400, 30, "#D9E8F2"));
+        displayList.push(createPlainGraphTemplateNode("n1", "title", width, 30, "#D9E8F2"));
     }
-    displayList.push(createPlainGraphTemplateNode("n2", "dragArea", 350, 30, "#00000000", true));
+    displayList.push(createPlainGraphTemplateNode("n2", "dragArea", Math.max(40, width - 50), 30, "#00000000", true));
     if (input.includeCloseButton) {
-        const close = createPlainGraphTemplateNode("n3", "closeButton", 24, 24, "#D9534F", true);
-        close.position = { x: 372, y: 4 };
+        const closeW = closeRef.ref?.width || 24;
+        const closeH = closeRef.ref?.height || 24;
+        const close = closeRef.ref
+            ? closeRef.ref.kind === "component"
+                ? createComponentTemplateNode("n3", "closeButton", closeW, closeH, selector.packageId, closeRef.ref)
+                : { ...createImageTemplateNode("n3", "closeButton", closeW, closeH, closeRef.ref.resourceId), relations: [] }
+            : createPlainGraphTemplateNode("n3", "closeButton", 24, 24, "#D9534F", true);
+        close.position = { x: Math.max(0, width - closeW - 4), y: 4 };
         displayList.push(close);
     }
     return prepareAddComponentSnapshot(projectValue, selector, {
         name: input.name,
         path: input.path,
-        component: createTemplateComponent(400, 300, "Label", displayList, { initName: "frame" }),
+        component: createTemplateComponent(width, height, "Label", displayList, { initName: "frame" }),
         summary: `Add WindowFrame recipe ${input.name.trim()}`,
     });
 }
@@ -681,30 +1032,49 @@ export function prepareAddWindowFrameComponent(
 export function prepareAddPopupMenuComponent(
     projectValue: unknown,
     selector: { packageId: string },
-    input: { name: string; path: string },
+    input: {
+        name: string;
+        path: string;
+        backgroundImage?: string;
+        itemImages?: ButtonStateResourceUrls;
+    },
 ): HighRiskTransactionPreparation {
     const pkg = findPackage(projectValue, selector.packageId);
     if (!pkg) return { ok: false, code: "package_not_found", message: `Package ${selector.packageId} was not found.` };
+    const bgRef = resolveTemplateResourceRef(projectValue, selector.packageId, input.backgroundImage, ["image"]);
+    if (!bgRef.ok) return bgRef;
+    const itemVisual = input.itemImages && Object.values(input.itemImages).some((value) => String(value || "").trim())
+        ? buildButtonStateDisplayNodes(projectValue, selector.packageId, 180, 24, input.itemImages, true)
+        : null;
+    if (itemVisual && !itemVisual.ok) return itemVisual;
+
     const itemId = createCopyId(pkg.resources || [], "imported_component");
     const mainId = createCopyId([...(pkg.resources || []), { id: itemId }], "imported_component");
     const font = getTemplateFont(projectValue);
     const name = input.name.trim();
+    const itemW = itemVisual ? itemVisual.width : 180;
+    const itemH = itemVisual ? itemVisual.height : 24;
+    const itemDisplayList = itemVisual
+        ? [...itemVisual.nodes, createTextTemplateNode(`n${itemVisual.nodes.length}`, "title", itemW, itemH, font.size, font.color)]
+        : [createTextTemplateNode("n0", "title", 180, 24, font.size, font.color)];
+    const menuW = bgRef.ref ? Math.max(120, bgRef.ref.width) : 180;
+    const menuH = bgRef.ref ? Math.max(80, bgRef.ref.height) : 160;
     return prepareAddComponentRecipe(projectValue, selector, [
         {
             id: itemId,
             name: `${name}_item`,
             path: input.path,
-            component: createTemplateComponent(180, 24, "Button", [
-                createTextTemplateNode("n0", "title", 180, 24, font.size, font.color),
-            ], { buttonMode: 2 }, [createButtonController()]),
+            component: createTemplateComponent(itemW, itemH, "Button", itemDisplayList, { buttonMode: 2 }, [createButtonController()]),
         },
         {
             id: mainId,
             name,
             path: input.path,
-            component: createTemplateComponent(180, 160, "", [
-                createPlainGraphTemplateNode("n0", "background", 180, 160, "#F0F0F0"),
-                createListTemplateNode("n1", "list", 180, 160, `ui://${pkg.id}${itemId}`),
+            component: createTemplateComponent(menuW, menuH, "", [
+                bgRef.ref
+                    ? createImageTemplateNode("n0", "background", menuW, menuH, bgRef.ref.resourceId)
+                    : createPlainGraphTemplateNode("n0", "background", menuW, menuH, "#F0F0F0"),
+                createListTemplateNode("n1", "list", menuW, menuH, `ui://${pkg.id}${itemId}`),
             ]),
         },
     ], `Add PopupMenu recipe ${name}`, mainId);
@@ -875,10 +1245,6 @@ function createButtonGraphTemplateNode(
         ...createDisplayTemplateNode("graph", id, name, width, height),
         touchable: false,
         locked: false,
-        minWidth: 0,
-        maxWidth: 0,
-        minHeight: 0,
-        maxHeight: 0,
         pivot: { x: 0, y: 0 },
         pivotAsAnchor: false,
         skew: { x: 0, y: 0 },
@@ -919,10 +1285,10 @@ function createButtonController(): UamControllerLike {
         homePageType: "default",
         homePage: "",
         pages: [
-            { id: "0", name: "up" },
-            { id: "1", name: "down" },
-            { id: "2", name: "over" },
-            { id: "3", name: "selectedOver" },
+            { id: "0", name: "up", remark: "" },
+            { id: "1", name: "down", remark: "" },
+            { id: "2", name: "over", remark: "" },
+            { id: "3", name: "selectedOver", remark: "" },
         ],
         actions: [],
     };

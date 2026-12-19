@@ -476,6 +476,7 @@ export function createWorkspaceExportModule(): EditorModule<FairyGuiEditorWorkbe
             const chrome = context.requireService<EditorShellChrome>(SHELL_CHROME_SERVICE);
             const toolbarButton = chrome.toolbar.getChild("tbSaveAll");
             toolbarButton.visible = true;
+            toolbarButton.tooltips = "导出工作区 ZIP";
             let inFlight: Promise<unknown> = Promise.resolve();
             const unregister = chrome.registerActions(["toolbar:exportWorkspace"], () => {
                 inFlight = session.runExclusive(async () => {

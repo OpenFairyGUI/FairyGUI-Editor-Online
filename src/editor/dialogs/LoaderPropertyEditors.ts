@@ -11,6 +11,7 @@ import {
     addInspectorLine,
     createInspectorButton,
     createInspectorTextInput,
+    openBrowserColorPicker,
 } from "../ui/EditorFormControls";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
@@ -53,9 +54,11 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     panel.getController("verticalAlign").selectedIndex = current.vAlign;
     label("frame").title = String(current.frame);
     panel.getChild("playing").asButton.selected = current.playing;
-    const colorControl = panel.getChild("color");
-    colorControl.enabled = false;
-    colorControl.asCom.getChild("n1").asGraph.color = current.color;
+    const colorControl = panel.getChild("color").asButton;
+    const colorSwatch = colorControl.getChild("n1").asGraph;
+    colorControl.enabled = true;
+    colorControl.tooltips = "点击选择颜色，或编辑右侧十六进制色值。";
+    colorSwatch.fillColor = current.color;
     const colorInput = createInspectorTextInput(
         content,
         "loaderColorInput",
@@ -65,13 +68,36 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
         current.color,
         true,
     );
+    let disposeColorPicker: (() => void) | null = null;
+    colorInput.on(Laya.Event.INPUT, options.eventOwner, () => {
+        const value = colorInput.text.trim();
+        if (/^#[0-9a-f]{6}$/i.test(value)) colorSwatch.fillColor = value;
+    });
+    colorControl.onClick(options.eventOwner, () => {
+        disposeColorPicker?.();
+        const raw = colorInput.text.trim();
+        const alphaSuffix = /^#[0-9a-f]{8}$/i.test(raw) ? raw.slice(7) : "";
+        const initialHex = /^#[0-9a-f]{6}/i.test(raw) ? raw.slice(0, 7) : "#ffffff";
+        const dispose = openBrowserColorPicker({
+            initialColor: initialHex,
+            ariaLabel: "Loader color",
+            onInput: (nextColor) => {
+                colorSwatch.fillColor = nextColor;
+                colorInput.text = `${nextColor}${alphaSuffix}`;
+            },
+            onClose: () => {
+                if (disposeColorPicker === dispose) disposeColorPicker = null;
+            },
+        });
+        disposeColorPicker = dispose;
+    });
     const fillMethod = panel.getChild("fillMethod").asComboBox;
     fillMethod.items = ["None", "Horizontal", "Vertical", "Radial 90", "Radial 180", "Radial 360"];
     fillMethod.selectedIndex = current.fillMethod;
     const fillOrigin = panel.getChild("fillOrigin").asComboBox;
     const fillClockwise = panel.getChild("fillClockwise").asButton;
     fillClockwise.selected = current.fillClockwise;
-    label("fillAmount").title = String(current.fillAmount);
+    label("fillAmount").title = String(current.fillMethod === 0 ? 100 : current.fillAmount * 100);
     const configureOrigin = (selectedIndex: number): void => {
         const method = fillMethod.selectedIndex;
         fillOrigin.items = method === 1
@@ -93,9 +119,16 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     useResize.name = "loaderUseResize";
     useResize.title = "Use resize";
     useResize.selected = current.useResize;
-    useResize.setXY(105, 360);
+    useResize.setXY(20, 360);
     useResize.setSize(120, 20);
     content.addChild(useResize);
+    const showErrorSign = fgui.UIPackage.createObject("Basic", "Checkbox").asButton;
+    showErrorSign.name = "loaderShowErrorSign";
+    showErrorSign.title = "Show error sign";
+    showErrorSign.selected = current.showErrorSign;
+    showErrorSign.setXY(150, 360);
+    showErrorSign.setSize(140, 20);
+    content.addChild(showErrorSign);
     addInspectorLine(content, "loaderCommonBoundary", "Scale and filter are edited in Common Properties.", 20, 388, 270, "#8ccf7e");
 
     const applyButton = createInspectorButton(content, "loaderPropertiesApply", "Apply", 20, 418, 80);
@@ -111,21 +144,24 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     content.setChildIndex(closeButton, content.numChildren - 1);
 
     const readProperties = (): LoaderEditableProperties | null => {
+        const method = fillMethod.selectedIndex;
+        const amountPercent = Number(label("fillAmount").title.trim());
         const properties: LoaderEditableProperties = {
             url: label("url").title.trim(),
             fill: fill.selectedIndex,
             shrinkOnly: panel.getChild("shrinkOnly").asButton.selected,
             autoSize: panel.getChild("autoSize").asButton.selected,
             useResize: useResize.selected,
+            showErrorSign: showErrorSign.selected,
             align: panel.getController("align").selectedIndex,
             vAlign: panel.getController("verticalAlign").selectedIndex,
             frame: Number(label("frame").title.trim()),
             playing: panel.getChild("playing").asButton.selected,
             color: colorInput.text.trim(),
-            fillMethod: fillMethod.selectedIndex,
-            fillOrigin: fillOrigin.selectedIndex,
-            fillClockwise: fillClockwise.selected,
-            fillAmount: Number(label("fillAmount").title.trim()),
+            fillMethod: method,
+            fillOrigin: method === 0 ? 0 : fillOrigin.selectedIndex,
+            fillClockwise: method === 0 || fillClockwise.selected,
+            fillAmount: method === 0 ? 1 : amountPercent / 100,
             clearOnPublish: panel.getChild("clearOnPublish").asButton.selected,
         };
         if (
@@ -137,9 +173,9 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
             || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(properties.color)
             || properties.fillMethod < 0
             || properties.fillOrigin < 0
-            || !Number.isFinite(properties.fillAmount)
-            || properties.fillAmount < 0
-            || properties.fillAmount > 100
+            || !Number.isFinite(amountPercent)
+            || amountPercent < 0
+            || amountPercent > 100
         ) {
             options.setStatus("Loader fill, alignment, frame, color, or fill amount is invalid.");
             return null;
@@ -176,6 +212,8 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
         }
     };
     const cleanup = (): void => {
+        disposeColorPicker?.();
+        disposeColorPicker = null;
         if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
     };
     dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);

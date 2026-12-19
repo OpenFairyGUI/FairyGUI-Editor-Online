@@ -25,8 +25,17 @@ const report = JSON.parse(await readFile(
 const baseline = report.uamProject;
 const owner = { packageId: "rbw1tv9t", componentResourceId: "kcy10" };
 const selectors = ["n8", "n10"].map((displayNodeId) => ({ ...owner, displayNodeId }));
-const { prepareAdjustDisplayNodeDepth, prepareRenameDisplayNode, prepareReplaceDisplayNodes } = await importTypeScriptModule(
+const {
+    prepareAdjustDisplayNodeDepth,
+    prepareGroupDisplayNodes,
+    prepareMoveDisplayNode,
+    prepareRenameDisplayNode,
+    prepareReplaceDisplayNodes,
+} = await importTypeScriptModule(
     "src/editor/commands/HighRiskAuthoringTransactions.ts",
+);
+const { filterLibraryListEntries } = await importTypeScriptModule(
+    "src/editor/ui/LibraryController.ts",
 );
 const { applyUamTransaction } = await import(pathToFileURL(path.resolve(
     process.argv[2] ?? "assets/resources/editor/runtime/openfairygui-backend-browser.js",
@@ -99,7 +108,7 @@ const resourceNode = resourceProject.packages.find((pkg) => pkg.id === owner.pac
     .find((node) => node.id === "n12");
 assert.equal(resourceNode.kind, "image");
 assert.equal(resourceNode.resource.resourceId, "thi7g");
-assert.equal(resourceNode.resource.packageId, undefined);
+assert.equal(resourceNode.resource.packageId, owner.packageId);
 
 const groupedBaseline = structuredClone(baseline);
 groupedBaseline.packages.find((pkg) => pkg.id === owner.packageId).resources
@@ -127,6 +136,85 @@ assert.deepEqual(
     ["nested-group", "root-member"],
 );
 assert.deepEqual(getDesktopGroupScopeNodeIds(groupNodes, []), groupNodes.map((node) => node.id));
+
+// Pillar B: Hierarchy drag into/out of GGroup + Loader/cycle rejection + Library dual-column folder filter
+const groupedPrep = prepareGroupDisplayNodes(baseline, [
+    { ...owner, displayNodeId: "n8" },
+    { ...owner, displayNodeId: "n9" },
+]);
+assert.equal(groupedPrep.ok, true, JSON.stringify(groupedPrep));
+const projectWithGroup = applyUamTransaction(structuredClone(baseline), groupedPrep.transaction.operations);
+const createdGroupId = groupedPrep.transaction.operation.node.id;
+const movedIntoGroup = prepareMoveDisplayNode(
+    projectWithGroup,
+    { ...owner, displayNodeId: "n12" },
+    owner.componentResourceId,
+    5,
+    createdGroupId,
+);
+assert.equal(movedIntoGroup.ok, true, JSON.stringify(movedIntoGroup));
+const afterGroupIn = applyUamTransaction(structuredClone(projectWithGroup), movedIntoGroup.transaction.operations);
+const getNodeById = (project, id) => project.packages.find((pkg) => pkg.id === owner.packageId).resources
+    .find((resource) => resource.id === owner.componentResourceId).component.displayList
+    .find((node) => node.id === id);
+assert.equal(getNodeById(afterGroupIn, "n12").group, createdGroupId);
+const afterGroupUndo = applyUamTransaction(afterGroupIn, movedIntoGroup.transaction.inverseOperations);
+assert.equal(getNodeById(afterGroupUndo, "n12").group, "");
+
+const movedOutOfGroup = prepareMoveDisplayNode(
+    afterGroupIn,
+    { ...owner, displayNodeId: "n12" },
+    owner.componentResourceId,
+    0,
+    "",
+);
+assert.equal(movedOutOfGroup.ok, true, JSON.stringify(movedOutOfGroup));
+const afterGroupOut = applyUamTransaction(structuredClone(afterGroupIn), movedOutOfGroup.transaction.operations);
+assert.equal(getNodeById(afterGroupOut, "n12").group, "");
+assert.equal(displayIds(afterGroupOut)[0], "n12");
+
+const cyclicGroupMove = prepareMoveDisplayNode(
+    projectWithGroup,
+    { ...owner, displayNodeId: createdGroupId },
+    owner.componentResourceId,
+    0,
+    createdGroupId,
+);
+assert.equal(cyclicGroupMove.ok, false);
+assert.equal(cyclicGroupMove.code, "display_node_group_cycle");
+
+const loaderProject = structuredClone(projectWithGroup);
+getNodeById(loaderProject, "n12").kind = "loader";
+const loaderGroupMove = prepareMoveDisplayNode(
+    loaderProject,
+    { ...owner, displayNodeId: "n12" },
+    owner.componentResourceId,
+    5,
+    createdGroupId,
+);
+assert.equal(loaderGroupMove.ok, false);
+assert.equal(loaderGroupMove.code, "display_node_group_unsupported");
+
+const libraryPkg = {
+    folders: [
+        { branch: "", path: "/images/" },
+        { branch: "", path: "/images/icons/" },
+        { branch: "", path: "/buttons/" },
+    ],
+    resources: [
+        { id: "r1", path: "/", branch: "" },
+        { id: "r2", path: "/images/", branch: "" },
+        { id: "r3", path: "/images/icons/", branch: "" },
+    ],
+};
+assert.deepEqual(
+    filterLibraryListEntries(libraryPkg, "", null).resources.map((r) => r.id),
+    ["r1", "r2", "r3"],
+    "Package-level Library list must show all branch-matching resources when no folder filter is active.",
+);
+const imagesView = filterLibraryListEntries(libraryPkg, "", "/images/");
+assert.deepEqual(imagesView.folders.map((f) => f.path), ["/images/icons/"]);
+assert.deepEqual(imagesView.resources.map((r) => r.id), ["r2"]);
 
 console.log(JSON.stringify({
     ok: true,

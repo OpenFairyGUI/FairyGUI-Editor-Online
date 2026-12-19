@@ -69,6 +69,7 @@ export function prepareAddPrimitiveDisplayNode(
     selector: EditorComponentSelector,
     kind: PrimitiveDisplayNodeKind,
     position: { x: number; y: number },
+    targetGroupId = "",
 ): HighRiskTransactionPreparation {
     const component = findComponent(projectValue, selector);
     if (!component) {
@@ -82,6 +83,23 @@ export function prepareAddPrimitiveDisplayNode(
         return { ok: false, code: "invalid_placement_position", message: "Choose a finite canvas position." };
     }
     const displayList = component.displayList || [];
+    if (targetGroupId) {
+        const targetGroup = displayList.find((candidate) => candidate.id === targetGroupId);
+        if (!targetGroup || targetGroup.kind !== "group") {
+            return {
+                ok: false,
+                code: "target_group_not_found",
+                message: `Group ${targetGroupId} is not in the target component.`,
+            };
+        }
+        if (kind === "loader" || kind === "loader3D") {
+            return {
+                ok: false,
+                code: "group_member_unsupported",
+                message: "Loader and Loader3D nodes cannot be added inside a group; exit the group first.",
+            };
+        }
+    }
     const id = createCopyId(displayList, `${kind}_node`);
     const textKind = kind === "text" || kind === "richText" || kind === "textInput";
     const common = {
@@ -103,6 +121,7 @@ export function prepareAddPrimitiveDisplayNode(
                                 ? { width: 200, height: 160 }
                                 : { width: 100, height: 100 },
         ...createDefaultUamDisplayNodeBase(),
+        group: targetGroupId,
     };
     let node: UamDisplayNodeLike & Record<string, unknown>;
     if (textKind) {
@@ -125,13 +144,9 @@ export function prepareAddPrimitiveDisplayNode(
         node = {
             ...common,
             locked: false,
-            minWidth: 0,
-            maxWidth: 0,
-            minHeight: 0,
-            maxHeight: 0,
             pivot: { x: 0, y: 0 },
             pivotAsAnchor: false,
-            group: "",
+            group: targetGroupId,
             skew: { x: 0, y: 0 },
             graphType: 1,
             lineSize: 1,
@@ -146,7 +161,7 @@ export function prepareAddPrimitiveDisplayNode(
     } else if (kind === "list") {
         node = {
             ...common,
-            group: "",
+            group: targetGroupId,
             layout: 0,
             align: 0,
             vAlign: 0,
@@ -162,6 +177,7 @@ export function prepareAddPrimitiveDisplayNode(
             src: "",
             overflow: 0,
             scrollType: 1,
+            scrollBarDisplay: 0,
             scrollBarFlags: 0,
             scrollBarMargin: { top: 0, bottom: 0, left: 0, right: 0 },
             vtScrollBarRes: "",
@@ -190,6 +206,7 @@ export function prepareAddPrimitiveDisplayNode(
             shrinkOnly: false,
             autoSize: false,
             useResize: false,
+            showErrorSign: false,
             align: 0,
             vAlign: 0,
             frame: 0,
@@ -198,7 +215,7 @@ export function prepareAddPrimitiveDisplayNode(
             fillMethod: 0,
             fillOrigin: 0,
             fillClockwise: true,
-            fillAmount: 100,
+            fillAmount: 1,
             clearOnPublish: false,
         };
     } else {
@@ -216,6 +233,7 @@ export function prepareAddPrimitiveDisplayNode(
             frame: 0,
             loop: true,
             color: "#FFFFFF",
+            clearOnPublish: false,
         };
     }
     return {
@@ -243,6 +261,7 @@ export function preparePlaceResourceDisplayNode(
     selector: EditorComponentSelector,
     resourceSelector: EditorResourceSelector,
     position: { x: number; y: number },
+    targetGroupId = "",
 ): HighRiskTransactionPreparation {
     const targetPackage = findPackage(projectValue, selector.packageId);
     const component = findComponent(projectValue, selector);
@@ -277,8 +296,19 @@ export function preparePlaceResourceDisplayNode(
     }
 
     const displayList = component.displayList || [];
+    if (targetGroupId) {
+        const targetGroup = displayList.find((candidate) => candidate.id === targetGroupId);
+        if (!targetGroup || targetGroup.kind !== "group") {
+            return {
+                ok: false,
+                code: "target_group_not_found",
+                message: `Group ${targetGroupId} is not in the target component.`,
+            };
+        }
+    }
     const size = resource.kind === "component" ? resource.component?.size : resource.dimensions;
     const node: UamDisplayNodeLike & Record<string, unknown> = {
+        ...createDefaultUamDisplayNodeBase(),
         kind: resource.kind,
         id: createCopyId(displayList, `${resource.id}_node`),
         name: createCopyName(displayList, resource.name || resource.id),
@@ -287,14 +317,7 @@ export function preparePlaceResourceDisplayNode(
             width: Math.max(1, Math.round(Number(size?.width || 64))),
             height: Math.max(1, Math.round(Number(size?.height || 64))),
         },
-        visible: true,
-        touchable: true,
-        grayed: false,
-        alpha: 1,
-        rotation: 0,
-        customData: "",
-        relations: [],
-        gears: [],
+        group: targetGroupId,
         resource: resource.kind === "component" || resource.kind === "movieClip"
             ? {
                 packageId: resourceSelector.packageId === selector.packageId
@@ -303,10 +326,16 @@ export function preparePlaceResourceDisplayNode(
                 resourceId: resource.id,
             }
             : { resourceId: resource.id },
+        ...(resource.kind === "image" ? {
+            color: "#FFFFFF",
+            flip: 0,
+            fillMethod: 0,
+            fillOrigin: 0,
+            fillClockwise: true,
+            fillAmount: 1,
+        } : {}),
         ...(resource.kind === "movieClip" ? {
             fileName: "",
-            filter: "",
-            filterData: "",
             playing: true,
             frame: 0,
             color: "#FFFFFF",
@@ -459,6 +488,7 @@ export function preparePasteDisplayNodes(
     projectValue: unknown,
     selector: EditorComponentSelector,
     clipboard: DisplayNodeClipboard,
+    targetGroupId = "",
 ): HighRiskTransactionPreparation {
     const targetPackage = findPackage(projectValue, selector.packageId);
     const component = findComponent(projectValue, selector);
@@ -471,6 +501,16 @@ export function preparePasteDisplayNodes(
     }
     if (clipboard.nodes.length === 0) {
         return { ok: false, code: "clipboard_empty", message: "The display-node clipboard is empty." };
+    }
+    if (targetGroupId) {
+        const targetGroup = (component.displayList || []).find((candidate) => candidate.id === targetGroupId);
+        if (!targetGroup || targetGroup.kind !== "group") {
+            return {
+                ok: false,
+                code: "target_group_not_found",
+                message: `Group ${targetGroupId} is not in the target component.`,
+            };
+        }
     }
 
     const sourceNodes = clipboard.nodes.map((value) => cloneJson(value) as UamDisplayNodeLike);
@@ -560,7 +600,18 @@ export function preparePasteDisplayNodes(
     ]));
     for (const [index, copy] of copies.entries()) {
         const source = dependencyPlan.nodes[index];
-        if (source.group && copiedIds.has(source.group)) copy.group = copiedIds.get(source.group);
+        if (source.group && copiedIds.has(source.group)) {
+            copy.group = copiedIds.get(source.group);
+        } else if (targetGroupId) {
+            if (copy.kind === "loader" || copy.kind === "loader3D") {
+                return {
+                    ok: false,
+                    code: "group_member_unsupported",
+                    message: "Loader and Loader3D nodes cannot be pasted inside a group; exit the group first.",
+                };
+            }
+            copy.group = targetGroupId;
+        }
         copy.relations = (source.relations || []).map((relation) => ({
             ...relation,
             ...(relation.targetNodeId && copiedIds.has(relation.targetNodeId)
@@ -729,9 +780,11 @@ export function prepareReplaceDisplayNodes(
         for (const key of commonKeys) {
             if (key in source) (replacement as Record<string, unknown>)[key] = cloneJson(source[key]);
         }
-        if (templateNode.kind !== "loader3D") {
+        if (templateNode.kind !== "loader3D" && templateNode.kind !== "group") {
             if ("pivot" in source) replacement.pivot = cloneJson(source.pivot);
-            if ("pivotAsAnchor" in source) replacement.pivotAsAnchor = source.pivotAsAnchor;
+            if (templateNode.kind !== "movieClip" && "pivotAsAnchor" in source) {
+                replacement.pivotAsAnchor = source.pivotAsAnchor;
+            }
         }
         if (templateNode.kind !== "loader" && templateNode.kind !== "loader3D" && "group" in source) {
             replacement.group = String(source.group || "");
@@ -824,6 +877,7 @@ export function prepareGroupDisplayNodes(
     const displayList = selection.component.displayList || [];
     const groupId = createCopyId(displayList, "group");
     const groupNode = {
+        ...createDefaultUamDisplayNodeBase(),
         kind: "group",
         id: groupId,
         name: createCopyName(displayList, "Group"),
@@ -839,16 +893,7 @@ export function prepareGroupDisplayNodes(
                 Number(node?.position?.y || 0) + Number(node?.size?.height || 0)
             ))) - Math.min(...selection.entries.map(({ node }) => Number(node?.position?.y || 0))),
         },
-        visible: true,
-        touchable: true,
-        grayed: false,
-        alpha: 1,
-        rotation: 0,
-        customData: "",
         group: [...parentGroups][0],
-        relations: [],
-        gears: [],
-        locked: false,
         layout: 0,
         lineGap: 0,
         columnGap: 0,
@@ -1124,11 +1169,51 @@ export function prepareDetachDisplayNodes(
     };
 }
 
+function validateDisplayNodeGroupMembership(
+    component: UamComponentLike,
+    node: UamDisplayNodeLike,
+    targetGroupId: string,
+): HighRiskTransactionPreparation | null {
+    if (!targetGroupId) return null;
+    if (node.kind === "loader" || node.kind === "loader3D") {
+        return {
+            ok: false,
+            code: "display_node_group_unsupported",
+            message: `${node.kind} does not support group membership.`,
+        };
+    }
+    const byId = new Map((component.displayList || []).map((item) => [String(item.id || ""), item]));
+    const targetGroup = byId.get(targetGroupId);
+    if (!targetGroup || targetGroup.kind !== "group") {
+        return {
+            ok: false,
+            code: "target_group_not_found",
+            message: `Group ${targetGroupId} was not found in the target component.`,
+        };
+    }
+    let cursor = targetGroupId;
+    const visited = new Set<string>();
+    while (cursor) {
+        if (cursor === node.id) {
+            return {
+                ok: false,
+                code: "display_node_group_cycle",
+                message: "Cannot move a group inside itself or its descendants.",
+            };
+        }
+        if (visited.has(cursor)) break;
+        visited.add(cursor);
+        cursor = String(byId.get(cursor)?.group || "");
+    }
+    return null;
+}
+
 export function prepareMoveDisplayNode(
     projectValue: unknown,
     selector: EditorDisplayNodeSelector,
     targetComponentResourceId: string,
     targetIndex: number,
+    targetGroupId?: string,
 ): HighRiskTransactionPreparation {
     const sourceComponent = findComponent(projectValue, selector);
     const sourceIndex = sourceComponent?.displayList?.findIndex((item) => item.id === selector.displayNodeId) ?? -1;
@@ -1159,7 +1244,16 @@ export function prepareMoveDisplayNode(
     if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex > maxIndex) {
         return { ok: false, code: "invalid_display_node_index", message: `Target index must be an integer from 0 to ${maxIndex}.` };
     }
-    if (targetIsSource && targetIndex === sourceIndex) {
+    const originalGroupId = String(node.group || "");
+    const nextGroupId = targetGroupId !== undefined
+        ? targetGroupId.trim()
+        : (targetIsSource ? originalGroupId : "");
+    const groupChanged = targetIsSource && nextGroupId !== originalGroupId;
+    if (targetGroupId !== undefined) {
+        const groupValidation = validateDisplayNodeGroupMembership(targetComponent, node, nextGroupId);
+        if (groupValidation) return groupValidation;
+    }
+    if (targetIsSource && targetIndex === sourceIndex && !groupChanged) {
         return { ok: false, code: "display_node_index_unchanged", message: "Display node is already at that index." };
     }
     if (!targetIsSource && targetComponent.displayList?.some((item) => item.id === node.id)) {
@@ -1171,6 +1265,9 @@ export function prepareMoveDisplayNode(
         componentResourceId: selector.componentResourceId,
     };
     const copiedNode = cloneJson(node);
+    if (targetGroupId !== undefined || !targetIsSource) {
+        copiedNode.group = nextGroupId;
+    }
     return {
         ok: true,
         transaction: {
