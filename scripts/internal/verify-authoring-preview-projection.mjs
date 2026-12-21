@@ -80,13 +80,19 @@ assert.equal(plan({
     opId: "component-custom-props",
     kind: "setDisplayNodeProps",
     selector,
-    props: { componentCustomPropertyValues: [{ target: "title", propertyId: 0, value: "Apply" }] },
+    props: { propertyOverrides: [{ target: "title", propertyId: 0, value: "Apply" }] },
 }).runtimeStatus, "publish-required");
 assert.equal(plan({
     opId: "component-controller-page",
     kind: "setDisplayNodeProps",
     selector,
-    props: { componentControllerPageOverrides: [{ controllerName: "state", pageId: "1" }] },
+    props: { controllerOverrides: "state,1" },
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "component-page-controller",
+    kind: "setDisplayNodeProps",
+    selector,
+    props: { pageController: "pager" },
 }).runtimeStatus, "publish-required");
 assert.equal(plan({
     opId: "detach",

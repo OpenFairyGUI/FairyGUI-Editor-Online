@@ -5,6 +5,7 @@ import type {
     ComponentInstanceEditableProperties,
     ComponentCustomPropertyDefinition,
     ComponentCustomPropertyValue,
+    ComponentPropertyOverride,
     ComponentControllerPageOverride,
     ImageEditableProperties,
     ListEditableProperties,
@@ -150,10 +151,13 @@ export interface ProjectSnapshotDisplayNode {
     listProperties?: ListEditableProperties | TreeEditableProperties;
     componentInstanceProperties?: ComponentInstanceEditableProperties;
     componentInstancePropertiesExplicit?: boolean;
+    propertyOverrides?: ComponentPropertyOverride[];
     componentCustomPropertyValues?: ComponentCustomPropertyValue[];
     componentCustomPropertyValuesExplicit?: boolean;
+    controllerOverrides?: string;
     componentControllerPageOverrides?: ComponentControllerPageOverride[];
     componentControllerPageOverridesExplicit?: boolean;
+    pageController?: string;
     group: string;
     gearCount: number;
     relationCount: number;

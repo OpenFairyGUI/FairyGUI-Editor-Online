@@ -1,5 +1,6 @@
 import {
     DISPLAY_NODE_BLEND_MODES,
+    type ComponentControllerPageOverride,
     type DisplayNodeEditableProps,
     type EditorCommandError,
     type EditorCommandNodeState,
@@ -8,6 +9,40 @@ import {
     type SetDisplayNodePropsCommand,
     type SetDisplayNodePropsOperation,
 } from "../model/EditorCommand";
+
+const PAGE_CONTROLLER_SNAPSHOT_TYPES = new Set([
+    "GComponent",
+    "GButton",
+    "GLabel",
+    "GComboBox",
+    "GProgressBar",
+    "GSlider",
+    "GScrollBar",
+]);
+
+function parseControllerOverridesPairs(value: string): ComponentControllerPageOverride[] | null {
+    if (value === "") return [];
+    const parts = value.split(",");
+    if (parts.length % 2 !== 0) return null;
+    const seen = new Set<string>();
+    const pairs: ComponentControllerPageOverride[] = [];
+    for (let index = 0; index < parts.length; index += 2) {
+        const controllerName = parts[index]!;
+        const pageId = parts[index + 1]!;
+        if (
+            !controllerName
+            || !pageId
+            || controllerName.trim() !== controllerName
+            || pageId.trim() !== pageId
+            || seen.has(controllerName)
+        ) {
+            return null;
+        }
+        seen.add(controllerName);
+        pairs.push({ controllerName, pageId });
+    }
+    return pairs;
+}
 import type {
     EditorProjectSnapshot,
     ProjectSnapshotComponent,
@@ -390,15 +425,20 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
     if (command.props.textInputProperties !== undefined) {
         const properties = command.props.textInputProperties;
         if (
-            !Number.isInteger(properties.maxLength)
+            typeof properties.promptText !== "string"
+            || typeof properties.restrict !== "string"
+            || typeof properties.password !== "boolean"
+            || !Number.isInteger(properties.maxLength)
             || properties.maxLength < 0
+            || properties.maxLength > 2147483647
             || !Number.isInteger(properties.keyboardType)
             || properties.keyboardType < 0
+            || properties.keyboardType > 2147483647
         ) {
             return {
                 code: "invalid_text_input_properties",
                 field: "textInputProperties",
-                message: "Text input max length or keyboard type is invalid.",
+                message: "Text input properties are invalid.",
             };
         }
     }
@@ -680,41 +720,48 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
             };
         }
     }
-    if (command.props.componentCustomPropertyValues !== undefined && command.props.componentCustomPropertyValues !== null) {
+    if (command.props.propertyOverrides !== undefined) {
         const keys = new Set<string>();
-        const valid = command.props.componentCustomPropertyValues.every((property) => {
-            const key = `${property.target}\0${property.propertyId}`;
-            if (
-                !property.target
-                || (property.propertyId !== 0 && property.propertyId !== 1)
-                || typeof property.value !== "string"
-                || keys.has(key)
-            ) return false;
-            keys.add(key);
-            return true;
-        });
+        const valid = Array.isArray(command.props.propertyOverrides)
+            && command.props.propertyOverrides.every((property) => {
+                const key = `${property.target}\0${property.propertyId}`;
+                if (
+                    typeof property.target !== "string"
+                    || !property.target
+                    || !Number.isInteger(property.propertyId)
+                    || property.propertyId < 0
+                    || typeof property.value !== "string"
+                    || keys.has(key)
+                ) return false;
+                keys.add(key);
+                return true;
+            });
         if (!valid) {
             return {
-                code: "invalid_component_custom_property_values",
-                field: "componentCustomPropertyValues",
-                message: "Component custom property values must be unique valid Text or Icon overrides.",
+                code: "invalid_property_overrides",
+                field: "propertyOverrides",
+                message: "Component property overrides must contain unique (target, propertyId) entries with a non-empty target, non-negative integer propertyId, and string value.",
             };
         }
     }
-    if (command.props.componentControllerPageOverrides !== undefined && command.props.componentControllerPageOverrides !== null) {
-        const names = new Set<string>();
-        const valid = command.props.componentControllerPageOverrides.every((override) => {
-            if (!override.controllerName || !override.pageId || names.has(override.controllerName)) return false;
-            names.add(override.controllerName);
-            return true;
-        });
-        if (!valid) {
+    if (command.props.controllerOverrides !== undefined) {
+        if (
+            typeof command.props.controllerOverrides !== "string"
+            || parseControllerOverridesPairs(command.props.controllerOverrides) === null
+        ) {
             return {
-                code: "invalid_component_controller_page_overrides",
-                field: "componentControllerPageOverrides",
-                message: "Component controller page overrides must contain unique non-empty controller/page pairs.",
+                code: "invalid_controller_overrides",
+                field: "controllerOverrides",
+                message: "Component controller overrides must be empty or comma-separated unique controllerName,pageId pairs.",
             };
         }
+    }
+    if (command.props.pageController !== undefined && typeof command.props.pageController !== "string") {
+        return {
+            code: "invalid_page_controller",
+            field: "pageController",
+            message: "Display node pageController must be a string.",
+        };
     }
     if (command.props.group !== undefined && typeof command.props.group !== "string") {
         return {
@@ -748,6 +795,13 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
             code: "unsupported_text_target",
             field: "text",
             message: "Text, font, font size, and color edits are only enabled for text display nodes.",
+        };
+    }
+    if (command.props.textInputProperties !== undefined && node.type !== "GTextInput") {
+        return {
+            code: "unsupported_text_input_target",
+            field: "textInputProperties",
+            message: "Text input properties are only enabled for GTextInput display nodes.",
         };
     }
     if (command.props.imageProperties !== undefined && node.type !== "GImage") {
@@ -822,23 +876,33 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
         }
     }
     if (
-        command.props.componentCustomPropertyValues !== undefined
+        command.props.propertyOverrides !== undefined
         && node.type !== "GComponent"
     ) {
         return {
-            code: "unsupported_component_custom_property_target",
-            field: "componentCustomPropertyValues",
-            message: "Component custom property values are only supported on component instances.",
+            code: "unsupported_property_overrides_target",
+            field: "propertyOverrides",
+            message: "Component property overrides are only supported on component instances.",
         };
     }
     if (
-        command.props.componentControllerPageOverrides !== undefined
+        command.props.controllerOverrides !== undefined
         && node.type !== "GComponent"
     ) {
         return {
-            code: "unsupported_component_controller_page_override_target",
-            field: "componentControllerPageOverrides",
-            message: "Component controller page overrides are only supported on component instances.",
+            code: "unsupported_controller_overrides_target",
+            field: "controllerOverrides",
+            message: "Component controller overrides are only supported on component instances.",
+        };
+    }
+    if (
+        command.props.pageController !== undefined
+        && !PAGE_CONTROLLER_SNAPSHOT_TYPES.has(node.type)
+    ) {
+        return {
+            code: "unsupported_page_controller_target",
+            field: "pageController",
+            message: "Page controller is only supported on component and component-derived control display nodes.",
         };
     }
     if (command.props.group !== undefined && (node.type === "GLoader" || node.type === "GLoader3D")) {
@@ -968,23 +1032,38 @@ export function applyDisplayNodeProps(node: ProjectSnapshotDisplayNode, props: D
             node.componentInstancePropertiesExplicit = true;
         }
     }
-    if (props.componentCustomPropertyValues !== undefined) {
-        if (props.componentCustomPropertyValues === null) {
+    if (props.propertyOverrides !== undefined) {
+        if (props.propertyOverrides.length === 0) {
+            node.propertyOverrides = undefined;
             node.componentCustomPropertyValues = undefined;
             node.componentCustomPropertyValuesExplicit = false;
         } else {
-            node.componentCustomPropertyValues = structuredClone(props.componentCustomPropertyValues);
-            node.componentCustomPropertyValuesExplicit = true;
+            node.propertyOverrides = structuredClone(props.propertyOverrides);
+            const customValues = props.propertyOverrides
+                .filter((entry) => entry.propertyId === 0 || entry.propertyId === 1)
+                .map((entry) => ({
+                    target: entry.target,
+                    propertyId: entry.propertyId as 0 | 1,
+                    value: entry.value,
+                }));
+            node.componentCustomPropertyValues = customValues.length > 0 ? customValues : undefined;
+            node.componentCustomPropertyValuesExplicit = customValues.length > 0;
         }
     }
-    if (props.componentControllerPageOverrides !== undefined) {
-        if (props.componentControllerPageOverrides === null) {
+    if (props.controllerOverrides !== undefined) {
+        if (props.controllerOverrides === "") {
+            node.controllerOverrides = undefined;
             node.componentControllerPageOverrides = undefined;
             node.componentControllerPageOverridesExplicit = false;
         } else {
-            node.componentControllerPageOverrides = structuredClone(props.componentControllerPageOverrides);
-            node.componentControllerPageOverridesExplicit = true;
+            node.controllerOverrides = props.controllerOverrides;
+            const parsed = parseControllerOverridesPairs(props.controllerOverrides) || [];
+            node.componentControllerPageOverrides = parsed.length > 0 ? parsed : undefined;
+            node.componentControllerPageOverridesExplicit = parsed.length > 0;
         }
+    }
+    if (props.pageController !== undefined) {
+        node.pageController = props.pageController || undefined;
     }
     if (props.group !== undefined) node.group = props.group;
 }
@@ -1049,15 +1128,16 @@ export function createInverseDisplayNodeProps(
             ? structuredClone(before.componentInstanceProperties!)
             : null;
     }
-    if (edited.componentCustomPropertyValues !== undefined) {
-        inverse.componentCustomPropertyValues = before.componentCustomPropertyValuesExplicit
-            ? structuredClone(before.componentCustomPropertyValues!)
-            : null;
+    if (edited.propertyOverrides !== undefined) {
+        inverse.propertyOverrides = before.propertyOverrides
+            ? structuredClone(before.propertyOverrides)
+            : [];
     }
-    if (edited.componentControllerPageOverrides !== undefined) {
-        inverse.componentControllerPageOverrides = before.componentControllerPageOverridesExplicit
-            ? structuredClone(before.componentControllerPageOverrides!)
-            : null;
+    if (edited.controllerOverrides !== undefined) {
+        inverse.controllerOverrides = before.controllerOverrides ?? "";
+    }
+    if (edited.pageController !== undefined) {
+        inverse.pageController = before.pageController ?? "";
     }
     if (edited.group !== undefined) inverse.group = before.group;
     return inverse;
@@ -1164,17 +1244,22 @@ export function snapshotDisplayNode(node: ProjectSnapshotDisplayNode): EditorCom
                 componentInstancePropertiesExplicit: node.componentInstancePropertiesExplicit === true,
             }
             : {}),
-        ...(node.componentCustomPropertyValues
-            ? {
-                componentCustomPropertyValues: structuredClone(node.componentCustomPropertyValues),
-                componentCustomPropertyValuesExplicit: node.componentCustomPropertyValuesExplicit === true,
-            }
-            : {}),
-        ...(node.componentControllerPageOverrides
-            ? {
-                componentControllerPageOverrides: structuredClone(node.componentControllerPageOverrides),
-                componentControllerPageOverridesExplicit: node.componentControllerPageOverridesExplicit === true,
-            }
+        ...((node.propertyOverrides && node.propertyOverrides.length > 0)
+            ? { propertyOverrides: structuredClone(node.propertyOverrides) }
+            : (node.componentCustomPropertyValuesExplicit && node.componentCustomPropertyValues?.length)
+                ? { propertyOverrides: structuredClone(node.componentCustomPropertyValues) }
+                : {}),
+        ...(node.controllerOverrides
+            ? { controllerOverrides: node.controllerOverrides }
+            : (node.componentControllerPageOverridesExplicit && node.componentControllerPageOverrides?.length)
+                ? {
+                    controllerOverrides: node.componentControllerPageOverrides
+                        .map((entry) => `${entry.controllerName},${entry.pageId}`)
+                        .join(","),
+                }
+                : {}),
+        ...(node.pageController
+            ? { pageController: node.pageController }
             : {}),
         group: node.group,
     };

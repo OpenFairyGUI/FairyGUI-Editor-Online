@@ -37,6 +37,7 @@ import {
     missingResource,
 } from "./AuthoringTransactionSupport";
 import { readListProperties, readLoaderProperties, readTextProperties } from "./DisplayListTransactions";
+import { CONTAINER_SIZE_RELATION_TYPES } from "../runtime/RelationTypeMapping";
 
 export function readComponentProperties(component: UamComponentLike): ComponentEditableProperties {
     const properties = component.properties;
@@ -1201,10 +1202,11 @@ function createDisplayTemplateNode(
 }
 
 function createRootSizeRelations(): Array<{ targetNodeId: string; type: number; usePercent: boolean }> {
-    return [
-        { targetNodeId: "", type: 14, usePercent: false },
-        { targetNodeId: "", type: 15, usePercent: false },
-    ];
+    return CONTAINER_SIZE_RELATION_TYPES.map((type) => ({
+        targetNodeId: "",
+        type,
+        usePercent: false,
+    }));
 }
 
 function createTextTemplateNode(
@@ -1453,6 +1455,129 @@ export function prepareSetComponentProperties(
                 kind: "setComponentProps",
                 selector,
                 props: { size: currentSize, properties: cloneJson(currentProperties) },
+            },
+        },
+    };
+}
+
+export function prepareSetComponentRelations(
+    projectValue: unknown,
+    selector: EditorComponentSelector,
+    relations: ReadonlyArray<{ targetNodeId: string; type: number; usePercent: boolean }>,
+): HighRiskTransactionPreparation {
+    const resource = findResource(projectValue, {
+        packageId: selector.packageId,
+        resourceId: selector.componentResourceId,
+    });
+    if (!resource || resource.kind !== "component" || !resource.component) {
+        return { ok: false, code: "component_not_found", message: "The selected resource is not a component." };
+    }
+    const childIds = new Set(
+        (resource.component.displayList || [])
+            .map((node) => String(node.id || ""))
+            .filter(Boolean),
+    );
+    const seen = new Set<string>();
+    const normalized: Array<{ targetNodeId: string; type: number; usePercent: boolean }> = [];
+    for (const relation of relations) {
+        if (typeof relation.targetNodeId !== "string" || !relation.targetNodeId || !childIds.has(relation.targetNodeId)) {
+            return {
+                ok: false,
+                code: "invalid_component_relation_target",
+                message: `Component root relation target "${String(relation.targetNodeId || "")}" must be a display node inside the component.`,
+            };
+        }
+        if (
+            !Number.isInteger(relation.type)
+            || relation.type < 0
+            || relation.type > 24
+            || typeof relation.usePercent !== "boolean"
+        ) {
+            return {
+                ok: false,
+                code: "invalid_component_relation",
+                message: "Component root relation must contain a valid relation type (0..24) and boolean usePercent.",
+            };
+        }
+        const key = `${relation.targetNodeId}\0${relation.type}`;
+        if (seen.has(key)) {
+            return {
+                ok: false,
+                code: "duplicate_component_relation",
+                message: "Component root relations cannot contain duplicate target/type pairs.",
+            };
+        }
+        seen.add(key);
+        normalized.push({
+            targetNodeId: relation.targetNodeId,
+            type: relation.type,
+            usePercent: relation.usePercent,
+        });
+    }
+    const currentRelations = (resource.component.relations || [])
+        .filter((relation) => typeof relation.targetNodeId === "string" && relation.targetNodeId.length > 0)
+        .map((relation) => ({
+            targetNodeId: String(relation.targetNodeId),
+            type: Number(relation.type),
+            usePercent: Boolean(relation.usePercent),
+        }));
+    if (JSON.stringify(currentRelations) === JSON.stringify(normalized)) {
+        return { ok: false, code: "component_relations_unchanged", message: "Component root relations are unchanged." };
+    }
+    return {
+        ok: true,
+        transaction: {
+            summary: `Update component relations for ${resource.name || resource.id || selector.componentResourceId}`,
+            operation: {
+                opId: createOpId("set-component-relations"),
+                kind: "setComponentProps",
+                selector,
+                props: { relations: normalized },
+            },
+            inverseOperation: {
+                opId: createOpId("set-component-relations-undo"),
+                kind: "setComponentProps",
+                selector,
+                props: { relations: currentRelations },
+            },
+        },
+    };
+}
+
+export function prepareSetComponentCustomData(
+    projectValue: unknown,
+    selector: EditorComponentSelector,
+    customData: string,
+): HighRiskTransactionPreparation {
+    const resource = findResource(projectValue, {
+        packageId: selector.packageId,
+        resourceId: selector.componentResourceId,
+    });
+    if (!resource || resource.kind !== "component" || !resource.component) {
+        return { ok: false, code: "component_not_found", message: "The selected resource is not a component." };
+    }
+    if (typeof customData !== "string") {
+        return { ok: false, code: "invalid_component_custom_data", message: "Component customData must be a string." };
+    }
+    const currentCustomData = String(resource.component.customData ?? "");
+    if (currentCustomData === customData) {
+        return { ok: false, code: "component_custom_data_unchanged", message: "Component customData is unchanged." };
+    }
+    return {
+        ok: true,
+        transaction: {
+            summary: `Update component customData for ${resource.name || resource.id || selector.componentResourceId}`,
+            operation: {
+                opId: createOpId("set-component-custom-data"),
+                kind: "setComponentProps",
+                selector,
+                props: { customData },
+            },
+            inverseOperation: {
+                opId: createOpId("set-component-custom-data-undo"),
+                kind: "setComponentProps",
+                selector,
+                props: { customData: currentCustomData },
             },
         },
     };

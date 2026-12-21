@@ -9,7 +9,7 @@ import { resolveAuthoringProjectPath, resolveOpenFairyGuiModuleRoot } from "../p
 const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 assert.equal(
     JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version,
-    "0.11.0",
+    "0.12.0",
 );
 const { parseJta } = await import(pathToFileURL(path.join(moduleRoot, "core/dist/index.js")).href);
 

@@ -2479,6 +2479,21 @@ assert(projectSettingsEditorSource.includes("const settingsLifecycle = bindModal
 assert(projectSettingsEditorSource.includes("const stringsLifecycle = bindModalDialogLifecycle(dialog,"), "StringsFunctionDialog must bind modal Esc/cleanup lifecycle.");
 assert(browserPluginDialogSource.includes("browserPluginStatusBox"), "BrowserPluginDialog must place status/empty description above footer action buttons.");
 assert(resourceHealthDialogSource.includes("syncEntryCheckboxes"), "ResourceHealthDialog must clip long row titles before right checkbox and sync checkbox selection.");
+assert(inspectorInlinePanelsSource.includes("openNativeRelationTypePopup("), "Inline RelationPropsPanel must open native RelationTypePopup directly without wrapping in a modal ConfirmDialog.");
+assert(inspectorInlinePanelsSource.includes("openNativeMarginPropsPopup("), "Inline ComPropsPanel and ListPropsPanel must open native MarginPropsPanel popup with margin and clipSoftness.");
+assert(inspectorInlinePanelsSource.includes("openNativeScrollPropsPopup("), "Inline ComPropsPanel and ListPropsPanel must open native ScrollPropsPanel popup when overflow is scroll.");
+assert(inspectorInlinePanelsSource.includes("buildSelectObjectPanel("), "Inline inspector must provide native Builder/SelectObjectPanel for object picking.");
+assert(inspectorInlinePanelsSource.includes("configureChildObjectInput("), "Inline mask, hitTestSource, and sibling relation target controls must use native Builder/ChildObjectInput.");
+assert(!inspectorInlinePanelsSource.includes("inlineComponentMask"), "ComPropsPanel must not replace native mask ChildObjectInput with a fake ComboBox.");
+assert(!inspectorInlinePanelsSource.includes("inlineComponentHitTest"), "ComPropsPanel must not replace native hitTestSource ChildObjectInput with a fake ComboBox.");
+assert(!inspectorInlinePanelsSource.includes("activeTargetMenu"), "RelationPropsPanel must use native object picking instead of a target PopupMenu.");
+assert(inspectorInlinePanelsSource.includes("CONTAINER_SIZE_RELATION_TYPES"), "Inline RelationPropsPanel sizeRelation quick button must use canonical UAM [14, 15] types.");
+assert(inspectorInlinePanelsSource.includes("CONTAINER_CENTER_RELATION_TYPES"), "Inline RelationPropsPanel centerRelation quick button must use canonical UAM [3, 10] types.");
+assert(inspectorInlinePanelsSource.includes("buildInlineComponentRelationPanel"), "Inspector must expose editable component-level relations matching native ComRelation panel.");
+assert(inspectorInlinePanelsSource.includes("componentRoot: true"), "Editable ComRelation panel must open native RelationTypePopup2.");
+assert(inspectorModuleSource.includes("prepareSetComponentRelations("), "EditorInspector must route component root relation edits through OpenFairyGUI 0.12.0 prepareSetComponentRelations.");
+assert(runtimePreviewSource.includes("setObjectPickMode("), "RuntimePreviewController must support object pick mode for native SelectObjectPanel canvas picking.");
+assert(editorShellSource.includes("data-fairy-editor-object-picker"), "EditorShell must coordinate objectPickSession and expose data-fairy-editor-object-picker diagnostics.");
 
 console.log(JSON.stringify({
     ok: true,

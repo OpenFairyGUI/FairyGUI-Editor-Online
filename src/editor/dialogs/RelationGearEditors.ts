@@ -12,6 +12,11 @@ import {
 import type { EditorDisplayNodeSelector } from "../model/EditorCommand";
 import type { ProjectSnapshotDisplayNode } from "../model/ProjectSnapshot";
 import { createDefaultCustomEasePath } from "../model/TimelinePathData";
+import {
+    CONTAINER_CENTER_RELATION_TYPES,
+    CONTAINER_SIZE_RELATION_TYPES,
+    formatRelationSummaryZh,
+} from "../runtime/RelationTypeMapping";
 import { showTimelinePathEditor } from "../TimelinePathEditor";
 import {
     addDialogBackground,
@@ -25,6 +30,11 @@ import {
     disposeGObject,
     disposePopupMenu,
 } from "../ui/EditorFormControls";
+import {
+    layoutRelationPropsItemRow,
+    openNativeRelationTypePopup,
+    type NativeRelationTypePopupHandle,
+} from "../ui/InspectorInlinePanels";
 
 export type RelationGearEditorContext = {
     selector: EditorDisplayNodeSelector | null;
@@ -38,32 +48,6 @@ export type RelationGearEditorContext = {
     eventOwner: object;
 };
 
-const DESKTOP_RELATION_LABELS = [
-    "Left → Left",
-    "Left → Center",
-    "Left → Right",
-    "Center",
-    "Right → Left",
-    "Right → Center",
-    "Right → Right",
-    "Left ext → Left",
-    "Left ext → Right",
-    "Right ext → Left",
-    "Right ext → Right",
-    "Width",
-    "Top → Top",
-    "Top → Middle",
-    "Top → Bottom",
-    "Middle",
-    "Bottom → Top",
-    "Bottom → Middle",
-    "Bottom → Bottom",
-    "Top ext → Top",
-    "Top ext → Bottom",
-    "Bottom ext → Top",
-    "Bottom ext → Bottom",
-    "Height",
-] as const;
 const DESKTOP_GEAR_KINDS = [
     "display", "display2", "xy", "size", "look", "color", "animation", "text", "icon", "fontSize",
 ] as const;
@@ -164,28 +148,14 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     cancel.setXY(268, 392);
     cancel.setSize(86, 22);
 
-    let typePopup: fgui.GComponent | null = null;
+    let typePopup: NativeRelationTypePopupHandle | null = null;
     let targetMenu: fgui.PopupMenu | null = null;
     const relationsForTarget = (targetNodeId: string) => (
         draftRelations.filter((relation) => relation.targetNodeId === targetNodeId)
     );
     const relationSummary = (targetNodeId: string) => (
-        relationsForTarget(targetNodeId)
-            .map((relation) => `${DESKTOP_RELATION_LABELS[relation.type]}${relation.usePercent ? " %" : ""}`)
-            .join(", ") || "(none)"
+        formatRelationSummaryZh(relationsForTarget(targetNodeId))
     );
-    const setRelation = (targetNodeId: string, type: number, usePercent: boolean): void => {
-        const index = draftRelations.findIndex((relation) => (
-            relation.targetNodeId === targetNodeId && relation.type === type
-        ));
-        if (index >= 0 && draftRelations[index].usePercent === usePercent) {
-            draftRelations.splice(index, 1);
-        } else if (index >= 0) {
-            draftRelations[index] = { targetNodeId, type, usePercent };
-        } else {
-            draftRelations.push({ targetNodeId, type, usePercent });
-        }
-    };
     const replaceTargetRelations = (
         targetNodeId: string,
         replacements: Array<{ type: number; usePercent: boolean }>,
@@ -204,8 +174,7 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
         setActiveDialog: options.setActiveDialog,
         onDispose: () => {
             if (typePopup) {
-                fgui.GRoot.inst.hidePopup(typePopup);
-                typePopup.dispose();
+                typePopup.close(false);
                 typePopup = null;
             }
             disposePopupMenu(targetMenu);
@@ -218,57 +187,39 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     };
     const showTypes = (targetNodeId: string, anchor: fgui.GObject): void => {
         if (typePopup) {
-            fgui.GRoot.inst.hidePopup(typePopup);
-            typePopup.dispose();
+            typePopup.close(false);
+            typePopup = null;
         }
-        const popup = fgui.UIPackage.createObject("Builder", "RelationTypePopup").asCom;
-        popup.name = "desktopRelationTypePopup";
-        typePopup = popup;
-        const syncPopup = (): void => {
-            const active = new Map(
-                relationsForTarget(targetNodeId).map((relation) => [relation.type, relation.usePercent]),
-            );
-            for (let type = 0; type < DESKTOP_RELATION_LABELS.length; type += 1) {
-                const relationLabel = popup.getChild(String(type));
-                if (!relationLabel) continue;
-                const titleButton = relationLabel.asCom.getChild("title").asButton;
-                const percentButton = relationLabel.asCom.getChild("percent").asButton;
-                titleButton.selected = active.get(type) === false;
-                percentButton.selected = active.get(type) === true;
-            }
-        };
-        for (let type = 0; type < DESKTOP_RELATION_LABELS.length; type += 1) {
-            const relationLabel = popup.getChild(String(type));
-            if (!relationLabel) continue;
-            const titleButton = relationLabel.asCom.getChild("title").asButton;
-            const percentButton = relationLabel.asCom.getChild("percent").asButton;
-            titleButton.onClick(options.eventOwner, () => {
-                setRelation(targetNodeId, type, false);
+        const handle = openNativeRelationTypePopup({
+            anchor,
+            eventOwner: options.eventOwner,
+            initialRelations: relationsForTarget(targetNodeId),
+            onDraftChange: (next) => {
+                replaceTargetRelations(targetNodeId, next);
                 anchor.asLabel.title = relationSummary(targetNodeId);
-                syncPopup();
-            });
-            percentButton.onClick(options.eventOwner, () => {
-                setRelation(targetNodeId, type, true);
-                anchor.asLabel.title = relationSummary(targetNodeId);
-                syncPopup();
-            });
-        }
-        popup.getChild("finish").onClick(options.eventOwner, () => fgui.GRoot.inst.hidePopup(popup));
-        syncPopup();
-        fgui.GRoot.inst.showPopup(popup, anchor);
+            },
+            onCommit: (next) => {
+                if (typePopup === handle) typePopup = null;
+                replaceTargetRelations(targetNodeId, next);
+                renderRows();
+            },
+        });
+        typePopup = handle;
     };
     const renderRows = (): void => {
         list.removeChildren(0, -1, true);
         for (const targetNodeId of draftTargets) {
             const row = fgui.UIPackage.createObject("Builder", "RelationPropsItem").asCom;
             row.name = `desktopRelationTarget_${targetNodeId || "container"}`;
+            layoutRelationPropsItemRow(row, list.width);
             row.getController("c1").selectedIndex = targetNodeId ? 0 : 1;
-            row.getController("valid").selectedIndex = 1;
+            row.getController("valid").selectedIndex = relationsForTarget(targetNodeId).length > 0 ? 1 : 0;
             const targetInput = row.getChild("target").asCom;
             if (targetNodeId) {
                 const target = targetById.get(targetNodeId);
                 targetInput.asLabel.title = target ? `${target.name} (${target.id})` : targetNodeId;
                 targetInput.getController("c1").selectedIndex = 0;
+                targetInput.getController("hideClear").selectedIndex = 1;
             }
             const relationButton = row.getChild("relations");
             relationButton.asLabel.title = relationSummary(targetNodeId);
@@ -279,18 +230,18 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
                 renderRows();
             });
             row.getChild("sizeRelation").onClick(options.eventOwner, () => {
-                replaceTargetRelations("", [
-                    { type: 11, usePercent: false },
-                    { type: 23, usePercent: false },
-                ]);
-                relationButton.asLabel.title = relationSummary("");
+                replaceTargetRelations(
+                    "",
+                    CONTAINER_SIZE_RELATION_TYPES.map((type) => ({ type, usePercent: false })),
+                );
+                renderRows();
             });
             row.getChild("centerRelation").onClick(options.eventOwner, () => {
-                replaceTargetRelations("", [
-                    { type: 3, usePercent: false },
-                    { type: 15, usePercent: false },
-                ]);
-                relationButton.asLabel.title = relationSummary("");
+                replaceTargetRelations(
+                    "",
+                    CONTAINER_CENTER_RELATION_TYPES.map((type) => ({ type, usePercent: false })),
+                );
+                renderRows();
             });
             list.addChild(row);
         }

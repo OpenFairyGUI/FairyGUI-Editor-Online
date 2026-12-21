@@ -401,19 +401,37 @@ function mapDisplayNode(
     const componentInstanceProperties = node.kind === "component"
         ? mapComponentInstanceProperties(node.instanceProperties, inferredExtensionType)
         : undefined;
+    const rawAllPropertyOverrides = node.kind === "component" && Array.isArray(node.propertyOverrides)
+        ? node.propertyOverrides
+            .filter((entry) => (
+                entry
+                && typeof entry.target === "string"
+                && entry.target.length > 0
+                && Number.isInteger(entry.propertyId)
+                && (entry.propertyId as number) >= 0
+            ))
+            .map((entry) => ({
+                target: String(entry.target),
+                propertyId: Number(entry.propertyId),
+                value: String(entry.value ?? ""),
+            }))
+        : null;
     const rawPropertyOverrides = node.kind === "component"
-        ? (Array.isArray(node.propertyOverrides)
-            ? node.propertyOverrides
-                .filter((entry) => entry && typeof entry.target === "string" && (entry.propertyId === 0 || entry.propertyId === 1))
+        ? (rawAllPropertyOverrides
+            ? rawAllPropertyOverrides
+                .filter((entry) => entry.propertyId === 0 || entry.propertyId === 1)
                 .map((entry) => ({
-                    target: String(entry.target),
+                    target: entry.target,
                     propertyId: entry.propertyId as 0 | 1,
-                    value: String(entry.value ?? ""),
+                    value: entry.value,
                 }))
             : Array.isArray(node.customPropertyValues)
                 ? node.customPropertyValues.map((property) => ({ ...property }))
                 : null)
         : null;
+    const rawControllerOverridesString = node.kind === "component" && typeof node.controllerOverrides === "string"
+        ? node.controllerOverrides
+        : "";
     const rawControllerPageOverrides = node.kind === "component"
         ? (typeof node.controllerOverrides === "string"
             ? parseControllerOverridesString(node.controllerOverrides)
@@ -421,6 +439,9 @@ function mapDisplayNode(
                 ? node.controllerPageOverrides.map((override) => ({ ...override }))
                 : null)
         : null;
+    const rawPageController = PAGE_CONTROLLER_UAM_NODE_KINDS.has(node.kind || "") && typeof node.pageController === "string"
+        ? node.pageController
+        : "";
     return {
         id: String(node.id || ""),
         name: String(node.name || node.id || ""),
@@ -479,17 +500,26 @@ function mapDisplayNode(
         ...(componentInstanceProperties
             ? { componentInstancePropertiesExplicit: Boolean(node.instanceProperties) }
             : {}),
+        ...(node.kind === "component" && rawAllPropertyOverrides?.length
+            ? { propertyOverrides: rawAllPropertyOverrides }
+            : {}),
         ...(node.kind === "component" && rawPropertyOverrides?.length
             ? { componentCustomPropertyValues: rawPropertyOverrides }
             : {}),
         ...(node.kind === "component"
             ? { componentCustomPropertyValuesExplicit: Boolean(rawPropertyOverrides?.length) }
             : {}),
+        ...(rawControllerOverridesString
+            ? { controllerOverrides: rawControllerOverridesString }
+            : {}),
         ...(node.kind === "component" && rawControllerPageOverrides?.length
             ? { componentControllerPageOverrides: rawControllerPageOverrides }
             : {}),
         ...(node.kind === "component"
             ? { componentControllerPageOverridesExplicit: Boolean(rawControllerPageOverrides?.length) }
+            : {}),
+        ...(rawPageController
+            ? { pageController: rawPageController }
             : {}),
         group: String(node.group || ""),
         gearCount: node.gears?.length || 0,
@@ -665,6 +695,16 @@ function mapDisplayNodeType(kind: string | undefined): string {
 function toNumber(value: unknown, fallback: number): number {
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
+
+const PAGE_CONTROLLER_UAM_NODE_KINDS = new Set([
+    "component",
+    "button",
+    "label",
+    "comboBox",
+    "progressBar",
+    "slider",
+    "scrollBar",
+]);
 
 function parseControllerOverridesString(raw: string): ComponentControllerPageOverride[] {
     const tokens = raw.split(",").map((token) => token.trim());

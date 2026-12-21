@@ -49,7 +49,7 @@ for (const [kind, size] of [
     if (kind === "textInput") {
         const snapshot = createProjectSnapshotFromUamProject(applied, {
             projectPath: "verification",
-            openfairyguiVersion: "0.11.0",
+            openfairyguiVersion: "0.12.0",
             reader: "browser-uam-session",
         });
         const child = snapshot.packages
@@ -148,8 +148,8 @@ for (const kind of ["text", "richText"]) {
     assert.equal(normalizedProperties.leading, 9);
     if (kind === "richText") {
         assert.equal("demoText" in normalizedProperties, false);
-        assert.equal("templateVarsEnabled" in normalizedProperties, false);
-        assert.equal("faceDilate" in normalizedProperties, false);
+        assert.equal(normalizedProperties.templateVarsEnabled, true);
+        assert.equal(normalizedProperties.faceDilate, 1);
     }
     assert.doesNotThrow(() => applyUamTransaction(structuredClone(baseline), normalized));
 }

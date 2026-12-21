@@ -30,10 +30,13 @@ import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
 import { fairyGuiColorToRgbHex } from "../runtime/FairyGuiColor";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
+import type { ObjectPickCandidate, ObjectPickRequest } from "../runtime/RelationTypeMapping";
 import type { EditorNumericInput, EditorTextInput } from "./EditorUiExtensions";
 import {
     buildInlineComponentInstancePanel,
     buildInlineComponentPanels,
+    buildInlineComponentRelationPanel,
+    buildInlineDisplayPageControllerPanel,
     buildInlineGearPanel,
     buildInlineGraphPanel,
     buildInlineGroupPanel,
@@ -44,7 +47,11 @@ import {
     buildInlineMovieClipPanel,
     buildInlineRelationPanel,
     buildInlineTextInputPanel,
+    buildSelectObjectPanel,
+    layoutRelationPropsItemRow,
+    layoutSelectObjectPanel,
     type InlineComponentInstanceEditorFields,
+    type InlineDisplayPageControllerFields,
     type InlineGraphEditorFields,
     type InlineGroupEditorFields,
     type InlineImageEditorFields,
@@ -53,6 +60,7 @@ import {
     type InlineLoaderEditorFields,
     type InlineMovieClipEditorFields,
     type InlineTextInputEditorFields,
+    type SelectObjectPanelHandle,
 } from "./InspectorInlinePanels";
 
 const INSPECTOR_LINE_HEIGHT = 18;
@@ -77,6 +85,7 @@ export type InspectorPanelAction =
     | "component:properties"
     | "component:extension"
     | "component:customProperties"
+    | "project:scrollSettings"
     | "resourceFolder:atlas"
     | "display:relations"
     | "display:gears";
@@ -139,6 +148,7 @@ type InspectorPanelFields = {
     listEditor: InlineListEditorFields | null;
     textInputEditor: InlineTextInputEditorFields | null;
     componentInstanceEditor: InlineComponentInstanceEditorFields | null;
+    pageControllerEditor: InlineDisplayPageControllerFields | null;
 };
 
 type CommandEditorOptions = {
@@ -152,8 +162,13 @@ type CommandEditorOptions = {
     gearCount: number;
     actionsEnabled: boolean;
     quickPresets?: ProjectQuickPresets;
+    pendingRelationTargetIds?: readonly string[];
     onCommitRelations?: (relations: DisplayNodeRelationModel["relations"]) => void;
     onCommitGears?: (gears: TypedGearModel[]) => void;
+    onPickObject?: (request: ObjectPickRequest) => void;
+    onAddPendingRelationTarget?: (targetId: string) => void;
+    onRemovePendingRelationTarget?: (targetId: string) => void;
+    onReplacePendingRelationTarget?: (previousTargetId: string, nextTargetId: string) => void;
 };
 
 type ComponentEditorOptions = {
@@ -161,10 +176,16 @@ type ComponentEditorOptions = {
     selectedPackageId?: string;
     quickPresets?: ProjectQuickPresets;
     componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+    pendingRelationTargetIds?: readonly string[];
     onCommitComponent?: (
         size: { width: number; height: number },
         properties: ComponentEditableProperties,
     ) => void;
+    onCommitComponentRelations?: (relations: DisplayNodeRelationModel["relations"]) => void;
+    onPickObject?: (request: ObjectPickRequest) => void;
+    onAddPendingRelationTarget?: (targetId: string) => void;
+    onRemovePendingRelationTarget?: (targetId: string) => void;
+    onReplacePendingRelationTarget?: (previousTargetId: string, nextTargetId: string) => void;
 };
 
 type MultiSelectionEditorOptions = {
@@ -213,6 +234,7 @@ function createFields(): InspectorPanelFields {
         listEditor: null,
         textInputEditor: null,
         componentInstanceEditor: null,
+        pageControllerEditor: null,
     };
 }
 
@@ -284,6 +306,7 @@ export class InspectorCommandPanel {
     private textFontSizeMenu: fgui.PopupMenu | null = null;
     private textColorPresetMenu: fgui.PopupMenu | null = null;
     private pivotPresetPopup: fgui.GComponent | null = null;
+    private selectObjectHandle: SelectObjectPanelHandle | null = null;
     private readonly sectionPanels = new Set<fgui.GComponent>();
     private readonly inlineDisposers: Array<() => void> = [];
 
@@ -305,6 +328,7 @@ export class InspectorCommandPanel {
         disposePopupMenu(this.textColorPresetMenu);
         this.textColorPresetMenu = null;
         this.disposePivotPresetPopup();
+        this.selectObjectHandle = null;
         for (const panel of this.sectionPanels) {
             if (!panel.parent) panel.dispose();
         }
@@ -327,6 +351,34 @@ export class InspectorCommandPanel {
         panel.setSize(lineWidth, Math.max(30, 10 + details.length * INSPECTOR_LINE_HEIGHT));
         this.appendLinesTo(panel, details);
         this.appendSection("Summary", title, panel, lineWidth);
+    }
+
+    renderObjectPicker(options: {
+        label: string;
+        candidate: ObjectPickCandidate | null;
+        hint?: string;
+        onConfirm: () => void;
+        onCancel: () => void;
+    }): void {
+        this.clear();
+        this.list.removeChildren(0, -1, true);
+        const lineWidth = Math.max(120, this.list.width - 16);
+        const built = buildSelectObjectPanel({
+            candidate: options.candidate,
+            hint: options.hint,
+            lineWidth,
+            eventOwner: this,
+            onConfirm: options.onConfirm,
+            onCancel: options.onCancel,
+        });
+        this.selectObjectHandle = built.editor;
+        this.inlineDisposers.push(...built.disposers);
+        this.appendSection("SelectObject", `选择对象 · ${options.label}`, built.panel, lineWidth);
+        this.setDebugAttribute("data-fairy-editor-inspector-sections", "pickObject");
+    }
+
+    updateObjectPickerCandidate(candidate: ObjectPickCandidate | null, hint?: string): void {
+        this.selectObjectHandle?.updateCandidate(candidate, hint);
     }
 
     appendFolderAtlasProperty(atlas: string, editable: boolean): void {
@@ -377,6 +429,8 @@ export class InspectorCommandPanel {
                 onCommitComponent: options.onCommitComponent,
                 onOpenFullComponentDialog: () => this.emit("component:properties"),
                 onOpenCustomProperties: () => this.emit("component:customProperties"),
+                onOpenGlobalScrollSettings: () => this.emit("project:scrollSettings"),
+                onPickObject: options.onPickObject,
                 quickPresets: options.quickPresets,
                 componentExtensions: options.componentExtensions,
             })
@@ -384,6 +438,9 @@ export class InspectorCommandPanel {
         if (inlineBuilt) {
             this.inlineDisposers.push(...inlineBuilt.disposers);
             this.appendSection("ComponentProperties", "组件属性", inlineBuilt.propsPanel, lineWidth);
+            if (inlineBuilt.pagePanel) {
+                this.appendSection("ComponentPage", "分页控制", inlineBuilt.pagePanel, lineWidth);
+            }
             if (EDITABLE_EXTENSION_TYPES.has(inlineBuilt.extensionType)) {
                 this.appendSection(
                     "ComponentExtension",
@@ -399,8 +456,41 @@ export class InspectorCommandPanel {
                     lineWidth,
                 );
             }
+            const componentRelationBuilt = options?.workingProject && options.selectedPackageId && options.onCommitComponentRelations
+                ? buildInlineComponentRelationPanel({
+                    workingProject: options.workingProject,
+                    selector: {
+                        packageId: options.selectedPackageId,
+                        componentResourceId: component.id,
+                    },
+                    editable,
+                    lineWidth,
+                    eventOwner: this,
+                    pendingTargetIds: options.pendingRelationTargetIds,
+                    onCommitRelations: options.onCommitComponentRelations,
+                    onPickObject: options.onPickObject,
+                    onAddPendingTarget: options.onAddPendingRelationTarget,
+                    onRemovePendingTarget: options.onRemovePendingRelationTarget,
+                    onReplacePendingTarget: options.onReplacePendingRelationTarget,
+                })
+                : null;
+            if (componentRelationBuilt) {
+                this.inlineDisposers.push(...componentRelationBuilt.disposers);
+                this.appendSection("ComponentRelation", "关联", componentRelationBuilt.panel, lineWidth);
+            }
             this.appendSection("ComponentDesign", "设计图", inlineBuilt.designPanel, lineWidth);
             this.appendSection("ComponentEtc", "其他", inlineBuilt.etcPanel, lineWidth);
+            this.setDebugAttribute(
+                "data-fairy-editor-inspector-sections",
+                [
+                    "comBasic",
+                    inlineBuilt.pagePanel ? "comPage" : "",
+                    EDITABLE_EXTENSION_TYPES.has(inlineBuilt.extensionType) ? "comExtension" : "",
+                    componentRelationBuilt ? "comRelation" : "",
+                    "designImage",
+                    "comEtc",
+                ].filter(Boolean).join(","),
+            );
             return;
         }
         this.appendActionSection(
@@ -485,6 +575,8 @@ export class InspectorCommandPanel {
                 || child.name === "commandProgressBarInstancePanel"
                 || child.name === "commandComboBoxInstancePanel"
                 || child.name === "commandComponentPropsPanel"
+                || child.name === "commandComponentPagePanel"
+                || child.name === "commandDisplayPageControllerPanel"
                 || child.name === "commandComponentDesignPanel"
                 || child.name === "commandComponentEtcPanel"
                 || child.name === "commandRelationPanel"
@@ -492,25 +584,30 @@ export class InspectorCommandPanel {
                 || child.name === "commandEffectPanel"
                 || child.name === "commandOtherPanel"
                 || child.name === "multiSelectionPanel"
+                || child.name === "selectObjectPanel"
             ) {
+                if (child.name === "selectObjectPanel") {
+                    layoutSelectObjectPanel(child.asCom, lineWidth);
+                    return;
+                }
                 child.setSize(lineWidth, child.height);
                 if (child.name === "inspectorInfoPanel") {
                     const title = child.asCom.getChild("title");
                     title?.setSize(Math.max(40, lineWidth - (title?.x || 0) - 6), title.height);
                 } else if (child.name === "commandComponentPropsPanel") {
                     const targetWidth = Math.max(80, lineWidth - 118);
-                    child.asCom.getChild("inlineComponentMask")?.setSize(targetWidth, 20);
-                    child.asCom.getChild("inlineComponentHitTest")?.setSize(targetWidth, 20);
+                    child.asCom.getChild("mask")?.setSize(targetWidth, 21);
+                    child.asCom.getChild("hitTestSource")?.setSize(targetWidth, 21);
                 } else if (child.name === "commandRelationPanel" || child.name === "commandGearPanel") {
                     const nestedList = child.asCom.getChild("list")?.asList;
                     if (nestedList) {
                         nestedList.setSize(lineWidth, nestedList.height);
                         for (let rowIndex = 0; rowIndex < nestedList.numChildren; rowIndex += 1) {
                             const row = nestedList.getChildAt(rowIndex).asCom;
-                            row.setSize(lineWidth, row.height);
                             if (child.name === "commandRelationPanel") {
-                                const relBtn = row.getChild("relations");
-                                relBtn?.setSize(Math.max(80, lineWidth - 40), relBtn.height);
+                                layoutRelationPropsItemRow(row, lineWidth);
+                            } else {
+                                row.setSize(lineWidth, row.height);
                             }
                         }
                         const addBtn = child.asCom.getChild("add");
@@ -942,6 +1039,7 @@ export class InspectorCommandPanel {
                 eventOwner: this,
                 onCommit: () => this.emit("command:apply"),
                 onOpenDetails: () => this.emit("properties:list"),
+                onOpenGlobalScrollSettings: () => this.emit("project:scrollSettings"),
             });
             this.inlineDisposers.push(...builtList.disposers);
             this.fields.listEditor = builtList.editor;
@@ -983,6 +1081,45 @@ export class InspectorCommandPanel {
             }
         }
 
+        const isPageControllerCapableNode = selectedNode.type === "GComponent"
+            || selectedNode.type === "GButton"
+            || selectedNode.type === "GLabel"
+            || selectedNode.type === "GComboBox"
+            || selectedNode.type === "GProgressBar"
+            || selectedNode.type === "GSlider"
+            || selectedNode.type === "GScrollBar";
+        if (isPageControllerCapableNode && options.workingProject && options.selectedComponent) {
+            const targetComp = selectedNode.src
+                ? findComponent(options.workingProject, {
+                    packageId: selectedNode.srcPackageId || selectedPackage.id,
+                    componentResourceId: selectedNode.src,
+                })
+                : null;
+            const targetProps = targetComp?.properties as { overflow?: number; scrollBarFlags?: number } | undefined;
+            const targetHasPageMode = Number(targetProps?.overflow ?? 0) === 2
+                && (Number(targetProps?.scrollBarFlags ?? 0) & 8) !== 0;
+            if (targetHasPageMode || Boolean(selectedNode.pageController)) {
+                const parentComp = findComponent(options.workingProject, {
+                    packageId: selectedPackage.id,
+                    componentResourceId: options.selectedComponent.id,
+                });
+                const parentControllerNames = (parentComp?.controllers || [])
+                    .map((ctrl) => String(ctrl.name || ""))
+                    .filter(Boolean);
+                const builtPageController = buildInlineDisplayPageControllerPanel({
+                    currentPageController: selectedNode.pageController || "",
+                    controllerNames: parentControllerNames,
+                    editable: liveSession,
+                    lineWidth,
+                    eventOwner: this,
+                    onCommit: () => this.emit("command:apply"),
+                });
+                this.inlineDisposers.push(...builtPageController.disposers);
+                this.fields.pageControllerEditor = builtPageController.editor;
+                this.appendSection("ComponentPage", "分页控制", builtPageController.panel, lineWidth);
+            }
+        }
+
         if (componentCustomPropertiesEditable) {
             this.appendActionSection("Custom", "自定义属性", "组件属性值", "编辑…", "properties:componentCustomValues", liveSession, lineWidth);
         }
@@ -1012,22 +1149,30 @@ export class InspectorCommandPanel {
             this.appendActionSection("Gear", "齿轮", `${gearCount} 个齿轮`, "编辑…", "display:gears", actionsEnabled && liveSession, lineWidth);
         }
 
-        const inlineRelationBuilt = options.workingProject && nodeSelector && options.onCommitRelations
-            ? buildInlineRelationPanel({
-                workingProject: options.workingProject,
-                selector: nodeSelector,
-                editable: actionsEnabled && liveSession,
-                lineWidth,
-                eventOwner: this,
-                onCommitRelations: options.onCommitRelations,
-                onOpenRelationDialog: () => this.emit("display:relations"),
-            })
-            : null;
-        if (inlineRelationBuilt) {
-            this.inlineDisposers.push(...inlineRelationBuilt.disposers);
-            this.appendSection("Relation", "关联", inlineRelationBuilt.panel, lineWidth);
-        } else {
-            this.appendActionSection("Relation", "关联", `${relationCount} 个关联`, "编辑…", "display:relations", actionsEnabled && liveSession, lineWidth);
+        const hideRelationsForSimpleGroup = selectedNode.type === "GGroup" && !selectedNode.groupProperties?.advanced;
+        if (!hideRelationsForSimpleGroup) {
+            const inlineRelationBuilt = options.workingProject && nodeSelector && options.onCommitRelations
+                ? buildInlineRelationPanel({
+                    workingProject: options.workingProject,
+                    selector: nodeSelector,
+                    editable: actionsEnabled && liveSession,
+                    lineWidth,
+                    eventOwner: this,
+                    pendingTargetIds: options.pendingRelationTargetIds,
+                    onCommitRelations: options.onCommitRelations,
+                    onPickObject: options.onPickObject,
+                    onAddPendingTarget: options.onAddPendingRelationTarget,
+                    onRemovePendingTarget: options.onRemovePendingRelationTarget,
+                    onReplacePendingTarget: options.onReplacePendingRelationTarget,
+                    onOpenRelationDialog: () => this.emit("display:relations"),
+                })
+                : null;
+            if (inlineRelationBuilt) {
+                this.inlineDisposers.push(...inlineRelationBuilt.disposers);
+                this.appendSection("Relation", "关联", inlineRelationBuilt.panel, lineWidth);
+            } else {
+                this.appendActionSection("Relation", "关联", `${relationCount} 个关联`, "编辑…", "display:relations", actionsEnabled && liveSession, lineWidth);
+            }
         }
 
         if (!groupEditable) {
@@ -1160,12 +1305,6 @@ export class InspectorCommandPanel {
             "align", "btnAlignCenter", "btnAlignRight", "verticalAlign", "btnAlignMiddle", "btnAlignBottom",
         ]) setEditable(panel.getChild(name));
         setEditable(panel.getChild("varsEnabled"));
-        if (selectedNode.type === "GRichTextField") {
-            const varsEnabled = panel.getChild("varsEnabled");
-            varsEnabled.touchable = false;
-            varsEnabled.grayed = true;
-            varsEnabled.tooltips = "富文本节点不支持模板变量。";
-        }
 
         const color = fairyGuiColorToRgbHex(selectedNode.color, "#000000");
         const colorButton = panel.getChild("color").asButton;

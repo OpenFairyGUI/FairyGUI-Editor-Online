@@ -348,8 +348,8 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     clearOnPublish.enabled = true;
     clearOnPublish.tooltips = "发布时清除文本";
     const varsEnabled = check("varsEnabled");
-    varsEnabled.enabled = isPlainText;
-    if (!isPlainText) varsEnabled.tooltips = "Template variables are only persisted for plain text nodes.";
+    varsEnabled.enabled = true;
+    varsEnabled.tooltips = "启用模板变量";
     panel.getChild("inputEdit").visible = false;
     const fontControl = panel.getChild("font").asCom;
     let fontMenu: fgui.PopupMenu | null = null;
@@ -467,8 +467,8 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
         let inputProperties: TextInputEditableProperties | null = null;
         if (currentInputProperties && inputPanel) {
             const maxLength = Number(inputPanel.getChild("maxLength").asLabel.title.trim());
-            if (!Number.isInteger(maxLength) || maxLength < 0) {
-                options.setStatus("Text input maximum length must be a non-negative integer.");
+            if (!Number.isInteger(maxLength) || maxLength < 0 || maxLength > 2147483647) {
+                options.setStatus("Text input maximum length must be a non-negative 32-bit integer.");
                 return null;
             }
             inputProperties = {
@@ -492,9 +492,7 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
             autoSize: autoSize.selectedIndex,
             singleLine: check("singleLine").selected,
             autoClearText: clearOnPublish.selected,
-            templateVarsEnabled: isPlainText
-                ? check("varsEnabled").selected
-                : currentProperties.templateVarsEnabled,
+            templateVarsEnabled: check("varsEnabled").selected,
             ubbEnabled: check("ubbEnabled").selected,
             underline: check("underline").selected,
             italic: check("italic").selected,

@@ -129,8 +129,9 @@ export function planAuthoringPreviewProjection(
                 || operation.props.loader3DProperties
                 || operation.props.listProperties
                 || operation.props.componentInstanceProperties !== undefined
-                || operation.props.componentCustomPropertyValues !== undefined
-                || operation.props.componentControllerPageOverrides !== undefined
+                || operation.props.propertyOverrides !== undefined
+                || operation.props.controllerOverrides !== undefined
+                || operation.props.pageController !== undefined
             )
         ) {
             runtimeStatus = "publish-required";

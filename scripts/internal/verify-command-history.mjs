@@ -332,29 +332,36 @@ assert.equal(customPropertyAdapter.applySetDisplayNodeProps({
     kind: "setDisplayNodeProps",
     selector,
     props: {
-        componentCustomPropertyValues: [{
+        propertyOverrides: [{
             target: "title",
             propertyId: 0,
             value: "Apply",
         }],
-        componentControllerPageOverrides: [{
-            controllerName: "state",
-            pageId: "1",
-        }],
+        controllerOverrides: "state,1",
+        pageController: "pager",
     },
 }).ok, true);
+assert.equal(customPropertyNode.propertyOverrides?.[0]?.value, "Apply");
 assert.equal(customPropertyNode.componentCustomPropertyValues?.[0]?.value, "Apply");
 assert.equal(customPropertyNode.componentCustomPropertyValuesExplicit, true);
+assert.equal(customPropertyNode.controllerOverrides, "state,1");
 assert.equal(customPropertyNode.componentControllerPageOverrides?.[0]?.pageId, "1");
 assert.equal(customPropertyNode.componentControllerPageOverridesExplicit, true);
+assert.equal(customPropertyNode.pageController, "pager");
 assert.equal(customPropertyAdapter.undoLast().ok, true);
+assert.equal(customPropertyNode.propertyOverrides, undefined);
 assert.equal(customPropertyNode.componentCustomPropertyValues, undefined);
 assert.equal(customPropertyNode.componentCustomPropertyValuesExplicit, false);
+assert.equal(customPropertyNode.controllerOverrides, undefined);
 assert.equal(customPropertyNode.componentControllerPageOverrides, undefined);
 assert.equal(customPropertyNode.componentControllerPageOverridesExplicit, false);
+assert.equal(customPropertyNode.pageController, undefined);
 assert.equal(customPropertyAdapter.redoLast().ok, true);
+assert.equal(customPropertyNode.propertyOverrides?.[0]?.value, "Apply");
 assert.equal(customPropertyNode.componentCustomPropertyValues?.[0]?.value, "Apply");
+assert.equal(customPropertyNode.controllerOverrides, "state,1");
 assert.equal(customPropertyNode.componentControllerPageOverrides?.[0]?.pageId, "1");
+assert.equal(customPropertyNode.pageController, "pager");
 
 const groupedAdapter = new EditorCommandAdapter();
 const groupedSnapshot = createSnapshot();

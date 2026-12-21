@@ -162,6 +162,7 @@ export interface UamComponentLike {
     size?: { width?: number; height?: number };
     properties?: Partial<ComponentEditableProperties>;
     customData?: string;
+    relations?: UamRelationLike[];
     displayList?: UamDisplayNodeLike[];
     controllers?: UamControllerLike[];
     transitions?: UamTransitionLike[];

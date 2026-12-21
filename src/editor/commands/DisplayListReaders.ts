@@ -40,10 +40,10 @@ export function readTextProperties(node: UamDisplayNodeLike): TextEditableProper
         autoSize: Number(node.autoSize ?? 1),
         singleLine: Boolean(node.singleLine),
         autoClearText: Boolean(node.autoClearText),
+        templateVarsEnabled: Boolean(node.templateVarsEnabled),
+        faceDilate: Number(node.faceDilate || 0),
         ...(node.kind !== "richText" ? {
             demoText: String(node.demoText || ""),
-            templateVarsEnabled: Boolean(node.templateVarsEnabled),
-            faceDilate: Number(node.faceDilate || 0),
         } : {}),
         outlineSoftness: Number(node.outlineSoftness || 0),
         underlaySoftness: Number(node.underlaySoftness || 0),

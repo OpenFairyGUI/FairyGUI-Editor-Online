@@ -317,6 +317,7 @@ export class RuntimePreviewController {
     private panY = 0;
     private canvasFocused = false;
     private creationMode = false;
+    private objectPickMode = false;
     private lastClickNodeId = "";
     private lastClickAt = 0;
     private refreshRevision = 0;
@@ -506,6 +507,21 @@ export class RuntimePreviewController {
         if (this.componentCanvasBackground.parent) {
             this.owner.removeChild(this.componentCanvasBackground, true);
         }
+    }
+
+    setObjectPickMode(enabled: boolean): void {
+        if (this.objectPickMode === enabled) return;
+        this.objectPickMode = enabled;
+        if (enabled) {
+            this.cancelCanvasInteraction(true);
+            this.cancelInlineTextEdit();
+            this.setGraphPointEditing(false);
+        }
+        this.updateSelectionFrame();
+    }
+
+    isObjectPickMode(): boolean {
+        return this.objectPickMode;
     }
 
     refresh(
@@ -1523,6 +1539,11 @@ export class RuntimePreviewController {
     }
 
     private onPreviewObjectRightMouseDown(event: Laya.Event): void {
+        if (this.objectPickMode) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
         const root = this.previewRoot;
         const component = this.projectedComponent;
         if (!root || !component || !this.onContextMenu) return;
@@ -1544,6 +1565,14 @@ export class RuntimePreviewController {
 
         const node = this.findPreviewNodeAt(component, event.stageX, event.stageY);
         root.requestFocus();
+        if (this.objectPickMode) {
+            event.stopPropagation();
+            if (!node) return;
+            this.cancelCanvasInteraction(true);
+            this.selectNodes([node.id], node.id);
+            this.onSelectNode([node.id], node.id);
+            return;
+        }
         if (this.creationMode && this.onCreateNode) {
             event.stopPropagation();
             const point = this.resolveAuthoringDropPoint(event.stageX, event.stageY);
@@ -2541,7 +2570,19 @@ export class RuntimePreviewController {
         this.selectionFrame.visible = true;
         this.selectionFrame.setXY(Math.round(localRect.x), Math.round(localRect.y));
         this.selectionFrame.setSize(Math.max(1, Math.round(localRect.width)), Math.max(1, Math.round(localRect.height)));
-        this.selectionFrame.drawRect(1, lockedSelection ? "#9aa5b1" : "#6db8ff", "rgba(0,0,0,0)");
+        this.selectionFrame.drawRect(
+            this.objectPickMode ? 2 : 1,
+            this.objectPickMode ? "#ffae33" : lockedSelection ? "#9aa5b1" : "#6db8ff",
+            "rgba(0,0,0,0)",
+        );
+        if (this.objectPickMode) {
+            this.hideResizeHandles();
+            this.rotateHandle.visible = false;
+            this.pivotHandle.visible = false;
+            this.hideGraphPointHandles();
+            this.hideSnapGuides();
+            return;
+        }
         const showResizeHandles = !!this.onResizeNode && !lockedSelection;
         for (const spec of RESIZE_HANDLE_SPECS) {
             const handle = this.resizeHandles.get(spec.handle);

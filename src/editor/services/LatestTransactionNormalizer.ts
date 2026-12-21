@@ -48,8 +48,6 @@ export function normalizeLatestTransactionOperations(
         };
         if (node.kind === "richText") {
             delete textProperties.demoText;
-            delete textProperties.templateVarsEnabled;
-            delete textProperties.faceDilate;
         }
         (props as unknown as { textProperties: Record<string, unknown> }).textProperties = textProperties;
     }

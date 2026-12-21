@@ -41,6 +41,9 @@ export function showComponentCustomPropertyValuesEditor(
     }
 
     let draft = structuredClone(selectedNode.componentCustomPropertyValues || []);
+    const preservedNonUiOverrides = structuredClone(
+        (selectedNode.propertyOverrides || []).filter((entry) => entry.propertyId !== 0 && entry.propertyId !== 1),
+    );
     let controllerDraft = structuredClone(selectedNode.componentControllerPageOverrides || []);
     options.getActiveDialog()?.dispose();
     const dialog = new fgui.Window();
@@ -122,22 +125,25 @@ export function showComponentCustomPropertyValuesEditor(
         if (busy) return;
         const updated = readValues();
         const controllerOverrides = readControllerOverrides();
-        if (
-            JSON.stringify(updated) === JSON.stringify(draft)
-            && JSON.stringify(controllerOverrides) === JSON.stringify(controllerDraft)
-        ) {
+        const propertyChanged = JSON.stringify(updated) !== JSON.stringify(draft);
+        const controllerChanged = JSON.stringify(controllerOverrides) !== JSON.stringify(controllerDraft);
+        if (!propertyChanged && !controllerChanged) {
             options.setStatus("Component custom property values are unchanged.");
             if (close) dialog.dispose();
             return;
         }
         busy = true;
         try {
+            const nextPropertyOverrides = [...preservedNonUiOverrides, ...updated];
+            const nextControllerOverrides = controllerOverrides
+                .map((entry) => `${entry.controllerName},${entry.pageId}`)
+                .join(",");
             const applied = await options.applyCommand({
                 kind: "setDisplayNodeProps",
                 selector,
                 props: {
-                    componentCustomPropertyValues: updated.length > 0 ? updated : null,
-                    componentControllerPageOverrides: controllerOverrides.length > 0 ? controllerOverrides : null,
+                    ...(propertyChanged ? { propertyOverrides: nextPropertyOverrides } : {}),
+                    ...(controllerChanged ? { controllerOverrides: nextControllerOverrides } : {}),
                 },
             }, `component custom properties ${selector.displayNodeId}`);
             if (!applied) return;

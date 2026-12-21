@@ -25,6 +25,7 @@ import { buildSnapshotInspectorPresentation } from "./InspectorPresentation";
 import type { CommonDisplayNodePropsValues } from "../commands/DisplayNodePropsLogic";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import { readProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
+import type { ObjectPickCandidate, ObjectPickRequest } from "../runtime/RelationTypeMapping";
 
 interface InspectorSnapshotOptions {
     snapshot: EditorProjectSnapshot;
@@ -36,12 +37,18 @@ interface InspectorSnapshotOptions {
     commandSession: EditorCommandSessionState;
     componentCustomPropertiesEditable: boolean;
     componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+    pendingRelationTargetIds?: readonly string[];
     onCommitComponent?: (
         size: { width: number; height: number },
         properties: ComponentEditableProperties,
     ) => void;
+    onCommitComponentRelations?: (relations: DisplayNodeRelationModel["relations"]) => void;
     onCommitRelations?: (relations: DisplayNodeRelationModel["relations"]) => void;
     onCommitGears?: (gears: TypedGearModel[]) => void;
+    onPickObject?: (request: ObjectPickRequest) => void;
+    onAddPendingRelationTarget?: (targetId: string) => void;
+    onRemovePendingRelationTarget?: (targetId: string) => void;
+    onReplacePendingRelationTarget?: (previousTargetId: string, nextTargetId: string) => void;
 }
 
 export type InspectorMultiSelectionValuesResult =
@@ -102,6 +109,21 @@ export class InspectorController {
 
     layout(): void {
         this.panel.layout();
+    }
+
+    renderObjectPicker(options: {
+        label: string;
+        candidate: ObjectPickCandidate | null;
+        hint?: string;
+        onConfirm: () => void;
+        onCancel: () => void;
+    }): void {
+        this.panel.renderObjectPicker(options);
+        this.layout();
+    }
+
+    updateObjectPickerCandidate(candidate: ObjectPickCandidate | null, hint?: string): void {
+        this.panel.updateObjectPickerCandidate(candidate, hint);
     }
 
     readMultiSelectionValues(): InspectorMultiSelectionValuesResult {
@@ -314,6 +336,12 @@ export class InspectorController {
                 props.componentInstanceProperties = instanceProps;
             }
         }
+        if (this.fields.pageControllerEditor) {
+            const nextPageController = this.fields.pageControllerEditor.read();
+            if (nextPageController !== (selectedNode.pageController || "")) {
+                props.pageController = nextPageController;
+            }
+        }
         const pivotEditable = selectedNode.type !== "GGroup" && selectedNode.type !== "GLoader3D";
         if (pivotEditable) {
             const pivot = {
@@ -413,7 +441,13 @@ export class InspectorController {
                 selectedPackageId: selectedPackage.id,
                 quickPresets: readProjectQuickPresets(workingProject),
                 componentExtensions: options.componentExtensions,
+                pendingRelationTargetIds: options.pendingRelationTargetIds,
                 onCommitComponent: options.onCommitComponent,
+                onCommitComponentRelations: options.onCommitComponentRelations,
+                onPickObject: options.onPickObject,
+                onAddPendingRelationTarget: options.onAddPendingRelationTarget,
+                onRemovePendingRelationTarget: options.onRemovePendingRelationTarget,
+                onReplacePendingRelationTarget: options.onReplacePendingRelationTarget,
             });
         } else if (selectedPackage && selectedComponent && selectedNode && selectedNodes.length === 1) {
             const inspection = inspectDisplayNode(workingProject, {
@@ -432,8 +466,13 @@ export class InspectorController {
                 gearCount: inspection?.gears.length || 0,
                 actionsEnabled: Boolean(inspection?.duplicateEnabled),
                 quickPresets: readProjectQuickPresets(workingProject),
+                pendingRelationTargetIds: options.pendingRelationTargetIds,
                 onCommitRelations: options.onCommitRelations,
                 onCommitGears: options.onCommitGears,
+                onPickObject: options.onPickObject,
+                onAddPendingRelationTarget: options.onAddPendingRelationTarget,
+                onRemovePendingRelationTarget: options.onRemovePendingRelationTarget,
+                onReplacePendingRelationTarget: options.onReplacePendingRelationTarget,
             });
         } else if (selectedPackage && selectedComponent && selectedNode) {
             this.panel.appendMultiSelectionEditor({

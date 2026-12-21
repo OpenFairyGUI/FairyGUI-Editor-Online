@@ -94,8 +94,9 @@ export interface DisplayNodeEditableProps {
     loader3DProperties?: Loader3DEditableProperties;
     listProperties?: ListEditableProperties | TreeEditableProperties;
     componentInstanceProperties?: ComponentInstanceEditableProperties | null;
-    componentCustomPropertyValues?: ComponentCustomPropertyValue[] | null;
-    componentControllerPageOverrides?: ComponentControllerPageOverride[] | null;
+    propertyOverrides?: ComponentPropertyOverride[];
+    controllerOverrides?: string;
+    pageController?: string;
     group?: string;
 }
 
@@ -182,6 +183,12 @@ export interface ComponentCustomPropertyDefinition {
     target: string;
     propertyId: 0 | 1;
     label: string;
+}
+
+export interface ComponentPropertyOverride {
+    target: string;
+    propertyId: number;
+    value: string;
 }
 
 export interface ComponentCustomPropertyValue {
@@ -690,6 +697,12 @@ export interface SetComponentPropsOperation {
             height: number;
         };
         properties?: ComponentEditableProperties;
+        customData?: string;
+        relations?: Array<{
+            targetNodeId: string;
+            type: number;
+            usePercent: boolean;
+        }>;
     };
 }
 
@@ -897,10 +910,9 @@ export interface EditorCommandNodeState {
     listProperties?: ListEditableProperties | TreeEditableProperties;
     componentInstanceProperties?: ComponentInstanceEditableProperties;
     componentInstancePropertiesExplicit?: boolean;
-    componentCustomPropertyValues?: ComponentCustomPropertyValue[];
-    componentCustomPropertyValuesExplicit?: boolean;
-    componentControllerPageOverrides?: ComponentControllerPageOverride[];
-    componentControllerPageOverridesExplicit?: boolean;
+    propertyOverrides?: ComponentPropertyOverride[];
+    controllerOverrides?: string;
+    pageController?: string;
     group: string;
 }
 

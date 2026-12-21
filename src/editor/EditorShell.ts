@@ -28,6 +28,12 @@ import {
 } from "./dialogs/PreferencesDialog";
 import type { ProjectSettingsTabId } from "./runtime/ProjectSettingsQuickPresets";
 import {
+    snapshotNodeTypeToKind,
+    validateObjectPickCandidate,
+    type ObjectPickCandidate,
+    type ObjectPickRequest,
+} from "./runtime/RelationTypeMapping";
+import {
     showProjectSettingsEditor as openProjectSettingsEditor,
     showStringsFunctionDialog as openStringsFunctionDialog,
 } from "./dialogs/ProjectSettingsEditor";
@@ -152,6 +158,15 @@ export class EditorShell {
     private readonly panels: ShellPanels;
     private readonly inspectorCommandPanel: EditorInspector;
     private readonly unbindInspectorActions: () => void;
+    private readonly unbindInspectorObjectPick: () => void;
+    private objectPickSession: {
+        request: ObjectPickRequest;
+        packageId: string;
+        componentId: string;
+        savedNodeIds: string[];
+        savedPrimaryNodeId: string;
+        pickedNodeId: string;
+    } | null = null;
     private readonly libraryDock: fgui.GComponent;
     private readonly hierarchyDock: fgui.GComponent;
     private readonly favoritesView: fgui.GComponent;
@@ -280,8 +295,12 @@ export class EditorShell {
             previewViewChanged: (zoom, panX, panY) => this.onPreviewViewChanged(zoom, panX, panY),
             createNode: (point) => this.placeDesktopPrimitive(point),
             openNode: (nodeId) => this.openCanvasNode(nodeId),
-            showCanvasContextMenu: () => this.editorMenus.showCanvasContextMenu(),
-            emptyDoubleClick: () => this.onCanvasEmptyDoubleClick(),
+            showCanvasContextMenu: () => {
+                if (!this.objectPickSession) this.editorMenus.showCanvasContextMenu();
+            },
+            emptyDoubleClick: () => {
+                if (!this.objectPickSession) this.onCanvasEmptyDoubleClick();
+            },
             showGraphPointContextMenu: (nodeId, pointIndex, anchor) => (
                 this.showGraphPointContextMenu(nodeId, pointIndex, anchor)
             ),
@@ -315,6 +334,7 @@ export class EditorShell {
             showHierarchyContextMenu: (cell, data) => this.showHierarchyContextMenu(cell, data),
             openLibraryItem: (data) => this.openLibraryItem(data),
             openHierarchyNode: (data) => {
+                if (this.objectPickSession) return;
                 this.openSelectedGroup(data.nodeId) || this.openReferencedComponent(data.nodeId);
             },
             applyLibraryFolderMove: async (selectors, toPath) => {
@@ -371,6 +391,7 @@ export class EditorShell {
         });
         this.inspectorCommandPanel = inspector;
         this.unbindInspectorActions = inspector.bindActions((action) => this.onInspectorPanelAction(action));
+        this.unbindInspectorObjectPick = inspector.bindObjectPick((request) => this.startObjectPick(request));
         this.favoritesView = chrome.favoritesView;
         this.searchView = chrome.searchView;
         this.libraryDock = chrome.libraryDock;
@@ -587,7 +608,9 @@ export class EditorShell {
         this.unbindProjectSnapshot();
         this.unbindLiveProjectSnapshot();
         this.unbindDocumentAuthoring();
+        this.cancelObjectPick(false);
         this.unbindInspectorActions();
+        this.unbindInspectorObjectPick();
         this.unbindProjectExplorer();
         this.unbindResourceAuthoring();
         this.unbindDisplayListAuthoring();
@@ -1021,6 +1044,7 @@ export class EditorShell {
     }
 
     private finishDocumentActivation(documentTab: DesktopDocumentTab): void {
+        this.cancelObjectPick(false);
         this.clearResourceSelection();
         this.refreshProjectViews();
         if (this.projectExplorer.linked) this.projectExplorer.locateActiveDocumentInLibrary(false);
@@ -1040,6 +1064,7 @@ export class EditorShell {
     }
 
     private onDocumentClosed(documentTab: DesktopDocumentTab): void {
+        this.cancelObjectPick(false);
         const activeDocument = this.getActiveDocumentTab();
         this.clearResourceSelection();
         this.refreshProjectViews();
@@ -1130,10 +1155,139 @@ export class EditorShell {
     }
 
     private populateInspectorFromSnapshot(): void {
+        if (this.objectPickSession) {
+            this.renderActiveObjectPicker();
+            return;
+        }
         this.inspectorCommandPanel.renderCurrent(
             this.getSelectedComponentCustomPropertyDefinitions().length > 0
             || this.getSelectedComponentExportedControllers().length > 0,
         );
+    }
+
+    private resolveObjectPickCandidate(nodeId: string): ObjectPickCandidate | null {
+        if (!nodeId) return null;
+        const node = this.getSelectedComponent()?.children.find((candidate) => candidate.id === nodeId);
+        if (!node) return null;
+        return {
+            id: node.id,
+            name: node.name || node.id,
+            kind: snapshotNodeTypeToKind(node.type),
+        };
+    }
+
+    private startObjectPick(request: ObjectPickRequest): void {
+        const selectedPackage = this.getSelectedPackage();
+        const selectedComponent = this.getSelectedComponent();
+        if (!selectedPackage || !selectedComponent) return;
+        if (this.objectPickSession) this.cancelObjectPick(false);
+        if (this.desktopObjectTool) this.setDesktopObjectTool(null);
+        if (this.runtimePreview.cancelGraphPointEditing()) {
+            this.setDebugAttribute("data-fairy-editor-graph-point-editing", "inactive");
+        }
+        const initialCandidate = request.initialNodeId
+            ? this.resolveObjectPickCandidate(request.initialNodeId)
+            : null;
+        const pickedNodeId = initialCandidate?.id || "";
+        this.objectPickSession = {
+            request,
+            packageId: selectedPackage.id,
+            componentId: selectedComponent.id,
+            savedNodeIds: [...this.selectedDisplayNodeIds],
+            savedPrimaryNodeId: this.selectedDisplayNodeId,
+            pickedNodeId,
+        };
+        this.runtimePreview.setObjectPickMode(true);
+        this.projectExplorer.setObjectPickActive(true);
+        this.runtimePreview.selectNodes(pickedNodeId ? [pickedNodeId] : [], pickedNodeId);
+        if (!this.desktopLayout.inspectorDockVisible) {
+            this.desktopLayout.inspectorDockVisible = true;
+            this.saveDesktopLayoutState();
+        }
+        this.inspectorPanelMode = "inspector";
+        this.renderActiveObjectPicker();
+        this.setDebugAttribute(
+            "data-fairy-editor-object-picker",
+            `active:${request.label}:${pickedNodeId || "none"}`,
+        );
+        this.setStatus(`对象选择模式（${request.label}）：请在画布或显示列表点选元件，然后点击“完成”（Esc 取消）。`);
+    }
+
+    private renderActiveObjectPicker(): void {
+        const session = this.objectPickSession;
+        if (!session) return;
+        const candidate = this.resolveObjectPickCandidate(session.pickedNodeId);
+        this.inspectorCommandPanel.renderObjectPicker({
+            label: session.request.label,
+            candidate,
+            onConfirm: () => this.confirmObjectPick(),
+            onCancel: () => {
+                this.cancelObjectPick(true);
+            },
+        });
+        this.layoutInspectorLines();
+    }
+
+    private updatePickedObjectCandidate(nodeId: string): void {
+        const session = this.objectPickSession;
+        if (!session) return;
+        const candidate = this.resolveObjectPickCandidate(nodeId);
+        if (!candidate) return;
+        session.pickedNodeId = candidate.id;
+        this.runtimePreview.selectNodes([candidate.id], candidate.id);
+        this.inspectorCommandPanel.updateObjectPickerCandidate(candidate);
+        this.setDebugAttribute(
+            "data-fairy-editor-object-picker",
+            `active:${session.request.label}:${candidate.id}`,
+        );
+        const validation = validateObjectPickCandidate(candidate, session.request);
+        this.setTransientStatus(
+            validation.ok
+                ? `已点选对象：${candidate.name} (${candidate.id})，点击右侧“完成”确认。`
+                : `已点选 ${candidate.name}：${validation.message}`,
+        );
+    }
+
+    private confirmObjectPick(): void {
+        const session = this.objectPickSession;
+        if (!session) return;
+        const candidate = this.resolveObjectPickCandidate(session.pickedNodeId);
+        const validation = validateObjectPickCandidate(candidate, session.request);
+        if (validation.ok === false) {
+            this.setStatus(validation.message, "warning");
+            return;
+        }
+        const pickedNodeId = session.pickedNodeId;
+        this.objectPickSession = null;
+        this.runtimePreview.setObjectPickMode(false);
+        this.projectExplorer.setObjectPickActive(false);
+        this.setDebugAttribute("data-fairy-editor-object-picker", `confirmed:${pickedNodeId}`);
+        if (!this.disposed && this.selectedPackageId === session.packageId && this.selectedComponentId === session.componentId) {
+            this.setDisplayNodeSelection(session.savedNodeIds, session.savedPrimaryNodeId);
+            this.syncDisplayNodeSelectionViews();
+        }
+        session.request.onConfirm(pickedNodeId);
+    }
+
+    private cancelObjectPick(restoreViews = true): boolean {
+        const session = this.objectPickSession;
+        if (!session) return false;
+        this.objectPickSession = null;
+        this.runtimePreview.setObjectPickMode(false);
+        this.projectExplorer.setObjectPickActive(false);
+        this.setDebugAttribute("data-fairy-editor-object-picker", "idle");
+        if (
+            restoreViews
+            && !this.disposed
+            && this.selectedPackageId === session.packageId
+            && this.selectedComponentId === session.componentId
+        ) {
+            this.setDisplayNodeSelection(session.savedNodeIds, session.savedPrimaryNodeId);
+            this.syncDisplayNodeSelectionViews();
+        }
+        session.request.onCancel?.();
+        if (restoreViews) this.setStatus("已取消对象选择。");
+        return true;
     }
 
     private renderResourceInspector(resource: ProjectSnapshotResource | null): void {
@@ -1153,6 +1307,7 @@ export class EditorShell {
     }
 
     private onInspectorPanelAction(action: InspectorPanelAction): void {
+        if (this.objectPickSession) return;
         switch (action) {
             case "command:sourceSize": void this.displayListAuthoring.applySelectedNodeSourceSize(); return;
             case "info:locateSource": this.showSelectedDisplayNodeInLibrary(); return;
@@ -1189,6 +1344,7 @@ export class EditorShell {
             case "component:properties": this.authoringDialogs.showComponentProperties(); return;
             case "component:extension": this.authoringDialogs.showComponentExtensionProperties(); return;
             case "component:customProperties": this.authoringDialogs.showComponentCustomPropertyDefinitions(); return;
+            case "project:scrollSettings": this.openProjectSettingsDialog("common"); return;
             case "resourceFolder:atlas": this.resourceAuthoring.showResourceFolderPropertiesEditor(); return;
             case "display:relations": this.authoringDialogs.showRelationEditor(); return;
             case "display:gears": this.authoringDialogs.showGearEditor(); return;
@@ -1420,6 +1576,7 @@ export class EditorShell {
     }
 
     private openCanvasNode(nodeId: string): void {
+        if (this.objectPickSession) return;
         if (this.openSelectedGroup(nodeId) || this.openReferencedComponent(nodeId)) return;
         const node = this.getSelectedComponent()?.children.find((candidate) => candidate.id === nodeId);
         if (!node || node.locked) return;
@@ -1791,6 +1948,16 @@ export class EditorShell {
         }
         if (fgui.GRoot.inst.focus instanceof fgui.GTextInput) return;
         if (fgui.GRoot.inst.hasModalWindow) return;
+        if (this.objectPickSession) {
+            if (this.handleEscapeKey(event) || this.handleCanvasPanKey(event)) return;
+            if (event.ctrlKey || event.metaKey) {
+                const key = event.key.toLowerCase();
+                if (key === "=" || key === "+" || key === "-" || key === "0" || key === "1") {
+                    this.handleModifiedEditorKey(event);
+                }
+            }
+            return;
+        }
         if (event.key === "F9" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
             event.preventDefault();
             this.runEditorAction("publish");
@@ -1903,7 +2070,10 @@ export class EditorShell {
     private handleEscapeKey(event: Laya.Event): boolean {
         if (event.key !== "Escape") return false;
         if (this.publishedTest.isActive()) this.publishedTest.stop();
-        else if (this.desktopObjectTool) {
+        else if (this.cancelObjectPick(true)) {
+            event.preventDefault();
+            return true;
+        } else if (this.desktopObjectTool) {
             this.setDesktopObjectTool(null);
             this.setStatus("已取消创建对象。");
         } else if (this.cancelDockSplitterDrag(true)) {
@@ -2892,6 +3062,7 @@ export class EditorShell {
     }
 
     private showHierarchyContextMenu(cell: fgui.GComponent, data: HierarchyItemData): void {
+        if (this.objectPickSession) return;
         this.setDebugAttribute(
             "data-fairy-editor-hierarchy-context",
             `${data.componentId}/${data.nodeId}`,
@@ -2907,6 +3078,7 @@ export class EditorShell {
 
     private applyLibrarySelection(data: LibraryItemData | null, preserveResourceSelection = false): void {
         if (!data) return;
+        if (this.objectPickSession) this.cancelObjectPick(false);
         this.libraryController.prepareSelection(data, preserveResourceSelection);
 
         if (data.kind === "package") {
@@ -2970,6 +3142,12 @@ export class EditorShell {
         this.controllerTimeline.setKeyboardActive(false);
         const data = itemObject.treeNode ? (itemObject.treeNode.data as HierarchyItemData | null) : null;
         if (!data) return;
+        if (this.objectPickSession) {
+            if (data.componentId === this.objectPickSession.componentId) {
+                this.updatePickedObjectCandidate(data.nodeId);
+            }
+            return;
+        }
 
         const tree = this.panels.hierarchy.getChild("list").asTree;
         const selectedNodeIds = [...new Set(tree.getSelection().flatMap((index) => {
@@ -3003,6 +3181,10 @@ export class EditorShell {
     }
 
     private onPreviewNodesSelected(nodeIds: string[], primaryNodeId: string): void {
+        if (this.objectPickSession) {
+            if (primaryNodeId) this.updatePickedObjectCandidate(primaryNodeId);
+            return;
+        }
         const selectedComponent = this.getSelectedComponent();
         if (!selectedComponent) return;
 
@@ -3189,7 +3371,9 @@ export class EditorShell {
         previous: EditorProjectSnapshot | null,
     ): void {
         if (this.disposed) return;
+        this.cancelObjectPick(false);
         if (previous?.project.id !== snapshot.project.id) {
+            this.inspectorCommandPanel.clearPendingRelationTargets();
             this.documentAuthoring.reset();
         }
         this.clearResourceSelection();

@@ -31,13 +31,25 @@ import type {
 import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import { fairyGuiColorToRgbHex } from "../runtime/FairyGuiColor";
+import {
+    CONTAINER_CENTER_RELATION_TYPES,
+    CONTAINER_SIZE_RELATION_TYPES,
+    RELATION_TYPE_DEFINITIONS,
+    formatRelationSummaryZh,
+    replaceRelationsForTarget,
+    retargetRelationsRow,
+    toggleRelationPercentState,
+    toggleRelationTitleState,
+    type ObjectPickCandidate,
+    type ObjectPickRequest,
+} from "../runtime/RelationTypeMapping";
 import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 import {
     bindColorInputWithPreset,
     bindDropdownPickerButton,
     bindFontSizeInput,
     createInspectorButton,
-    createTimelineComboBox,
+    disposeGObject,
     disposePopupMenu,
     setActionEnabled,
     setOverflowButtonTitle,
@@ -91,33 +103,6 @@ export interface InlinePanelBuildResult<T = undefined> {
     editor: T;
     disposers: Array<() => void>;
 }
-
-const RELATION_LABELS_ZH = [
-    "左→左",
-    "左→中",
-    "左→右",
-    "水平居中",
-    "右→左",
-    "右→中",
-    "右→右",
-    "左延展→左",
-    "左延展→右",
-    "右延展→左",
-    "右延展→右",
-    "宽→宽",
-    "顶→顶",
-    "顶→中",
-    "顶→底",
-    "垂直居中",
-    "底→顶",
-    "底→中",
-    "底→底",
-    "顶延展→顶",
-    "顶延展→底",
-    "底延展→顶",
-    "底延展→底",
-    "高→高",
-] as const;
 
 const GEAR_KINDS = [
     "display", "display2", "xy", "size", "look", "color", "animation", "text", "icon", "fontSize",
@@ -798,6 +783,411 @@ export function buildInlineLoaderPanel(options: {
     };
 }
 
+export interface MarginAndSoftnessValues {
+    margin: { top: number; bottom: number; left: number; right: number };
+    clipSoftness: { x: number; y: number };
+}
+
+export interface ScrollEditableValues {
+    scrollBarDisplay: number;
+    scrollBarFlags: number;
+    scrollBarMargin: { top: number; bottom: number; left: number; right: number };
+    vtScrollBarRes: string;
+    hzScrollBarRes: string;
+    headerRes: string;
+    footerRes: string;
+}
+
+export interface NativeInspectorPopupHandle {
+    popup: fgui.GComponent;
+    close(commit?: boolean): void;
+}
+
+const SCROLL_FLAG_CONTROLS = [
+    ["scrollBarOnLeft", 1],
+    ["scrollSnapping", 2],
+    ["scrollBarInDemand", 4],
+    ["scrollPageMode", 8],
+    ["inertiaDisabled", 256],
+    ["maskDisabled", 512],
+    ["floating", 1024],
+    ["dontClipMargin", 2048],
+] as const;
+
+function formatMarginSummary(margin: { top: number; bottom: number; left: number; right: number }): string {
+    return `${margin.top},${margin.bottom},${margin.left},${margin.right}`;
+}
+
+function clampPopupInsideRoot(popup: fgui.GComponent): void {
+    const maxX = Math.max(4, fgui.GRoot.inst.width - popup.width - 4);
+    const maxY = Math.max(4, fgui.GRoot.inst.height - popup.height - 4);
+    popup.setXY(
+        Math.max(4, Math.min(Math.round(popup.x), maxX)),
+        Math.max(4, Math.min(Math.round(popup.y), maxY)),
+    );
+}
+
+export function openNativeMarginPropsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: MarginAndSoftnessValues;
+    onDraftChange?: (next: MarginAndSoftnessValues) => void;
+    onCommit?: (next: MarginAndSoftnessValues) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "MarginPropsPanel").asCom;
+    popup.name = "desktopMarginPropsPopup";
+
+    const readCurrent = (): MarginAndSoftnessValues => {
+        const readInt = (input: EditorNumericInput, fallback: number, min?: number): number => {
+            const raw = Number(input.text.trim());
+            const num = Number.isFinite(raw) ? Math.trunc(raw) : fallback;
+            return min !== undefined ? Math.max(min, num) : num;
+        };
+        return {
+            margin: {
+                top: readInt(topInput, options.initial.margin.top),
+                bottom: readInt(bottomInput, options.initial.margin.bottom),
+                left: readInt(leftInput, options.initial.margin.left),
+                right: readInt(rightInput, options.initial.margin.right),
+            },
+            clipSoftness: {
+                x: readInt(softXInput, options.initial.clipSoftness.x, 0),
+                y: readInt(softYInput, options.initial.clipSoftness.y, 0),
+            },
+        };
+    };
+
+    const notifyDraft = (): void => {
+        options.onDraftChange?.(readCurrent());
+    };
+
+    const topInput = configureInlineNumeric(popup, "marginTop", options.initial.margin.top, true, options.eventOwner, notifyDraft, { integer: true });
+    const bottomInput = configureInlineNumeric(popup, "marginBottom", options.initial.margin.bottom, true, options.eventOwner, notifyDraft, { integer: true });
+    const leftInput = configureInlineNumeric(popup, "marginLeft", options.initial.margin.left, true, options.eventOwner, notifyDraft, { integer: true });
+    const rightInput = configureInlineNumeric(popup, "marginRight", options.initial.margin.right, true, options.eventOwner, notifyDraft, { integer: true });
+    const softXInput = configureInlineNumeric(popup, "clipSoftnessX", options.initial.clipSoftness.x, true, options.eventOwner, notifyDraft, { integer: true, min: 0 });
+    const softYInput = configureInlineNumeric(popup, "clipSoftnessY", options.initial.clipSoftness.y, true, options.eventOwner, notifyDraft, { integer: true, min: 0 });
+
+    const changedFromInitial = (next: MarginAndSoftnessValues): boolean => (
+        next.margin.top !== options.initial.margin.top
+        || next.margin.bottom !== options.initial.margin.bottom
+        || next.margin.left !== options.initial.margin.left
+        || next.margin.right !== options.initial.margin.right
+        || next.clipSoftness.x !== options.initial.clipSoftness.x
+        || next.clipSoftness.y !== options.initial.clipSoftness.y
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
+export function openNativeScrollPropsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: ScrollEditableValues;
+    onOpenGlobalSettings?: () => void;
+    onCommit?: (next: ScrollEditableValues) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "ScrollPropsPanel").asCom;
+    popup.name = "desktopScrollPropsPopup";
+
+    const displayCombo = popup.getChild("scrollBarDisplay").asComboBox;
+    displayCombo.items = ["默认", "可见", "自动", "隐藏"];
+    displayCombo.values = ["0", "1", "2", "3"];
+    displayCombo.selectedIndex = Math.max(0, Math.min(3, options.initial.scrollBarDisplay));
+
+    const bounceCombo = popup.getChild("scrollBounceBackEffect").asComboBox;
+    bounceCombo.items = ["默认", "开启", "关闭"];
+    bounceCombo.values = ["0", "1", "2"];
+    bounceCombo.selectedIndex = options.initial.scrollBarFlags & 64
+        ? 1
+        : options.initial.scrollBarFlags & 128
+            ? 2
+            : 0;
+
+    const touchCombo = popup.getChild("scrollTouchEffect").asComboBox;
+    touchCombo.items = ["默认", "开启", "关闭"];
+    touchCombo.values = ["0", "1", "2"];
+    touchCombo.selectedIndex = options.initial.scrollBarFlags & 16
+        ? 1
+        : options.initial.scrollBarFlags & 32
+            ? 2
+            : 0;
+
+    const noop = (): void => undefined;
+    const vtResInput = configureInlineTextInput(popup, "vtScrollBarRes", options.initial.vtScrollBarRes, true, options.eventOwner, noop);
+    const hzResInput = configureInlineTextInput(popup, "hzScrollBarRes", options.initial.hzScrollBarRes, true, options.eventOwner, noop);
+    const headerResInput = configureInlineTextInput(popup, "headerRes", options.initial.headerRes, true, options.eventOwner, noop);
+    const footerResInput = configureInlineTextInput(popup, "footerRes", options.initial.footerRes, true, options.eventOwner, noop);
+    const marginTopInput = configureInlineNumeric(popup, "scrollBarMarginTop", options.initial.scrollBarMargin.top, true, options.eventOwner, noop, { integer: true, min: 0 });
+    const marginBottomInput = configureInlineNumeric(popup, "scrollBarMarginBottom", options.initial.scrollBarMargin.bottom, true, options.eventOwner, noop, { integer: true, min: 0 });
+    const marginLeftInput = configureInlineNumeric(popup, "scrollBarMarginLeft", options.initial.scrollBarMargin.left, true, options.eventOwner, noop, { integer: true, min: 0 });
+    const marginRightInput = configureInlineNumeric(popup, "scrollBarMarginRight", options.initial.scrollBarMargin.right, true, options.eventOwner, noop, { integer: true, min: 0 });
+
+    for (const [name, bit] of SCROLL_FLAG_CONTROLS) {
+        const checkbox = popup.getChild(name)?.asButton;
+        if (checkbox) checkbox.selected = Boolean(options.initial.scrollBarFlags & bit);
+    }
+
+    const readCurrent = (): ScrollEditableValues => {
+        const readMargin = (input: EditorNumericInput, fallback: number): number => {
+            const raw = Number(input.text.trim());
+            return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : fallback;
+        };
+        let flags = 0;
+        for (const [name, bit] of SCROLL_FLAG_CONTROLS) {
+            if (popup.getChild(name)?.asButton.selected) flags |= bit;
+        }
+        if (touchCombo.selectedIndex === 1) flags |= 16;
+        if (touchCombo.selectedIndex === 2) flags |= 32;
+        if (bounceCombo.selectedIndex === 1) flags |= 64;
+        if (bounceCombo.selectedIndex === 2) flags |= 128;
+        return {
+            scrollBarDisplay: Math.max(0, Math.min(3, displayCombo.selectedIndex)),
+            scrollBarFlags: flags,
+            scrollBarMargin: {
+                top: readMargin(marginTopInput, options.initial.scrollBarMargin.top),
+                bottom: readMargin(marginBottomInput, options.initial.scrollBarMargin.bottom),
+                left: readMargin(marginLeftInput, options.initial.scrollBarMargin.left),
+                right: readMargin(marginRightInput, options.initial.scrollBarMargin.right),
+            },
+            vtScrollBarRes: vtResInput.trimmedText,
+            hzScrollBarRes: hzResInput.trimmedText,
+            headerRes: headerResInput.trimmedText,
+            footerRes: footerResInput.trimmedText,
+        };
+    };
+
+    const changedFromInitial = (next: ScrollEditableValues): boolean => (
+        next.scrollBarDisplay !== options.initial.scrollBarDisplay
+        || next.scrollBarFlags !== options.initial.scrollBarFlags
+        || next.scrollBarMargin.top !== options.initial.scrollBarMargin.top
+        || next.scrollBarMargin.bottom !== options.initial.scrollBarMargin.bottom
+        || next.scrollBarMargin.left !== options.initial.scrollBarMargin.left
+        || next.scrollBarMargin.right !== options.initial.scrollBarMargin.right
+        || next.vtScrollBarRes !== options.initial.vtScrollBarRes
+        || next.hzScrollBarRes !== options.initial.hzScrollBarRes
+        || next.headerRes !== options.initial.headerRes
+        || next.footerRes !== options.initial.footerRes
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+
+    const globalSettingsBtn = popup.getChild("globalSettings")?.asButton;
+    if (globalSettingsBtn) {
+        setActionEnabled(globalSettingsBtn, Boolean(options.onOpenGlobalSettings));
+        globalSettingsBtn.tooltips = "打开项目属性中的默认滚动条全局设置";
+        if (options.onOpenGlobalSettings) {
+            const onGlobalClick = (): void => {
+                shouldCommit = true;
+                finalize(true);
+                options.onOpenGlobalSettings?.();
+            };
+            globalSettingsBtn.onClick(options.eventOwner, onGlobalClick);
+        }
+    }
+
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
+export function configureChildObjectInput(
+    control: fgui.GComponent,
+    options: {
+        value: ObjectPickCandidate | null;
+        editable: boolean;
+        hideClear?: boolean;
+        tooltips?: string;
+        clearTooltips?: string;
+        eventOwner: object;
+        onPick?: () => void;
+        onClear?: () => void;
+    },
+): () => void {
+    control.visible = true;
+    control.touchable = options.editable;
+    control.grayed = !options.editable;
+    const c1 = control.getController("c1");
+    const hideClear = control.getController("hideClear");
+    const iconLoader = control.getChild("icon")?.asLoader;
+    if (iconLoader) {
+        iconLoader.fill = fgui.LoaderFillType.Scale;
+        iconLoader.shrinkOnly = true;
+    }
+    if (options.value) {
+        if (c1) c1.selectedIndex = 0;
+        control.asLabel.title = options.value.name || options.value.id;
+        control.asLabel.icon = getDisplayNodeKindIconUrl(options.value.kind);
+    } else {
+        if (c1) c1.selectedIndex = 1;
+        control.asLabel.title = "";
+        control.asLabel.icon = "";
+    }
+    const showClear = Boolean(options.value) && !options.hideClear && options.editable && Boolean(options.onClear);
+    if (hideClear) hideClear.selectedIndex = showClear ? 0 : 1;
+    control.tooltips = options.tooltips || (
+        options.value
+            ? `${options.value.name || options.value.id} (${options.value.id})${options.editable ? "（点击从画布或显示列表重新选择）" : ""}`
+            : options.editable
+                ? "点击进入对象选择模式（从画布或显示列表点选元件）"
+                : "(无)"
+    );
+
+    const clearBtn = control.getChild("clear")?.asButton;
+    if (clearBtn) {
+        clearBtn.tooltips = options.clearTooltips || "清除";
+        setActionEnabled(clearBtn, showClear);
+    }
+
+    const onPickClick = (): void => {
+        if (options.editable) options.onPick?.();
+    };
+    const onClearClick = (event?: Laya.Event): void => {
+        event?.stopPropagation?.();
+        if (showClear) options.onClear?.();
+    };
+    if (options.editable && options.onPick) {
+        control.onClick(options.eventOwner, onPickClick);
+    }
+    if (clearBtn && showClear) {
+        clearBtn.onClick(options.eventOwner, onClearClick);
+    }
+    return () => {
+        control.offClick(options.eventOwner, onPickClick);
+        clearBtn?.offClick(options.eventOwner, onClearClick);
+    };
+}
+
+export function layoutSelectObjectPanel(panel: fgui.GComponent, lineWidth: number): void {
+    const width = Math.max(160, Math.round(lineWidth));
+    panel.setSize(width, 98);
+    const boxWidth = Math.max(132, Math.min(220, width - 36));
+    const boxX = Math.max(12, Math.round((width - boxWidth) / 2));
+    const bg = panel.getChild("n7");
+    const icon = panel.getChild("icon");
+    const title = panel.getChild("title");
+    const confirmBtn = panel.getChild("n4");
+    const cancelBtn = panel.getChild("n5");
+    bg?.setXY(boxX, 12);
+    bg?.setSize(boxWidth, 21);
+    icon?.setXY(boxX + 3, 15);
+    title?.setXY(boxX + 21, 14);
+    title?.setSize(Math.max(80, boxWidth - 24), 18);
+    confirmBtn?.setXY(Math.max(12, Math.round(width / 2 - 76)), 52);
+    cancelBtn?.setXY(Math.max(88, Math.round(width / 2 + 10)), 52);
+}
+
+export interface SelectObjectPanelHandle {
+    updateCandidate(candidate: ObjectPickCandidate | null, hint?: string): void;
+}
+
+export function buildSelectObjectPanel(options: {
+    candidate: ObjectPickCandidate | null;
+    hint?: string;
+    lineWidth: number;
+    eventOwner: object;
+    onConfirm: () => void;
+    onCancel: () => void;
+}): InlinePanelBuildResult<SelectObjectPanelHandle> {
+    const panel = fgui.UIPackage.createObject("Builder", "SelectObjectPanel").asCom;
+    panel.name = "selectObjectPanel";
+    layoutSelectObjectPanel(panel, options.lineWidth);
+
+    const icon = panel.getChild("icon")?.asLoader;
+    if (icon) {
+        icon.fill = fgui.LoaderFillType.Scale;
+        icon.shrinkOnly = true;
+    }
+    const title = panel.getChild("title")?.asTextField;
+    const confirmBtn = panel.getChild("n4").asButton;
+    const cancelBtn = panel.getChild("n5").asButton;
+    confirmBtn.title = "完成";
+    cancelBtn.title = "取消";
+
+    const updateCandidate = (candidate: ObjectPickCandidate | null, hint?: string): void => {
+        if (candidate) {
+            if (icon) icon.url = getDisplayNodeKindIconUrl(candidate.kind);
+            if (title) {
+                title.text = candidate.name || candidate.id;
+                title.color = "#d19036";
+            }
+            setActionEnabled(confirmBtn, true);
+        } else {
+            if (icon) icon.url = "";
+            if (title) {
+                title.text = hint || options.hint || "请在画布或显示列表点选元件";
+                title.color = "#959595";
+            }
+            setActionEnabled(confirmBtn, false);
+        }
+    };
+    updateCandidate(options.candidate, options.hint);
+
+    const onConfirmClick = (): void => options.onConfirm();
+    const onCancelClick = (): void => options.onCancel();
+    confirmBtn.onClick(options.eventOwner, onConfirmClick);
+    cancelBtn.onClick(options.eventOwner, onCancelClick);
+
+    return {
+        panel,
+        editor: { updateCandidate },
+        disposers: [
+            () => confirmBtn.offClick(options.eventOwner, onConfirmClick),
+            () => cancelBtn.offClick(options.eventOwner, onCancelClick),
+        ],
+    };
+}
+
 export function buildInlineListPanel(options: {
     selectedNode: ProjectSnapshotDisplayNode;
     controllerNames: string[];
@@ -806,8 +1196,18 @@ export function buildInlineListPanel(options: {
     eventOwner: object;
     onCommit: () => void;
     onOpenDetails: () => void;
+    onOpenGlobalScrollSettings?: () => void;
 }): InlinePanelBuildResult<InlineListEditorFields> {
-    const { selectedNode, controllerNames, editable, lineWidth, eventOwner, onCommit, onOpenDetails } = options;
+    const {
+        selectedNode,
+        controllerNames,
+        editable,
+        lineWidth,
+        eventOwner,
+        onCommit,
+        onOpenDetails,
+        onOpenGlobalScrollSettings,
+    } = options;
     const current = selectedNode.listProperties!;
     const isTree = selectedNode.type === "GTree";
     const panel = fgui.UIPackage.createObject("Builder", "ListPropsPanel").asCom;
@@ -894,15 +1294,72 @@ export function buildInlineListPanel(options: {
         }));
     }
 
-    const marginInput = configureInlineTextInput(
-        panel,
-        "margin",
-        `${current.margin.top},${current.margin.bottom},${current.margin.left},${current.margin.right}`,
-        editable,
-        eventOwner,
-        onCommit,
-    );
-    marginInput.tooltips = "上,下,左,右（逗号分隔）";
+    let marginState = { ...current.margin };
+    let clipSoftnessState = { ...current.clipSoftness };
+    let scrollState: ScrollEditableValues = {
+        scrollBarDisplay: current.scrollBarDisplay,
+        scrollBarFlags: current.scrollBarFlags,
+        scrollBarMargin: { ...current.scrollBarMargin },
+        vtScrollBarRes: current.vtScrollBarRes,
+        hzScrollBarRes: current.hzScrollBarRes,
+        headerRes: current.headerRes,
+        footerRes: current.footerRes,
+    };
+    let activeMarginPopup: NativeInspectorPopupHandle | null = null;
+    let activeScrollPopup: NativeInspectorPopupHandle | null = null;
+    let lastMarginPopupClosedAt = 0;
+    let lastScrollPopupClosedAt = 0;
+    const closePopups = (commit = false): void => {
+        if (activeMarginPopup) {
+            const handle = activeMarginPopup;
+            activeMarginPopup = null;
+            handle.close(commit);
+        }
+        if (activeScrollPopup) {
+            const handle = activeScrollPopup;
+            activeScrollPopup = null;
+            handle.close(commit);
+        }
+    };
+    disposers.push(() => closePopups(false));
+
+    const marginField = panel.getChild("margin") as EditorTextInput;
+    marginField.text = formatMarginSummary(marginState);
+    marginField.touchable = editable;
+    marginField.grayed = !editable;
+    marginField.input.editable = false;
+    marginField.input.touchable = false;
+    marginField.tooltips = editable ? "点击打开边缘留空与边缘虚化设置" : "边缘留空（只读）";
+    if (editable) {
+        const onMarginClick = (): void => {
+            if (Date.now() - lastMarginPopupClosedAt < 120) return;
+            closePopups(false);
+            const handle = openNativeMarginPropsPopup({
+                anchor: marginField,
+                eventOwner,
+                initial: {
+                    margin: { ...marginState },
+                    clipSoftness: { ...clipSoftnessState },
+                },
+                onDraftChange: (draft) => {
+                    if (!marginField.isDisposed) marginField.text = formatMarginSummary(draft.margin);
+                },
+                onCommit: (next) => {
+                    marginState = { ...next.margin };
+                    clipSoftnessState = { ...next.clipSoftness };
+                    if (!marginField.isDisposed) marginField.text = formatMarginSummary(marginState);
+                    onCommit();
+                },
+                onClose: () => {
+                    if (activeMarginPopup === handle) activeMarginPopup = null;
+                    lastMarginPopupClosedAt = Date.now();
+                },
+            });
+            activeMarginPopup = handle;
+        };
+        marginField.onClick(eventOwner, onMarginClick);
+        disposers.push(() => marginField.offClick(eventOwner, onMarginClick));
+    }
 
     panel.getController("c1").selectedIndex = isTree ? 1 : 0;
     const treeEnabled = panel.getChild("treeViewEnabled").asButton;
@@ -912,21 +1369,59 @@ export function buildInlineListPanel(options: {
 
     const defaultItem = configureInlineTextInput(panel, "defaultItem", current.defaultItem, editable, eventOwner, onCommit);
 
-    for (const detailButtonName of ["layoutEdit", "scrollEdit", "treeOption", "editItems"]) {
+    const scrollEditBtn = panel.getChild("scrollEdit")?.asButton;
+    const syncListScrollEditVisibility = (): void => {
+        if (!scrollEditBtn) return;
+        scrollEditBtn.visible = overflow.selectedIndex >= 2;
+        scrollEditBtn.tooltips = "滚动设置（滚动条、边缘回弹、触摸滚动与标志位）";
+        setActionEnabled(scrollEditBtn, editable);
+    };
+    syncListScrollEditVisibility();
+    if (scrollEditBtn && editable) {
+        const onScrollEditClick = (): void => {
+            if (Date.now() - lastScrollPopupClosedAt < 120) return;
+            closePopups(false);
+            const handle = openNativeScrollPropsPopup({
+                anchor: scrollEditBtn,
+                eventOwner,
+                initial: {
+                    ...scrollState,
+                    scrollBarMargin: { ...scrollState.scrollBarMargin },
+                },
+                onOpenGlobalSettings: onOpenGlobalScrollSettings,
+                onCommit: (next) => {
+                    scrollState = { ...next, scrollBarMargin: { ...next.scrollBarMargin } };
+                    onCommit();
+                },
+                onClose: () => {
+                    if (activeScrollPopup === handle) activeScrollPopup = null;
+                    lastScrollPopupClosedAt = Date.now();
+                },
+            });
+            activeScrollPopup = handle;
+        };
+        scrollEditBtn.onClick(eventOwner, onScrollEditClick);
+        disposers.push(() => scrollEditBtn.offClick(eventOwner, onScrollEditClick));
+    }
+
+    for (const detailButtonName of ["layoutEdit", "treeOption", "editItems"]) {
         const btn = panel.getChild(detailButtonName)?.asButton;
         if (!btn) continue;
         setActionEnabled(btn, editable);
         if (detailButtonName === "layoutEdit") btn.tooltips = "展开列表布局、边缘与高级设置";
-        if (detailButtonName === "scrollEdit") btn.tooltips = "编辑滚动条与滚动行为";
         if (detailButtonName === "treeOption") btn.tooltips = "编辑树视图缩进与展开方式";
         if (detailButtonName === "editItems") btn.title = `编辑列表数据 (${current.listItems?.length || 0})`;
         if (editable) btn.onClick(eventOwner, onOpenDetails);
     }
 
     if (editable) {
-        for (const control of [layoutCombo, overflow, renderOrder, selectionMode]) {
+        for (const control of [layoutCombo, renderOrder, selectionMode]) {
             control.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
         }
+        overflow.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
+            syncListScrollEditVisibility();
+            onCommit();
+        });
         alignCtrl.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
         vAlignCtrl.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
     }
@@ -936,8 +1431,6 @@ export function buildInlineListPanel(options: {
         disposers,
         editor: {
             read: (latest) => {
-                const marginParts = marginInput.trimmedText.split(/[,，]/).map((v) => Number(v.trim()));
-                if (marginParts.length !== 4 || marginParts.some((v) => !Number.isFinite(v))) return null;
                 const nextLayout = layoutCombo.selectedIndex;
                 const nextOverflowIdx = overflow.selectedIndex;
                 const lc = repeatY.numberValue;
@@ -957,17 +1450,20 @@ export function buildInlineListPanel(options: {
                     columnGap: Math.trunc(cg),
                     overflow: nextOverflowIdx < 2 ? nextOverflowIdx : 2,
                     scrollType: nextOverflowIdx < 2 ? latest.scrollType : nextOverflowIdx - 2,
+                    scrollBarDisplay: scrollState.scrollBarDisplay,
+                    scrollBarFlags: scrollState.scrollBarFlags,
+                    scrollBarMargin: { ...scrollState.scrollBarMargin },
+                    vtScrollBarRes: scrollState.vtScrollBarRes,
+                    hzScrollBarRes: scrollState.hzScrollBarRes,
+                    headerRes: scrollState.headerRes,
+                    footerRes: scrollState.footerRes,
                     childrenRenderOrder: renderOrder.selectedIndex,
                     apexIndex: renderOrder.selectedIndex === 2 ? Math.max(0, Math.trunc(apex)) : 0,
                     selectionMode: selectionMode.selectedIndex,
                     selectionController,
                     pageController,
-                    margin: {
-                        top: marginParts[0],
-                        bottom: marginParts[1],
-                        left: marginParts[2],
-                        right: marginParts[3],
-                    },
+                    margin: { ...marginState },
+                    clipSoftness: { ...clipSoftnessState },
                     defaultItem: defaultItem.trimmedText,
                 };
             },
@@ -986,12 +1482,15 @@ export function buildInlineComponentPanels(options: {
         size: { width: number; height: number },
         properties: ComponentEditableProperties,
     ) => void;
-    onOpenFullComponentDialog: () => void;
+    onOpenFullComponentDialog?: () => void;
     onOpenCustomProperties: () => void;
+    onOpenGlobalScrollSettings?: () => void;
+    onPickObject?: (request: ObjectPickRequest) => void;
     quickPresets?: ProjectQuickPresets;
     componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
 }): {
     propsPanel: fgui.GComponent;
+    pagePanel: fgui.GComponent | null;
     designPanel: fgui.GComponent;
     etcPanel: fgui.GComponent;
     extensionType: string;
@@ -1005,8 +1504,9 @@ export function buildInlineComponentPanels(options: {
         lineWidth,
         eventOwner,
         onCommitComponent,
-        onOpenFullComponentDialog,
         onOpenCustomProperties,
+        onOpenGlobalScrollSettings,
+        onPickObject,
         quickPresets,
         componentExtensions = [],
     } = options;
@@ -1033,6 +1533,38 @@ export function buildInlineComponentPanels(options: {
 
     let bgColorValue = current.bgColor;
     const pickerFallback = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(bgColorValue) ? bgColorValue : "#383838";
+    let marginState = { ...current.margin };
+    let clipSoftnessState = { ...current.clipSoftness };
+    let scrollState: ScrollEditableValues = {
+        scrollBarDisplay: current.scrollBarDisplay,
+        scrollBarFlags: current.scrollBarFlags,
+        scrollBarMargin: { ...current.scrollBarMargin },
+        vtScrollBarRes: current.vtScrollBarRes,
+        hzScrollBarRes: current.hzScrollBarRes,
+        headerRes: current.headerRes,
+        footerRes: current.footerRes,
+    };
+    let maskValue = current.mask;
+    let hitTestValue = current.hitTest;
+    let pageControllerValue = current.pageController;
+
+    let activeMarginPopup: NativeInspectorPopupHandle | null = null;
+    let activeScrollPopup: NativeInspectorPopupHandle | null = null;
+    let lastMarginPopupClosedAt = 0;
+    let lastScrollPopupClosedAt = 0;
+    const closeComponentPopups = (commit = false): void => {
+        if (activeMarginPopup) {
+            const handle = activeMarginPopup;
+            activeMarginPopup = null;
+            handle.close(commit);
+        }
+        if (activeScrollPopup) {
+            const handle = activeScrollPopup;
+            activeScrollPopup = null;
+            handle.close(commit);
+        }
+    };
+    disposers.push(() => closeComponentPopups(false));
 
     const commitAll = (): void => {
         if (!editable) return;
@@ -1047,12 +1579,7 @@ export function buildInlineComponentPanels(options: {
         const dOx = designOffsetX.numberValue;
         const dOy = designOffsetY.numberValue;
         const dAlpha = designAlpha.numberValue;
-        const marginParts = marginInput.trimmedText.split(/[,，]/).map((v) => Number(v.trim()));
-        if (
-            ![w, h, minW, minH, maxW, maxH, px, py, dOx, dOy, dAlpha].every(Number.isFinite)
-            || w <= 0 || h <= 0
-            || marginParts.length !== 4 || marginParts.some((v) => !Number.isFinite(v))
-        ) {
+        if (![w, h, minW, minH, maxW, maxH, px, py, dOx, dOy, dAlpha].every(Number.isFinite) || w <= 0 || h <= 0) {
             return;
         }
         const selectedOverflow = overflowCombo.selectedIndex;
@@ -1081,17 +1608,21 @@ export function buildInlineComponentPanels(options: {
                 pivotAsAnchor: anchorCheck.selected,
                 overflow: selectedOverflow < 2 ? selectedOverflow : 2,
                 scrollType: selectedOverflow < 2 ? current.scrollType : selectedOverflow - 2,
-                margin: {
-                    top: marginParts[0],
-                    bottom: marginParts[1],
-                    left: marginParts[2],
-                    right: marginParts[3],
-                },
+                scrollBarDisplay: scrollState.scrollBarDisplay,
+                scrollBarFlags: scrollState.scrollBarFlags,
+                scrollBarMargin: { ...scrollState.scrollBarMargin },
+                vtScrollBarRes: scrollState.vtScrollBarRes,
+                hzScrollBarRes: scrollState.hzScrollBarRes,
+                headerRes: scrollState.headerRes,
+                footerRes: scrollState.footerRes,
+                pageController: pageControllerValue,
+                margin: { ...marginState },
+                clipSoftness: { ...clipSoftnessState },
                 initName: initNameInput.text,
                 opaque: !opaqueCheck.selected,
-                mask: maskCombo.value,
-                reversedMask: Boolean(maskCombo.value) && reversedMaskCheck.selected,
-                hitTest: hitTestCombo.value,
+                mask: maskValue,
+                reversedMask: Boolean(maskValue) && reversedMaskCheck.selected,
+                hitTest: hitTestValue,
                 bgColor: bgEnabled ? (bgColorValue || pickerFallback) : bgColorValue,
                 bgColorEnabled: bgEnabled,
                 designImage: designSrc.trimmedText,
@@ -1171,51 +1702,206 @@ export function buildInlineComponentPanels(options: {
     overflowCombo.grayed = !editable;
 
     const scrollEditBtn = propsPanel.getChild("scrollEdit").asButton;
-    const syncScrollEditTooltip = (): void => {
-        scrollEditBtn.tooltips = overflowCombo.selectedIndex >= 2
-            ? "打开完整组件与滚动设置（滚动条、边缘柔化与 ID）"
-            : "打开完整组件设置（边缘柔化与 ID）";
+    const syncScrollEditState = (): void => {
+        scrollEditBtn.visible = overflowCombo.selectedIndex >= 2;
+        scrollEditBtn.tooltips = "滚动设置（滚动条、边缘回弹、触摸滚动与标志位）";
+        setActionEnabled(scrollEditBtn, editable);
     };
-    syncScrollEditTooltip();
-    setActionEnabled(scrollEditBtn, editable);
-    if (editable) scrollEditBtn.onClick(eventOwner, onOpenFullComponentDialog);
+    syncScrollEditState();
+    if (editable) {
+        const onScrollEditClick = (): void => {
+            if (Date.now() - lastScrollPopupClosedAt < 120) return;
+            closeComponentPopups(false);
+            const handle = openNativeScrollPropsPopup({
+                anchor: scrollEditBtn,
+                eventOwner,
+                initial: {
+                    ...scrollState,
+                    scrollBarMargin: { ...scrollState.scrollBarMargin },
+                },
+                onOpenGlobalSettings: onOpenGlobalScrollSettings,
+                onCommit: (next) => {
+                    scrollState = { ...next, scrollBarMargin: { ...next.scrollBarMargin } };
+                    commitAll();
+                },
+                onClose: () => {
+                    if (activeScrollPopup === handle) activeScrollPopup = null;
+                    lastScrollPopupClosedAt = Date.now();
+                },
+            });
+            activeScrollPopup = handle;
+        };
+        scrollEditBtn.onClick(eventOwner, onScrollEditClick);
+        disposers.push(() => scrollEditBtn.offClick(eventOwner, onScrollEditClick));
+    }
 
-    const marginInput = configureInlineTextInput(
-        propsPanel,
-        "margin",
-        `${current.margin.top},${current.margin.bottom},${current.margin.left},${current.margin.right}`,
-        editable,
-        eventOwner,
-        commitAll,
+    const marginField = propsPanel.getChild("margin") as EditorTextInput;
+    marginField.text = formatMarginSummary(marginState);
+    marginField.touchable = editable;
+    marginField.grayed = !editable;
+    marginField.input.editable = false;
+    marginField.input.touchable = false;
+    marginField.tooltips = editable ? "点击打开边缘留空与边缘虚化设置" : "边缘留空（只读）";
+    if (editable) {
+        const onMarginClick = (): void => {
+            if (Date.now() - lastMarginPopupClosedAt < 120) return;
+            closeComponentPopups(false);
+            const handle = openNativeMarginPropsPopup({
+                anchor: marginField,
+                eventOwner,
+                initial: {
+                    margin: { ...marginState },
+                    clipSoftness: { ...clipSoftnessState },
+                },
+                onDraftChange: (draft) => {
+                    if (!marginField.isDisposed) marginField.text = formatMarginSummary(draft.margin);
+                },
+                onCommit: (next) => {
+                    marginState = { ...next.margin };
+                    clipSoftnessState = { ...next.clipSoftness };
+                    if (!marginField.isDisposed) marginField.text = formatMarginSummary(marginState);
+                    commitAll();
+                },
+                onClose: () => {
+                    if (activeMarginPopup === handle) activeMarginPopup = null;
+                    lastMarginPopupClosedAt = Date.now();
+                },
+            });
+            activeMarginPopup = handle;
+        };
+        marginField.onClick(eventOwner, onMarginClick);
+        disposers.push(() => marginField.offClick(eventOwner, onMarginClick));
+    }
+
+    const displayNodeById = new Map<string, ObjectPickCandidate>(
+        (resource.component.displayList || []).flatMap((node) => (
+            node.id
+                ? [[String(node.id), {
+                    id: String(node.id),
+                    name: String(node.name || node.id),
+                    kind: String(node.kind || "component"),
+                }]]
+                : []
+        )),
     );
-
-    const targetNodes = (resource.component.displayList || [])
-        .filter((node) => node.kind === "image" || node.kind === "graph")
-        .filter((node) => Boolean(node.id));
-    const createTargetCombo = (name: string, y: number, value: string): fgui.GComboBox => {
-        const items = ["(无)", ...targetNodes.map((node) => `${node.name || node.id} (${node.id})`)];
-        const values = ["", ...targetNodes.map((node) => String(node.id))];
-        if (value && !values.includes(value)) {
-            items.push(`当前 (${value})`);
-            values.push(value);
-        }
-        const combo = createTimelineComboBox(propsPanel, name, 87, y, 152, items, values, Math.max(0, values.indexOf(value)));
-        combo.touchable = editable;
-        combo.grayed = !editable;
-        return combo;
+    const resolveTargetCandidate = (nodeId: string): ObjectPickCandidate | null => {
+        if (!nodeId) return null;
+        return displayNodeById.get(nodeId) || { id: nodeId, name: nodeId, kind: "component" };
     };
-    propsPanel.getChild("mask").visible = false;
-    propsPanel.getChild("hitTestSource").visible = false;
-    const maskCombo = createTargetCombo("inlineComponentMask", 201, current.mask);
-    const hitTestCombo = createTargetCombo("inlineComponentHitTest", 254, current.hitTest);
     const reversedMaskCheck = propsPanel.getChild("reversedMask").asButton;
     reversedMaskCheck.selected = current.reversedMask;
     const syncMaskEnabled = (): void => {
-        const active = editable && Boolean(maskCombo.value);
+        const active = editable && Boolean(maskValue);
         reversedMaskCheck.touchable = active;
         reversedMaskCheck.grayed = !active;
+        if (!maskValue) reversedMaskCheck.selected = false;
     };
     syncMaskEnabled();
+
+    const commitPickedComponentField = (patch: Partial<ComponentEditableProperties>): void => {
+        if (!editable) return;
+        const latestResource = findResource(workingProject, {
+            packageId: selector.packageId,
+            resourceId: selector.componentResourceId,
+        });
+        const latestComponent = latestResource?.kind === "component" ? latestResource.component : null;
+        const latestProps = latestComponent ? readComponentProperties(latestComponent) : current;
+        const latestSize = {
+            width: Math.max(1, Number(latestComponent?.size?.width || selectedComponent.width || 1)),
+            height: Math.max(1, Number(latestComponent?.size?.height || selectedComponent.height || 1)),
+        };
+        onCommitComponent(latestSize, {
+            ...latestProps,
+            ...patch,
+        });
+    };
+
+    const maskControl = propsPanel.getChild("mask").asCom;
+    disposers.push(configureChildObjectInput(maskControl, {
+        value: resolveTargetCandidate(maskValue),
+        editable,
+        hideClear: false,
+        clearTooltips: "清除自定义遮罩",
+        eventOwner,
+        onPick: onPickObject
+            ? () => {
+                closeComponentPopups(false);
+                onPickObject({
+                    label: "自定义遮罩",
+                    initialNodeId: maskValue || undefined,
+                    allowedKinds: ["image", "graph"],
+                    onConfirm: (pickedNodeId) => {
+                        commitPickedComponentField({
+                            mask: pickedNodeId,
+                            reversedMask: Boolean(pickedNodeId) && current.reversedMask,
+                        });
+                    },
+                });
+            }
+            : undefined,
+        onClear: () => {
+            closeComponentPopups(false);
+            maskValue = "";
+            reversedMaskCheck.selected = false;
+            syncMaskEnabled();
+            commitAll();
+        },
+    }));
+
+    const hitTestControl = propsPanel.getChild("hitTestSource").asCom;
+    disposers.push(configureChildObjectInput(hitTestControl, {
+        value: resolveTargetCandidate(hitTestValue),
+        editable,
+        hideClear: false,
+        clearTooltips: "清除点击测试对象",
+        eventOwner,
+        onPick: onPickObject
+            ? () => {
+                closeComponentPopups(false);
+                onPickObject({
+                    label: "点击测试对象",
+                    initialNodeId: hitTestValue || undefined,
+                    allowedKinds: ["image", "graph"],
+                    onConfirm: (pickedNodeId) => {
+                        commitPickedComponentField({ hitTest: pickedNodeId });
+                    },
+                });
+            }
+            : undefined,
+        onClear: () => {
+            closeComponentPopups(false);
+            hitTestValue = "";
+            commitAll();
+        },
+    }));
+
+    let pagePanel: fgui.GComponent | null = null;
+    if ((scrollState.scrollBarFlags & 8) !== 0 && current.overflow === 2) {
+        pagePanel = fgui.UIPackage.createObject("Builder", "ComPropsPanel2").asCom;
+        pagePanel.name = "commandComponentPagePanel";
+        pagePanel.setSize(lineWidth, pagePanel.height);
+        const pageControllerControl = pagePanel.getChild("pageController");
+        if (pageControllerControl) {
+            pageControllerControl.asLabel.title = pageControllerValue;
+            pageControllerControl.touchable = editable;
+            pageControllerControl.grayed = !editable;
+            if (editable) {
+                const controllerNames = (resource.component.controllers || [])
+                    .map((ctrl) => String(ctrl?.name || ""))
+                    .filter(Boolean);
+                disposers.push(bindDropdownPickerButton(pageControllerControl, {
+                    eventOwner,
+                    getOptions: () => controllerNames.map((name) => ({ label: name, value: name })),
+                    getValue: () => pageControllerValue,
+                    onSelect: (next) => {
+                        pageControllerValue = next;
+                        commitAll();
+                    },
+                    tooltips: "选择分页控制器",
+                }));
+            }
+        }
+    }
 
     const opaqueCheck = propsPanel.getChild("opaque").asButton;
     opaqueCheck.selected = !current.opaque;
@@ -1307,18 +1993,14 @@ export function buildInlineComponentPanels(options: {
     const hideSoundInput = configureInlineTextInput(etcPanel, "hideSound", current.hideSound, editable, eventOwner, commitAll);
 
     if (editable) {
-        for (const control of [anchorCheck, opaqueCheck, bgColorEnabled, hitTestCombo, reversedMaskCheck, designForTest]) {
+        for (const control of [anchorCheck, opaqueCheck, bgColorEnabled, reversedMaskCheck, designForTest]) {
             control.on(fgui.Events.STATE_CHANGED, eventOwner, commitAll);
         }
         if (extSelectable) {
             extCombo.on(fgui.Events.STATE_CHANGED, eventOwner, commitAll);
         }
         overflowCombo.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
-            syncScrollEditTooltip();
-            commitAll();
-        });
-        maskCombo.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
-            syncMaskEnabled();
+            syncScrollEditState();
             commitAll();
         });
         designLayerCtrl.on(fgui.Events.STATE_CHANGED, eventOwner, commitAll);
@@ -1326,10 +2008,149 @@ export function buildInlineComponentPanels(options: {
 
     return {
         propsPanel,
+        pagePanel,
         designPanel,
         etcPanel,
         extensionType: current.extensionType,
         disposers,
+    };
+}
+
+function getDisplayNodeKindIconUrl(kind: string): string {
+    const iconName = (() => {
+        switch (kind) {
+            case "image": return "icon_image";
+            case "movieClip": return "icon_movieclip";
+            case "loader":
+            case "loader3D": return "icon_loader";
+            case "component": return "icon_component";
+            case "list":
+            case "tree": return "icon_list";
+            case "graph": return "icon_graph";
+            case "group": return "icon_group";
+            case "text": return "icon_text";
+            case "richText": return "icon_richtext";
+            case "textInput": return "icon_inputtext";
+            default: return "icon_component";
+        }
+    })();
+    return fgui.UIPackage.getItemURL("Builder", iconName) || "";
+}
+
+export function layoutRelationPropsItemRow(row: fgui.GComponent, lineWidth: number): void {
+    const width = Math.max(160, Math.round(lineWidth));
+    row.setSize(width, 55);
+    const clearBtn = row.getChild("clear");
+    const sizeBtn = row.getChild("sizeRelation");
+    const centerBtn = row.getChild("centerRelation");
+    const targetControl = row.getChild("target");
+    const relBtn = row.getChild("relations");
+    if (clearBtn) clearBtn.x = Math.max(120, width - 32);
+    if (sizeBtn) sizeBtn.x = Math.max(92, width - 60);
+    if (centerBtn) centerBtn.x = Math.max(64, width - 88);
+    if (targetControl) targetControl.setSize(Math.max(80, width - 68), targetControl.height);
+    if (relBtn) relBtn.setSize(Math.max(80, width - 40), 20);
+}
+
+export interface NativeRelationTypePopupHandle {
+    popup: fgui.GComponent;
+    close(commit: boolean): void;
+}
+
+export function openNativeRelationTypePopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initialRelations: ReadonlyArray<{ type: number; usePercent: boolean }>;
+    componentRoot?: boolean;
+    onDraftChange?: (next: Array<{ type: number; usePercent: boolean }>) => void;
+    onCommit?: (next: Array<{ type: number; usePercent: boolean }>) => void;
+    onClose?: () => void;
+}): NativeRelationTypePopupHandle {
+    const popup = fgui.UIPackage.createObject(
+        "Builder",
+        options.componentRoot ? "RelationTypePopup2" : "RelationTypePopup",
+    ).asCom;
+    popup.name = "desktopRelationTypePopup";
+
+    const draft = new Map<number, boolean>(
+        options.initialRelations.map((entry) => [entry.type, entry.usePercent]),
+    );
+    const readDraft = (): Array<{ type: number; usePercent: boolean }> => (
+        RELATION_TYPE_DEFINITIONS
+            .filter((def) => draft.has(def.uamType))
+            .map((def) => ({ type: def.uamType, usePercent: Boolean(draft.get(def.uamType)) }))
+    );
+
+    const syncButtons = (): void => {
+        for (const def of RELATION_TYPE_DEFINITIONS) {
+            const relationLabel = popup.getChild(def.popupChildName);
+            if (!relationLabel) continue;
+            const titleButton = relationLabel.asCom.getChild("title").asButton;
+            const percentButton = relationLabel.asCom.getChild("percent").asButton;
+            const state = draft.get(def.uamType);
+            titleButton.selected = state === false;
+            percentButton.selected = state === true;
+        }
+    };
+
+    for (const def of RELATION_TYPE_DEFINITIONS) {
+        const relationLabel = popup.getChild(def.popupChildName);
+        if (!relationLabel) continue;
+        const titleButton = relationLabel.asCom.getChild("title").asButton;
+        const percentButton = relationLabel.asCom.getChild("percent").asButton;
+        titleButton.onClick(options.eventOwner, () => {
+            const nextState = toggleRelationTitleState(draft.get(def.uamType));
+            if (nextState === undefined) draft.delete(def.uamType);
+            else draft.set(def.uamType, nextState);
+            syncButtons();
+            options.onDraftChange?.(readDraft());
+        });
+        percentButton.onClick(options.eventOwner, () => {
+            const nextState = toggleRelationPercentState(draft.get(def.uamType));
+            if (nextState === undefined) draft.delete(def.uamType);
+            else draft.set(def.uamType, nextState);
+            syncButtons();
+            options.onDraftChange?.(readDraft());
+        });
+    }
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readDraft() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+    popup.getChild("finish")?.onClick(options.eventOwner, () => {
+        shouldCommit = true;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        else finalize(true);
+    });
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+
+    syncButtons();
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    const maxX = Math.max(4, fgui.GRoot.inst.width - popup.width - 4);
+    const maxY = Math.max(4, fgui.GRoot.inst.height - popup.height - 4);
+    popup.setXY(
+        Math.max(4, Math.min(Math.round(popup.x), maxX)),
+        Math.max(4, Math.min(Math.round(popup.y), maxY)),
+    );
+
+    return {
+        popup,
+        close(commit: boolean): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
     };
 }
 
@@ -1339,10 +2160,27 @@ export function buildInlineRelationPanel(options: {
     editable: boolean;
     lineWidth: number;
     eventOwner: object;
+    pendingTargetIds?: readonly string[];
     onCommitRelations: (relations: DisplayNodeRelationModel["relations"]) => void;
-    onOpenRelationDialog: () => void;
+    onPickObject?: (request: ObjectPickRequest) => void;
+    onAddPendingTarget?: (targetId: string) => void;
+    onRemovePendingTarget?: (targetId: string) => void;
+    onReplacePendingTarget?: (previousTargetId: string, nextTargetId: string) => void;
+    onOpenRelationDialog?: () => void;
 }): InlinePanelBuildResult<undefined> | null {
-    const { workingProject, selector, editable, lineWidth, eventOwner, onCommitRelations, onOpenRelationDialog } = options;
+    const {
+        workingProject,
+        selector,
+        editable,
+        lineWidth,
+        eventOwner,
+        pendingTargetIds = [],
+        onCommitRelations,
+        onPickObject,
+        onAddPendingTarget,
+        onRemovePendingTarget,
+        onReplacePendingTarget,
+    } = options;
     const model = getDisplayNodeRelationModel(workingProject, selector);
     if (!model) return null;
 
@@ -1354,7 +2192,19 @@ export function buildInlineRelationPanel(options: {
     const addBtn = panel.getChild("add").asButton;
     addBtn.relations.clearAll();
     const disposers: Array<() => void> = [];
+    let activePopup: NativeRelationTypePopupHandle | null = null;
+    let lastRelationPopupClosedAt = 0;
 
+    const closePopups = (commit = false): void => {
+        if (activePopup) {
+            const current = activePopup;
+            activePopup = null;
+            current.close(commit);
+        }
+    };
+    disposers.push(() => closePopups(false));
+
+    const targetById = new Map(model.targets.map((target) => [target.id, target]));
     const grouped = new Map<string, Array<{ type: number; usePercent: boolean }>>();
     grouped.set("", []);
     for (const rel of model.relations) {
@@ -1363,56 +2213,134 @@ export function buildInlineRelationPanel(options: {
         existing.push({ type: rel.type, usePercent: rel.usePercent });
         grouped.set(key, existing);
     }
-    const targetNameMap = new Map(model.targets.map((target) => [target.id, target.name || target.id]));
+    for (const pendingId of pendingTargetIds) {
+        if (!pendingId || pendingId === selector.displayNodeId || !targetById.has(pendingId) || grouped.has(pendingId)) {
+            continue;
+        }
+        grouped.set(pendingId, []);
+    }
 
-    const toggleContainerPair = (pairTypes: number[]): void => {
+    const toggleContainerPair = (pairTypes: readonly number[]): void => {
         if (!editable) return;
+        closePopups(false);
         const containerRelations = model.relations.filter((rel) => !rel.targetNodeId);
         const hasAll = pairTypes.every((type) => containerRelations.some((rel) => rel.type === type));
-        const next = hasAll
-            ? model.relations.filter((rel) => rel.targetNodeId || !pairTypes.includes(rel.type))
+        const nextContainer = hasAll
+            ? containerRelations.filter((rel) => !pairTypes.includes(rel.type))
             : [
-                ...model.relations,
+                ...containerRelations,
                 ...pairTypes
                     .filter((type) => !containerRelations.some((rel) => rel.type === type))
-                    .map((type) => ({ targetNodeId: "", type, usePercent: false })),
+                    .map((type) => ({ type, usePercent: false })),
             ];
-        onCommitRelations(next);
+        onCommitRelations(replaceRelationsForTarget(model.relations, "", nextContainer));
     };
 
     const removeTarget = (targetId: string): void => {
         if (!editable) return;
+        closePopups(false);
+        if (targetId) onRemovePendingTarget?.(targetId);
         const next = model.relations.filter((rel) => (rel.targetNodeId || "") !== targetId);
         if (next.length !== model.relations.length) onCommitRelations(next);
+    };
+
+    const openPopupForTarget = (
+        targetId: string,
+        anchor: fgui.GObject,
+        initialItems: ReadonlyArray<{ type: number; usePercent: boolean }>,
+        summaryTarget?: fgui.GButton | null,
+    ): void => {
+        if (!editable) return;
+        if (Date.now() - lastRelationPopupClosedAt < 120) return;
+        closePopups(false);
+        const handle = openNativeRelationTypePopup({
+            anchor,
+            eventOwner,
+            initialRelations: initialItems,
+            onDraftChange: (draftItems) => {
+                if (summaryTarget && !summaryTarget.isDisposed) {
+                    setOverflowButtonTitle(summaryTarget, formatRelationSummaryZh(draftItems));
+                }
+            },
+            onCommit: (nextItems) => {
+                if (targetId && nextItems.length > 0) {
+                    onRemovePendingTarget?.(targetId);
+                } else if (targetId && nextItems.length === 0 && initialItems.length > 0) {
+                    onRemovePendingTarget?.(targetId);
+                } else if (targetId && nextItems.length === 0 && initialItems.length === 0) {
+                    return;
+                }
+                onCommitRelations(replaceRelationsForTarget(model.relations, targetId, nextItems));
+            },
+            onClose: () => {
+                if (activePopup === handle) activePopup = null;
+                lastRelationPopupClosedAt = Date.now();
+            },
+        });
+        activePopup = handle;
     };
 
     for (const [targetId, items] of grouped.entries()) {
         const isContainer = targetId === "";
         const row = list.addItemFromPool().asCom;
-        row.setSize(lineWidth, 55);
+        row.name = `inlineRelationRow_${targetId || "container"}`;
+        layoutRelationPropsItemRow(row, lineWidth);
         row.getController("c1").selectedIndex = isContainer ? 1 : 0;
         row.getController("valid").selectedIndex = items.length > 0 ? 1 : 0;
 
         if (!isContainer) {
-            const targetControl = row.getChild("target");
+            const targetControl = row.getChild("target")?.asCom;
             if (targetControl) {
-                targetControl.asLabel.title = targetNameMap.get(targetId) || targetId;
-                targetControl.touchable = false;
+                const targetInfo = targetById.get(targetId);
+                disposers.push(configureChildObjectInput(targetControl, {
+                    value: targetInfo
+                        ? { id: targetInfo.id, name: targetInfo.name, kind: targetInfo.kind }
+                        : { id: targetId, name: targetId, kind: "component" },
+                    editable,
+                    hideClear: true,
+                    tooltips: editable
+                        ? `目标元件：${targetInfo ? `${targetInfo.name} (${targetInfo.id})` : targetId}（点击从画布或显示列表切换目标）`
+                        : `目标元件：${targetInfo ? `${targetInfo.name} (${targetInfo.id})` : targetId}`,
+                    eventOwner,
+                    onPick: onPickObject
+                        ? () => {
+                            closePopups(false);
+                            const otherUsedTargets = [...grouped.keys()].filter((id) => Boolean(id) && id !== targetId);
+                            onPickObject({
+                                label: "切换关联目标元件",
+                                initialNodeId: targetId,
+                                excludeNodeId: selector.displayNodeId,
+                                disallowedNodeIds: otherUsedTargets,
+                                onConfirm: (pickedNodeId) => {
+                                    if (pickedNodeId === targetId) return;
+                                    if (items.length > 0) {
+                                        onRemovePendingTarget?.(targetId);
+                                        onCommitRelations(retargetRelationsRow(model.relations, targetId, pickedNodeId));
+                                    } else {
+                                        onReplacePendingTarget?.(targetId, pickedNodeId);
+                                    }
+                                },
+                            });
+                        }
+                        : undefined,
+                }));
             }
         } else {
             const sizeBtn = row.getChild("sizeRelation")?.asButton;
             const centerBtn = row.getChild("centerRelation")?.asButton;
             if (sizeBtn) {
+                sizeBtn.tooltips = "设置宽高关联（宽→宽, 高→高）";
                 setActionEnabled(sizeBtn, editable);
-                const onSizeClick = () => toggleContainerPair([11, 23]);
+                const onSizeClick = () => toggleContainerPair(CONTAINER_SIZE_RELATION_TYPES);
                 if (editable) {
                     sizeBtn.onClick(eventOwner, onSizeClick);
                     disposers.push(() => sizeBtn.offClick(eventOwner, onSizeClick));
                 }
             }
             if (centerBtn) {
+                centerBtn.tooltips = "设置居中关联（左右居中, 上下居中）";
                 setActionEnabled(centerBtn, editable);
-                const onCenterClick = () => toggleContainerPair([3, 15]);
+                const onCenterClick = () => toggleContainerPair(CONTAINER_CENTER_RELATION_TYPES);
                 if (editable) {
                     centerBtn.onClick(eventOwner, onCenterClick);
                     disposers.push(() => centerBtn.offClick(eventOwner, onCenterClick));
@@ -1423,9 +2351,10 @@ export function buildInlineRelationPanel(options: {
         const clearBtn = row.getChild("clear")?.asButton;
         if (clearBtn) {
             clearBtn.tooltips = isContainer ? "清除容器关联" : "移除对此元件的关联";
-            setActionEnabled(clearBtn, editable && items.length > 0);
+            const canClear = editable && (isContainer ? items.length > 0 : true);
+            setActionEnabled(clearBtn, canClear);
             const onClearClick = () => removeTarget(targetId);
-            if (editable && items.length > 0) {
+            if (canClear) {
                 clearBtn.onClick(eventOwner, onClearClick);
                 disposers.push(() => clearBtn.offClick(eventOwner, onClearClick));
             }
@@ -1433,15 +2362,13 @@ export function buildInlineRelationPanel(options: {
 
         const relBtn = row.getChild("relations")?.asButton;
         if (relBtn) {
-            const summary = items.length > 0
-                ? items.map((entry) => `${RELATION_LABELS_ZH[entry.type] || `#${entry.type}`}${entry.usePercent ? "%" : ""}`).join(", ")
-                : "（点击设置关联…）";
+            const summary = formatRelationSummaryZh(items);
             setOverflowButtonTitle(relBtn, summary);
-            relBtn.setSize(Math.max(80, lineWidth - 40), 20);
             setActionEnabled(relBtn, editable);
             if (editable) {
-                relBtn.onClick(eventOwner, onOpenRelationDialog);
-                disposers.push(() => relBtn.offClick(eventOwner, onOpenRelationDialog));
+                const onOpenPopup = () => openPopupForTarget(targetId, relBtn, items, relBtn);
+                relBtn.onClick(eventOwner, onOpenPopup);
+                disposers.push(() => relBtn.offClick(eventOwner, onOpenPopup));
             }
         }
     }
@@ -1451,12 +2378,316 @@ export function buildInlineRelationPanel(options: {
     list.setSize(lineWidth, rowHeight);
     panel.setSize(lineWidth, rowHeight + 30);
     addBtn.setXY(10, rowHeight + 4);
+    addBtn.tooltips = "点击进入对象选择模式，从画布或显示列表中点选关联目标元件";
     setActionEnabled(addBtn, editable);
-    if (editable) {
-        addBtn.onClick(eventOwner, onOpenRelationDialog);
-        disposers.push(() => addBtn.offClick(eventOwner, onOpenRelationDialog));
+    if (editable && onPickObject) {
+        const onAddTarget = (): void => {
+            closePopups(false);
+            const usedTargets = [...grouped.keys()].filter(Boolean);
+            onPickObject({
+                label: "关联目标元件",
+                excludeNodeId: selector.displayNodeId,
+                disallowedNodeIds: usedTargets,
+                onConfirm: (pickedNodeId) => {
+                    onAddPendingTarget?.(pickedNodeId);
+                },
+            });
+        };
+        addBtn.onClick(eventOwner, onAddTarget);
+        disposers.push(() => addBtn.offClick(eventOwner, onAddTarget));
     }
 
+    return { panel, editor: undefined, disposers };
+}
+
+export interface InlineDisplayPageControllerFields {
+    read: () => string;
+}
+
+export function buildInlineDisplayPageControllerPanel(options: {
+    currentPageController: string;
+    controllerNames: readonly string[];
+    editable: boolean;
+    lineWidth: number;
+    eventOwner: object;
+    onCommit: () => void;
+}): InlinePanelBuildResult<InlineDisplayPageControllerFields> {
+    const { controllerNames, editable, lineWidth, eventOwner, onCommit } = options;
+    let value = options.currentPageController;
+    const panel = fgui.UIPackage.createObject("Builder", "ComPropsPanel2").asCom;
+    panel.name = "commandDisplayPageControllerPanel";
+    panel.setSize(lineWidth, panel.height);
+    const disposers: Array<() => void> = [];
+    const control = panel.getChild("pageController");
+    if (control) {
+        control.asLabel.title = value;
+        control.touchable = editable;
+        control.grayed = !editable;
+        if (editable) {
+            disposers.push(bindDropdownPickerButton(control, {
+                eventOwner,
+                getOptions: () => controllerNames.map((name) => ({ label: name, value: name })),
+                getValue: () => value,
+                onSelect: (next) => {
+                    if (next === value) return;
+                    value = next;
+                    onCommit();
+                },
+                tooltips: "选择分页控制器（来自父组件控制器）",
+            }));
+        }
+    }
+    return {
+        panel,
+        editor: { read: () => value },
+        disposers,
+    };
+}
+
+export function buildInlineComponentRelationPanel(options: {
+    workingProject: unknown;
+    selector: EditorComponentSelector;
+    editable: boolean;
+    lineWidth: number;
+    eventOwner: object;
+    pendingTargetIds?: readonly string[];
+    onCommitRelations: (relations: DisplayNodeRelationModel["relations"]) => void;
+    onPickObject?: (request: ObjectPickRequest) => void;
+    onAddPendingTarget?: (targetId: string) => void;
+    onRemovePendingTarget?: (targetId: string) => void;
+    onReplacePendingTarget?: (previousTargetId: string, nextTargetId: string) => void;
+}): InlinePanelBuildResult<undefined> | null {
+    const {
+        workingProject,
+        selector,
+        editable,
+        lineWidth,
+        eventOwner,
+        pendingTargetIds = [],
+        onCommitRelations,
+        onPickObject,
+        onAddPendingTarget,
+        onRemovePendingTarget,
+        onReplacePendingTarget,
+    } = options;
+    const resource = findResource(workingProject, {
+        packageId: selector.packageId,
+        resourceId: selector.componentResourceId,
+    });
+    const component = resource?.kind === "component" ? resource.component : null;
+    if (!component) return null;
+
+    const rawRelations = (component.relations || [])
+        .filter((rel) => typeof rel.targetNodeId === "string" && rel.targetNodeId.length > 0)
+        .map((rel) => ({
+            targetNodeId: String(rel.targetNodeId),
+            type: Number(rel.type),
+            usePercent: Boolean(rel.usePercent),
+        }));
+    const targetById = new Map(
+        (component.displayList || []).flatMap((node) => (
+            node.id ? [[String(node.id), { id: String(node.id), name: String(node.name || node.id), kind: String(node.kind || "component") }]] : []
+        )),
+    );
+    const grouped = new Map<string, Array<{ type: number; usePercent: boolean }>>();
+    for (const rel of rawRelations) {
+        if (!rel.targetNodeId) continue;
+        const listForTarget = grouped.get(rel.targetNodeId) || [];
+        listForTarget.push({ type: rel.type, usePercent: rel.usePercent });
+        grouped.set(rel.targetNodeId, listForTarget);
+    }
+    for (const pendingId of pendingTargetIds) {
+        if (!pendingId || !targetById.has(pendingId) || grouped.has(pendingId)) continue;
+        grouped.set(pendingId, []);
+    }
+
+    const panel = fgui.UIPackage.createObject("Builder", "RelationPropsPanel").asCom;
+    panel.name = "commandRelationPanel";
+    panel.relations.clearAll();
+    const list = panel.getChild("list").asList;
+    list.removeChildrenToPool();
+    const addBtn = panel.getChild("add").asButton;
+    addBtn.relations.clearAll();
+    const disposers: Array<() => void> = [];
+    let activePopup: NativeInspectorPopupHandle | null = null;
+    let activeMenu: fgui.PopupMenu | null = null;
+    let lastRelationPopupClosedAt = 0;
+
+    const closePopups = (commit = false): void => {
+        if (activePopup) {
+            const current = activePopup;
+            activePopup = null;
+            current.close(commit);
+        }
+        disposePopupMenu(activeMenu);
+        activeMenu = null;
+    };
+    disposers.push(() => closePopups(false));
+
+    const removeTarget = (targetId: string): void => {
+        if (!editable) return;
+        closePopups(false);
+        onRemovePendingTarget?.(targetId);
+        const next = rawRelations.filter((rel) => rel.targetNodeId !== targetId);
+        if (next.length !== rawRelations.length) onCommitRelations(next);
+    };
+
+    const openPopupForTarget = (
+        targetId: string,
+        anchor: fgui.GObject,
+        initialItems: ReadonlyArray<{ type: number; usePercent: boolean }>,
+        summaryTarget?: fgui.GButton | null,
+    ): void => {
+        if (!editable) return;
+        if (Date.now() - lastRelationPopupClosedAt < 120) return;
+        closePopups(false);
+        const handle = openNativeRelationTypePopup({
+            anchor,
+            eventOwner,
+            initialRelations: initialItems,
+            componentRoot: true,
+            onDraftChange: (draftItems) => {
+                if (summaryTarget && !summaryTarget.isDisposed) {
+                    setOverflowButtonTitle(summaryTarget, formatRelationSummaryZh(draftItems));
+                }
+            },
+            onCommit: (nextItems) => {
+                if (nextItems.length > 0 || initialItems.length > 0) {
+                    onRemovePendingTarget?.(targetId);
+                } else {
+                    return;
+                }
+                onCommitRelations(replaceRelationsForTarget(rawRelations, targetId, nextItems));
+            },
+            onClose: () => {
+                if (activePopup === handle) activePopup = null;
+                lastRelationPopupClosedAt = Date.now();
+            },
+        });
+        activePopup = handle;
+    };
+
+    for (const [targetId, items] of grouped.entries()) {
+        const row = list.addItemFromPool().asCom;
+        row.name = `inlineComponentRelationRow_${targetId}`;
+        layoutRelationPropsItemRow(row, lineWidth);
+        row.getController("c1").selectedIndex = 0;
+        row.getController("valid").selectedIndex = items.length > 0 ? 1 : 0;
+        const targetControl = row.getChild("target")?.asCom;
+        if (targetControl) {
+            const targetInfo = targetById.get(targetId);
+            disposers.push(configureChildObjectInput(targetControl, {
+                value: targetInfo
+                    ? { id: targetInfo.id, name: targetInfo.name, kind: targetInfo.kind }
+                    : { id: targetId, name: targetId, kind: "component" },
+                editable,
+                hideClear: true,
+                tooltips: editable
+                    ? `目标子元件：${targetInfo ? `${targetInfo.name} (${targetInfo.id})` : targetId}（点击切换目标）`
+                    : `目标子元件：${targetInfo ? `${targetInfo.name} (${targetInfo.id})` : targetId}`,
+                eventOwner,
+                onPick: () => {
+                    closePopups(false);
+                    const otherUsedTargets = [...grouped.keys()].filter((id) => id !== targetId);
+                    if (onPickObject) {
+                        onPickObject({
+                            label: "切换组件关联目标子元件",
+                            initialNodeId: targetId,
+                            disallowedNodeIds: otherUsedTargets,
+                            onConfirm: (pickedNodeId) => {
+                                if (!pickedNodeId || pickedNodeId === targetId) return;
+                                if (items.length > 0) {
+                                    onRemovePendingTarget?.(targetId);
+                                    onCommitRelations(retargetRelationsRow(rawRelations, targetId, pickedNodeId));
+                                } else {
+                                    onReplacePendingTarget?.(targetId, pickedNodeId);
+                                }
+                            },
+                        });
+                        return;
+                    }
+                    const available = [...targetById.values()].filter((candidate) => !otherUsedTargets.includes(candidate.id) && candidate.id !== targetId);
+                    if (available.length === 0) return;
+                    const menu = new fgui.PopupMenu();
+                    activeMenu = menu;
+                    for (const candidate of available) {
+                        menu.addItem(`${candidate.name} (${candidate.id})`, () => {
+                            if (items.length > 0) {
+                                onRemovePendingTarget?.(targetId);
+                                onCommitRelations(retargetRelationsRow(rawRelations, targetId, candidate.id));
+                            } else {
+                                onReplacePendingTarget?.(targetId, candidate.id);
+                            }
+                        });
+                    }
+                    menu.show(targetControl);
+                },
+            }));
+        }
+        const clearBtn = row.getChild("clear")?.asButton;
+        if (clearBtn) {
+            clearBtn.tooltips = "移除对此子元件的关联";
+            setActionEnabled(clearBtn, editable);
+            if (editable) {
+                const onClearClick = () => removeTarget(targetId);
+                clearBtn.onClick(eventOwner, onClearClick);
+                disposers.push(() => clearBtn.offClick(eventOwner, onClearClick));
+            }
+        }
+        const relBtn = row.getChild("relations")?.asButton;
+        if (relBtn) {
+            setOverflowButtonTitle(relBtn, formatRelationSummaryZh(items));
+            setActionEnabled(relBtn, editable);
+            if (editable) {
+                const onOpenPopup = () => openPopupForTarget(targetId, relBtn, items, relBtn);
+                relBtn.onClick(eventOwner, onOpenPopup);
+                disposers.push(() => relBtn.offClick(eventOwner, onOpenPopup));
+            }
+        }
+    }
+
+    const rowHeight = grouped.size * 55;
+    list.setXY(0, 0);
+    list.setSize(lineWidth, rowHeight);
+    panel.setSize(lineWidth, rowHeight + 30);
+    addBtn.setXY(10, rowHeight + 4);
+    const hasUnusedChildren = [...targetById.keys()].some((id) => !grouped.has(id));
+    addBtn.tooltips = hasUnusedChildren
+        ? "添加组件根级关联（关联到当前组件的子元件）"
+        : "当前组件没有可新增关联的子元件";
+    setActionEnabled(addBtn, editable && hasUnusedChildren);
+    if (editable && hasUnusedChildren) {
+        const onAddTarget = (): void => {
+            closePopups(false);
+            const usedTargets = [...grouped.keys()];
+            if (onPickObject && onAddPendingTarget) {
+                onPickObject({
+                    label: "组件根级关联目标子元件",
+                    disallowedNodeIds: usedTargets,
+                    onConfirm: (pickedNodeId) => {
+                        if (pickedNodeId) onAddPendingTarget(pickedNodeId);
+                    },
+                });
+                return;
+            }
+            const available = [...targetById.values()].filter((candidate) => !usedTargets.includes(candidate.id));
+            if (available.length === 0) return;
+            const menu = new fgui.PopupMenu();
+            activeMenu = menu;
+            for (const candidate of available) {
+                menu.addItem(`${candidate.name} (${candidate.id})`, () => {
+                    if (onAddPendingTarget) {
+                        onAddPendingTarget(candidate.id);
+                    } else {
+                        openPopupForTarget(candidate.id, addBtn, []);
+                    }
+                });
+            }
+            menu.show(addBtn);
+        };
+        addBtn.onClick(eventOwner, onAddTarget);
+        disposers.push(() => addBtn.offClick(eventOwner, onAddTarget));
+    }
     return { panel, editor: undefined, disposers };
 }
 

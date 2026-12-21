@@ -5,12 +5,14 @@ import {
 import { createCommonDisplayNodePropsCommands } from "../commands/DisplayNodePropsLogic";
 import {
     prepareSetComponentProperties,
+    prepareSetComponentRelations,
     prepareUpdateDisplayNodeGears,
     prepareUpdateDisplayNodeRelations,
     type DisplayNodeRelationModel,
     type TypedGearModel,
 } from "../commands/HighRiskAuthoringTransactions";
 import type { ComponentEditableProperties } from "../model/EditorCommand";
+import type { ObjectPickRequest } from "../runtime/RelationTypeMapping";
 import type { EditorModule } from "../workbench/EditorWorkbench";
 import type { FairyGuiEditorWorkbenchHost } from "../workbench/EditorShellModuleHost";
 import { DOCUMENT_AUTHORING_SERVICE, EditorDocumentAuthoring } from "./DocumentAuthoringModule";
@@ -22,6 +24,8 @@ export const INSPECTOR_SERVICE = "fairygui.inspector";
 
 export class EditorInspector extends InspectorController {
     private actionHandler: ((action: InspectorPanelAction) => void) | null = null;
+    private objectPickHandler: ((request: ObjectPickRequest) => void) | null = null;
+    private readonly pendingRelationTargets = new Map<string, string[]>();
     private componentCustomPropertiesEditable = false;
 
     constructor(
@@ -56,18 +60,32 @@ export class EditorInspector extends InspectorController {
             this.renderResourceFolder(folder, this.session.commandAdapter.getSessionState().liveSession);
             return;
         }
+        const selectedPackage = this.document.getSelectedPackage();
+        const selectedComponent = this.document.getSelectedComponent();
+        const selectedNode = this.document.getSelectedNode();
+        const pendingKey = selectedPackage && selectedComponent
+            ? this.getPendingRelationKey(
+                selectedPackage.id,
+                selectedComponent.id,
+                selectedNode ? selectedNode.id : "__component__",
+            )
+            : "";
         this.renderSnapshot({
             snapshot,
             workingProject: this.session.liveSessionBridge.getWorkingProject(),
-            selectedPackage: this.document.getSelectedPackage(),
-            selectedComponent: this.document.getSelectedComponent(),
-            selectedNode: this.document.getSelectedNode(),
+            selectedPackage,
+            selectedComponent,
+            selectedNode,
             selectedNodes: this.document.getSelectedNodes(),
             commandSession: this.session.commandAdapter.getSessionState(),
             componentCustomPropertiesEditable,
             componentExtensions: this.session.liveSessionBridge.getComponentExtensions(),
+            pendingRelationTargetIds: pendingKey ? (this.pendingRelationTargets.get(pendingKey) || []) : [],
             onCommitComponent: (size, properties) => {
                 void this.applyInlineComponentProperties(size, properties);
+            },
+            onCommitComponentRelations: (relations) => {
+                void this.applyInlineComponentRelations(relations);
             },
             onCommitRelations: (relations) => {
                 void this.applyInlineRelations(relations);
@@ -75,6 +93,16 @@ export class EditorInspector extends InspectorController {
             onCommitGears: (gears) => {
                 void this.applyInlineGears(gears);
             },
+            onPickObject: this.objectPickHandler ? (request) => this.objectPickHandler?.(request) : undefined,
+            onAddPendingRelationTarget: pendingKey
+                ? (targetId) => this.addPendingRelationTarget(pendingKey, targetId)
+                : undefined,
+            onRemovePendingRelationTarget: pendingKey
+                ? (targetId) => this.removePendingRelationTarget(pendingKey, targetId, true)
+                : undefined,
+            onReplacePendingRelationTarget: pendingKey
+                ? (previousTargetId, nextTargetId) => this.replacePendingRelationTarget(pendingKey, previousTargetId, nextTargetId)
+                : undefined,
         });
     }
 
@@ -86,9 +114,54 @@ export class EditorInspector extends InspectorController {
         };
     }
 
+    bindObjectPick(handler: (request: ObjectPickRequest) => void): () => void {
+        if (this.objectPickHandler) throw new Error("Inspector object pick handler is already bound.");
+        this.objectPickHandler = handler;
+        return () => {
+            if (this.objectPickHandler === handler) this.objectPickHandler = null;
+        };
+    }
+
+    clearPendingRelationTargets(): void {
+        this.pendingRelationTargets.clear();
+    }
+
     dispose(): void {
         this.actionHandler = null;
+        this.objectPickHandler = null;
+        this.pendingRelationTargets.clear();
         this.clear();
+    }
+
+    private getPendingRelationKey(packageId: string, componentId: string, nodeId: string): string {
+        return `${packageId}/${componentId}/${nodeId}`;
+    }
+
+    private addPendingRelationTarget(key: string, targetId: string): void {
+        if (!targetId) return;
+        const current = this.pendingRelationTargets.get(key) || [];
+        if (!current.includes(targetId)) {
+            this.pendingRelationTargets.set(key, [...current, targetId]);
+        }
+        this.renderCurrent(this.componentCustomPropertiesEditable);
+    }
+
+    private removePendingRelationTarget(key: string, targetId: string, reRender: boolean): void {
+        const current = this.pendingRelationTargets.get(key);
+        if (!current || !current.includes(targetId)) return;
+        const next = current.filter((id) => id !== targetId);
+        if (next.length > 0) this.pendingRelationTargets.set(key, next);
+        else this.pendingRelationTargets.delete(key);
+        if (reRender) this.renderCurrent(this.componentCustomPropertiesEditable);
+    }
+
+    private replacePendingRelationTarget(key: string, previousTargetId: string, nextTargetId: string): void {
+        if (!nextTargetId || previousTargetId === nextTargetId) return;
+        const current = this.pendingRelationTargets.get(key) || [];
+        const next = current.map((id) => (id === previousTargetId ? nextTargetId : id));
+        if (!next.includes(nextTargetId)) next.push(nextTargetId);
+        this.pendingRelationTargets.set(key, [...new Set(next)]);
+        this.renderCurrent(this.componentCustomPropertiesEditable);
     }
 
     private handleAction(action: InspectorPanelAction): void {
@@ -225,6 +298,43 @@ export class EditorInspector extends InspectorController {
         });
     }
 
+    private async applyInlineComponentRelations(relations: DisplayNodeRelationModel["relations"]): Promise<void> {
+        const selectedPackage = this.document.getSelectedPackage();
+        const selectedComponent = this.document.getSelectedComponent();
+        if (!selectedPackage || !selectedComponent) return;
+        const targetPackageId = selectedPackage.id;
+        const targetComponentId = selectedComponent.id;
+        const identity = this.session.liveSessionBridge.captureSessionIdentity();
+        await this.session.runExclusive(async () => {
+            if (
+                this.document.getSelectedPackage()?.id !== targetPackageId
+                || this.document.getSelectedComponent()?.id !== targetComponentId
+            ) {
+                return false;
+            }
+            const preparation = prepareSetComponentRelations(
+                this.session.liveSessionBridge.getWorkingProject(),
+                { packageId: targetPackageId, componentResourceId: targetComponentId },
+                relations,
+            );
+            if (preparation.ok === false) {
+                if (preparation.code === "component_relations_unchanged") return true;
+                this.renderCurrent(this.componentCustomPropertiesEditable);
+                this.chrome.setStatus(`组件关联设置未生效：${preparation.message}`, "warning");
+                return false;
+            }
+            const outcome = await this.session.applyPreparationNow(preparation, identity);
+            if (outcome.ok) {
+                this.chrome.setStatus("已更新组件根级关联。");
+                return true;
+            }
+            this.document.refreshPreview();
+            this.renderCurrent(this.componentCustomPropertiesEditable);
+            this.chrome.setStatus(`组件关联更新失败：${outcome.kind}`, "error");
+            return false;
+        });
+    }
+
     private async applyInlineRelations(relations: DisplayNodeRelationModel["relations"]): Promise<void> {
         const selectedPackage = this.document.getSelectedPackage();
         const selectedComponent = this.document.getSelectedComponent();
@@ -257,6 +367,14 @@ export class EditorInspector extends InspectorController {
             }
             const outcome = await this.session.applyPreparationNow(preparation, identity);
             if (outcome.ok) {
+                const pendingKey = this.getPendingRelationKey(
+                    selector.packageId,
+                    selector.componentResourceId,
+                    selector.displayNodeId,
+                );
+                for (const rel of relations) {
+                    if (rel.targetNodeId) this.removePendingRelationTarget(pendingKey, rel.targetNodeId, false);
+                }
                 this.chrome.setStatus("已更新关联设置。");
                 return true;
             }

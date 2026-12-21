@@ -96,6 +96,7 @@ export type ProjectTreeInteractionContext = {
     applyLibraryDrop(state: LibraryDragState, point: { x: number; y: number }): Promise<void>;
     applyLibraryFolderMove?: (state: LibraryDragState, target: LibraryFolderDropTarget) => Promise<void>;
     applyHierarchyDrop(state: HierarchyDragState, target: HierarchyDropTarget): Promise<void>;
+    isObjectPickActive?: () => boolean;
     setDebugAttribute(name: string, value: string): void;
     setStatus(message: string): void;
 };
@@ -453,6 +454,11 @@ export class ProjectTreeInteractionController {
     }
 
     private onHierarchyDragStart(cell: fgui.GComponent, event: Laya.Event): void {
+        if (this.context.isObjectPickActive?.()) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
         const data = cell.treeNode?.data as HierarchyItemData | null;
         const component = this.context.getSelectedComponent();
         if (!data || !component) return;

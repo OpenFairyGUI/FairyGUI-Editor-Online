@@ -20,12 +20,24 @@ const {
     displayNodeSupportsGearKind,
     getDisplayNodeGearEditorModel,
     prepareGroupDisplayNodes,
+    prepareSetComponentCustomData,
     prepareSetComponentProperties,
+    prepareSetComponentRelations,
     prepareUpdateDisplayNodeGears,
     readComponentProperties,
+    readTextProperties,
     rebindTypedGearController,
 } = await importTypeScriptModule(
     "src/editor/commands/HighRiskAuthoringTransactions.ts",
+);
+const { normalizeLatestTransactionOperations } = await importTypeScriptModule(
+    "src/editor/services/LatestTransactionNormalizer.ts",
+);
+const {
+    createDisplayNodeSaveTarget,
+    createTransactionSaveTarget,
+} = await importTypeScriptModule(
+    "src/editor/services/BrowserSaveTargetVerifier.ts",
 );
 const {
     DISPLAY_NODE_BLEND_MODES,
@@ -402,7 +414,7 @@ const customBlendProject = applyUamTransaction(structuredClone(baselineReport.ua
 assert.equal(findLiveNode(customBlendProject, "n12").blendMode, "one_oneminussrcalpha");
 const customBlendSnapshot = createProjectSnapshotFromUamProject(customBlendProject, {
     projectPath: "test.fairy",
-    openfairyguiVersion: "0.11.0",
+    openfairyguiVersion: "0.12.0",
     reader: "UamBaseline",
 });
 const mappedBlendNode = customBlendSnapshot.packages.find((pkg) => pkg.id === liveOwner.packageId)
@@ -420,7 +432,7 @@ compRefNode.propertyOverrides = [{ target: "title", propertyId: 0, value: "Custo
 compRefNode.controllerOverrides = "c1,1,c2,0";
 const overridesSnapshot = createProjectSnapshotFromUamProject(projectWithOverrides, {
     projectPath: "test.fairy",
-    openfairyguiVersion: "0.11.0",
+    openfairyguiVersion: "0.12.0",
     reader: "UamBaseline",
 });
 const mappedCompRef = overridesSnapshot.packages.find((pkg) => pkg.id === liveOwner.packageId)
@@ -510,8 +522,158 @@ assert(inlinePanelsSrc.includes('const LOADER_FILL_TYPE_LABELS = ["无", "等比
 assert(inlinePanelsSrc.includes('"ui://Builder/GearPropsItem2"'), "Inline gear panel must render GearPropsItem2 for display/display2.");
 assert(inlinePanelsSrc.includes("{ integer: true, min: 0, max: 100 }"), "ComDesignPropsPanel alpha must use 0..100 integer range.");
 assert(shellSrc.includes("renderResource(resource, this.commandAdapter.getSessionState().liveSession)"), "renderResourceInspector must pass liveSession editable state.");
+assert(cmdPanelSrc.includes('child.name === "commandDisplayPageControllerPanel"'), "InspectorCommandPanel.layout() must include commandDisplayPageControllerPanel.");
+assert(!inlinePanelsSrc.includes("OpenFairyGUI 0.11.0 暂未开放"), "Component root relation panel must be unlocked on OpenFairyGUI 0.12.0.");
+
+// 6) OpenFairyGUI 0.12.0 unlocked Inspector transactions: RichText vars/faceDilate, TextInput, component overrides/pageController, root relations & customData
+const richTextFixture = structuredClone(baselineReport.uamProject);
+let richTextSelector = null;
+let textInputSelector = null;
+let componentRefSelector = null;
+let componentRefTargetCtrl = null;
+let componentRefParentCtrl = null;
+for (const pkg of richTextFixture.packages) {
+    for (const resource of pkg.resources) {
+        if (resource.kind !== "component" || !resource.component) continue;
+        for (const node of resource.component.displayList || []) {
+            if (!richTextSelector && node.kind === "richText") {
+                richTextSelector = { packageId: pkg.id, componentResourceId: resource.id, displayNodeId: node.id };
+            }
+            if (!textInputSelector && node.kind === "textInput") {
+                textInputSelector = { packageId: pkg.id, componentResourceId: resource.id, displayNodeId: node.id };
+            }
+            if (!componentRefSelector && node.kind === "component" && (resource.component.controllers || []).length > 0) {
+                const targetPkgId = node.resource?.packageId || pkg.id;
+                const targetPkg = richTextFixture.packages.find((candidate) => candidate.id === targetPkgId);
+                const targetRes = targetPkg?.resources.find((candidate) => candidate.id === node.resource?.resourceId && candidate.kind === "component");
+                const targetCtrl = targetRes?.component?.controllers?.find((ctrl) => (ctrl.pages || []).length > 0);
+                if (targetCtrl) {
+                    componentRefSelector = { packageId: pkg.id, componentResourceId: resource.id, displayNodeId: node.id };
+                    componentRefTargetCtrl = { name: targetCtrl.name, pageId: targetCtrl.pages[0].id };
+                    componentRefParentCtrl = resource.component.controllers[0].name;
+                }
+            }
+        }
+    }
+}
+assert(richTextSelector, "Baseline project must contain a richText node.");
+assert(textInputSelector, "Baseline project must contain a textInput node.");
+assert(componentRefSelector && componentRefTargetCtrl && componentRefParentCtrl, "Baseline project must contain a component reference node with resolvable target/parent controllers.");
+
+// 6a) RichText templateVarsEnabled + faceDilate through LatestTransactionNormalizer
+const findNodeBySelector = (project, sel) => project.packages
+    .find((p) => p.id === sel.packageId).resources
+    .find((r) => r.id === sel.componentResourceId).component.displayList
+    .find((n) => n.id === sel.displayNodeId);
+const richBefore = findNodeBySelector(richTextFixture, richTextSelector);
+const richProps = {
+    ...readTextProperties(richBefore),
+    templateVarsEnabled: true,
+    faceDilate: 0.25,
+};
+const normalizedRichOps = normalizeLatestTransactionOperations(richTextFixture, [{
+    opId: "op-richtext-vars",
+    kind: "setDisplayNodeProps",
+    selector: richTextSelector,
+    props: { textProperties: richProps },
+}]);
+assert.equal(normalizedRichOps[0].props.textProperties.templateVarsEnabled, true);
+assert.equal(normalizedRichOps[0].props.textProperties.faceDilate, 0.25);
+assert.equal("demoText" in normalizedRichOps[0].props.textProperties, false);
+const richCommitted = applyUamTransaction(structuredClone(richTextFixture), normalizedRichOps);
+const richAfter = findNodeBySelector(richCommitted, richTextSelector);
+assert.equal(richAfter.templateVarsEnabled, true);
+assert.equal(richAfter.faceDilate, 0.25);
+
+// 6b) TextInput textInputProperties transaction + Save target summary
+const nextInputProps = {
+    promptText: "Enter name",
+    maxLength: 32,
+    restrict: "0-9A-Za-z",
+    password: true,
+    keyboardType: 4,
+};
+const textInputOp = {
+    opId: "op-textinput-props",
+    kind: "setDisplayNodeProps",
+    selector: textInputSelector,
+    props: { textInputProperties: nextInputProps },
+};
+const textInputCommitted = applyUamTransaction(structuredClone(richTextFixture), [textInputOp]);
+const textInputAfter = findNodeBySelector(textInputCommitted, textInputSelector);
+assert.equal(textInputAfter.promptText, "Enter name");
+assert.equal(textInputAfter.maxLength, 32);
+assert.equal(textInputAfter.password, true);
+const textInputSaveTarget = createDisplayNodeSaveTarget(textInputCommitted, textInputSelector);
+assert(textInputSaveTarget && textInputSaveTarget.kind === "displayNode");
+assert.deepEqual(textInputSaveTarget.expected.textInputProperties, nextInputProps);
+
+// 6c) Component propertyOverrides + controllerOverrides + pageController write & clear
+const overrideOp = {
+    opId: "op-comp-overrides",
+    kind: "setDisplayNodeProps",
+    selector: componentRefSelector,
+    props: {
+        propertyOverrides: [{ target: "title", propertyId: 0, value: "OverrideText" }],
+        controllerOverrides: `${componentRefTargetCtrl.name},${componentRefTargetCtrl.pageId}`,
+        pageController: componentRefParentCtrl,
+    },
+};
+const overrideCommitted = applyUamTransaction(structuredClone(richTextFixture), [overrideOp]);
+const overrideNodeAfter = findNodeBySelector(overrideCommitted, componentRefSelector);
+assert.deepEqual(overrideNodeAfter.propertyOverrides, [{ target: "title", propertyId: 0, value: "OverrideText" }]);
+assert.equal(overrideNodeAfter.controllerOverrides, `${componentRefTargetCtrl.name},${componentRefTargetCtrl.pageId}`);
+assert.equal(overrideNodeAfter.pageController, componentRefParentCtrl);
+const overrideSaveTarget = createDisplayNodeSaveTarget(overrideCommitted, componentRefSelector);
+assert(overrideSaveTarget && overrideSaveTarget.kind === "displayNode");
+assert.deepEqual(overrideSaveTarget.expected.propertyOverrides, [{ target: "title", propertyId: 0, value: "OverrideText" }]);
+assert.equal(overrideSaveTarget.expected.controllerOverrides, `${componentRefTargetCtrl.name},${componentRefTargetCtrl.pageId}`);
+assert.equal(overrideSaveTarget.expected.pageController, componentRefParentCtrl);
+const overrideCleared = applyUamTransaction(overrideCommitted, [{
+    opId: "op-comp-overrides-clear",
+    kind: "setDisplayNodeProps",
+    selector: componentRefSelector,
+    props: { propertyOverrides: [], controllerOverrides: "", pageController: "" },
+}]);
+const overrideNodeCleared = findNodeBySelector(overrideCleared, componentRefSelector);
+assert.equal(overrideNodeCleared.propertyOverrides, undefined);
+assert.equal(overrideNodeCleared.controllerOverrides, undefined);
+assert.equal(overrideNodeCleared.pageController, undefined);
+
+// 6d) Component root relations + customData via prepareSetComponentRelations / prepareSetComponentCustomData
+const compRelPrep = prepareSetComponentRelations(richTextFixture, liveOwner, [
+    { targetNodeId: "n12", type: 14, usePercent: false },
+]);
+assert.equal(compRelPrep.ok, true, JSON.stringify(compRelPrep));
+const compRelCommitted = applyUamTransaction(structuredClone(richTextFixture), [compRelPrep.transaction.operation]);
+const compRelTarget = compRelCommitted.packages
+    .find((p) => p.id === liveOwner.packageId).resources
+    .find((r) => r.id === liveOwner.componentResourceId).component;
+assert.deepEqual(compRelTarget.relations, [{ targetNodeId: "n12", type: 14, usePercent: false }]);
+const compRelSaveTarget = createTransactionSaveTarget(compRelCommitted, [compRelPrep.transaction.operation]);
+assert(compRelSaveTarget && compRelSaveTarget.kind === "transaction");
+assert.deepEqual(compRelSaveTarget.expected.value.relations, [{ targetNodeId: "n12", type: 14, usePercent: false }]);
+const compRelRestored = applyUamTransaction(compRelCommitted, [compRelPrep.transaction.inverseOperation]);
+const compRelRestoredComp = compRelRestored.packages
+    .find((p) => p.id === liveOwner.packageId).resources
+    .find((r) => r.id === liveOwner.componentResourceId).component;
+assert.equal(compRelRestoredComp.relations, undefined);
+
+const compCustomDataPrep = prepareSetComponentCustomData(richTextFixture, liveOwner, "meta=v12");
+assert.equal(compCustomDataPrep.ok, true, JSON.stringify(compCustomDataPrep));
+const compCustomDataCommitted = applyUamTransaction(structuredClone(richTextFixture), [compCustomDataPrep.transaction.operation]);
+const compCustomDataAfter = compCustomDataCommitted.packages
+    .find((p) => p.id === liveOwner.packageId).resources
+    .find((r) => r.id === liveOwner.componentResourceId).component;
+assert.equal(compCustomDataAfter.customData, "meta=v12");
+const compCustomDataRestored = applyUamTransaction(compCustomDataCommitted, [compCustomDataPrep.transaction.inverseOperation]);
+const compCustomDataRestoredComp = compCustomDataRestored.packages
+    .find((p) => p.id === liveOwner.packageId).resources
+    .find((r) => r.id === liveOwner.componentResourceId).component;
+assert.equal(compCustomDataRestoredComp.customData, "");
 
 console.log(JSON.stringify({
     ok: true,
     inspectorReaders: 15,
+    openfairygui012InspectorTransactions: 4,
 }));

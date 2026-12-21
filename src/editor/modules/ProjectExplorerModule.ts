@@ -116,6 +116,7 @@ export class EditorProjectExplorer {
     private readonly hierarchyHiddenNodes = new Map<string, Set<string>>();
     private readonly hierarchyShowAllInvisibles = new Set<string>();
     private libraryLinked = false;
+    private objectPickActive = false;
     private searchResults: DesktopProjectSearchResult[] = [];
     private indexedSnapshot: EditorProjectSnapshot | null = null;
     private readonly snapshotPackageIndex = new Map<string, {
@@ -177,6 +178,7 @@ export class EditorProjectExplorer {
                 applyLibraryDrop: (state, point) => this.displayListActions?.applyLibraryDrop(state, point) ?? Promise.resolve(),
                 applyLibraryFolderMove: (state, target) => this.handleLibraryFolderDrop(state, target),
                 applyHierarchyDrop: (state, target) => this.displayListActions?.applyHierarchyDrop(state, target) ?? Promise.resolve(),
+                isObjectPickActive: () => this.objectPickActive,
                 setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),
                 setStatus: (message) => chrome.setStatus(message),
             },
@@ -838,6 +840,7 @@ export class EditorProjectExplorer {
     }
 
     private selectHierarchyDragNode(data: HierarchyItemData): void {
+        if (this.objectPickActive) return;
         this.document.setActiveSelection(
             this.document.packageId,
             data.componentId,
@@ -845,6 +848,10 @@ export class EditorProjectExplorer {
             data.nodeId,
         );
         this.events?.documentSelectionChanged();
+    }
+
+    setObjectPickActive(active: boolean): void {
+        this.objectPickActive = active;
     }
 
     private getHierarchyDocumentKey(): string {

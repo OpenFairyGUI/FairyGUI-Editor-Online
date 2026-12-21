@@ -222,6 +222,12 @@ function getTransactionTargetState(
                 value: component ? {
                     size: cloneJson(component.size),
                     properties: cloneJson(component.properties),
+                    ...(operation.props.customData !== undefined
+                        ? { customData: String(component.customData ?? "") }
+                        : {}),
+                    ...(operation.props.relations !== undefined
+                        ? { relations: summarizeNodeRelations(component) }
+                        : {}),
                 } : undefined,
             };
         }
@@ -425,18 +431,27 @@ function getTransactionTargetState(
                 entity: "displayNode",
                 exists: Boolean(node),
                 value: node ? Object.fromEntries(
-                    Object.keys(operation.props).map((key) => [
-                        key,
-                        cloneJson(node[
-                            key === "componentInstanceProperties"
-                                ? "instanceProperties"
-                                : key === "componentCustomPropertyValues"
-                                    ? "customPropertyValues"
-                                    : key === "componentControllerPageOverrides"
-                                        ? "controllerPageOverrides"
-                                        : key
-                        ]),
-                    ]),
+                    Object.keys(operation.props).map((key) => {
+                        if (key === "textProperties") {
+                            return [key, cloneJson(readTextProperties(node as unknown as UamDisplayNodeLike))];
+                        }
+                        if (key === "textInputProperties") {
+                            return [key, cloneJson(readTextInputProperties(node as unknown as UamDisplayNodeLike))];
+                        }
+                        if (key === "propertyOverrides") {
+                            return [key, Array.isArray(node.propertyOverrides) ? cloneJson(node.propertyOverrides) : []];
+                        }
+                        if (key === "controllerOverrides") {
+                            return [key, String(node.controllerOverrides ?? "")];
+                        }
+                        if (key === "pageController") {
+                            return [key, String(node.pageController ?? "")];
+                        }
+                        return [
+                            key,
+                            cloneJson(node[key === "componentInstanceProperties" ? "instanceProperties" : key]),
+                        ];
+                    }),
                 ) : undefined,
             };
         }
@@ -886,8 +901,7 @@ function summarizeNode(node: unknown): EditorCommandNodeState {
         indent?: number;
         clickToExpand?: number;
         instanceProperties?: unknown;
-        customPropertyValues?: unknown[];
-        controllerPageOverrides?: unknown[];
+        propertyOverrides?: Array<{ target: string; propertyId: number; value: string }>;
         group?: string;
         customData?: string;
     };
@@ -986,21 +1000,18 @@ function summarizeNode(node: unknown): EditorCommandNodeState {
                 componentInstancePropertiesExplicit: true,
             }
             : {}),
-        ...(value.kind === "component" && Array.isArray(value.customPropertyValues)
+        ...(value.kind === "component" && Array.isArray(value.propertyOverrides) && value.propertyOverrides.length > 0
             ? {
-                componentCustomPropertyValues: cloneJson(
-                    value.customPropertyValues,
-                ) as EditorCommandNodeState["componentCustomPropertyValues"],
-                componentCustomPropertyValuesExplicit: true,
+                propertyOverrides: cloneJson(
+                    value.propertyOverrides,
+                ) as EditorCommandNodeState["propertyOverrides"],
             }
             : {}),
-        ...(value.kind === "component" && Array.isArray(value.controllerPageOverrides)
-            ? {
-                componentControllerPageOverrides: cloneJson(
-                    value.controllerPageOverrides,
-                ) as EditorCommandNodeState["componentControllerPageOverrides"],
-                componentControllerPageOverridesExplicit: true,
-            }
+        ...(value.kind === "component" && typeof value.controllerOverrides === "string" && value.controllerOverrides
+            ? { controllerOverrides: value.controllerOverrides }
+            : {}),
+        ...(typeof value.pageController === "string" && value.pageController
+            ? { pageController: value.pageController }
             : {}),
         group: String(value.group ?? ""),
     };
@@ -1048,8 +1059,9 @@ function nodeStatesMatch(
         stableJson(actual.loader3DProperties) === stableJson(expected.loader3DProperties) &&
         stableJson(actual.listProperties) === stableJson(expected.listProperties) &&
         stableJson(actual.componentInstanceProperties) === stableJson(expected.componentInstanceProperties) &&
-        stableJson(actual.componentCustomPropertyValues) === stableJson(expected.componentCustomPropertyValues) &&
-        stableJson(actual.componentControllerPageOverrides) === stableJson(expected.componentControllerPageOverrides) &&
+        stableJson(actual.propertyOverrides ?? []) === stableJson(expected.propertyOverrides ?? []) &&
+        (actual.controllerOverrides ?? "") === (expected.controllerOverrides ?? "") &&
+        (actual.pageController ?? "") === (expected.pageController ?? "") &&
         actual.group === expected.group
     );
 }
