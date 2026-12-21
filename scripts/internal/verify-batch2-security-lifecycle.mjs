@@ -893,6 +893,43 @@ const [
         assert.equal(pickerEl.listenerCount("cancel"), 0);
         assert.equal(closeCalls, 1);
 
+        // 4D-2: openBrowserColorPicker anchors <input type="color"> at the clicked control's viewport rect (never offscreen top-left).
+        globalThis.Laya = {
+            ...globalThis.Laya,
+            stage: {
+                ...(globalThis.Laya?.stage || {}),
+                width: 1440,
+                height: 900,
+                mouseX: 700,
+                mouseY: 450,
+            },
+        };
+        globalThis.document.querySelector = (selector) => (
+            selector === "canvas"
+                ? { getBoundingClientRect: () => ({ left: 20, top: 40, width: 1440, height: 900 }) }
+                : null
+        );
+        const cleanupAnchoredPicker = formControlsModule.openBrowserColorPicker({
+            initialColor: "#abcdef",
+            ariaLabel: "Anchored color",
+            anchor: {
+                isDisposed: false,
+                width: 34,
+                height: 20,
+                localToGlobal: (x, y) => ({ x: 400 + x, y: 200 + y }),
+            },
+            onInput: () => {},
+        });
+        const anchoredEl = createdPickers[1];
+        assert.equal(anchoredEl.style.left, "420px", "Color picker must align horizontally with anchor control.");
+        assert.equal(anchoredEl.style.top, "240px", "Color picker must align vertically with anchor control.");
+        assert.equal(anchoredEl.style.width, "34px");
+        assert.equal(anchoredEl.style.height, "20px");
+        assert.equal(anchoredEl.style.opacity, "0");
+        assert.equal(anchoredEl.style.pointerEvents, "none");
+        cleanupAnchoredPicker();
+        assert.equal(anchoredEl.removed, true);
+
         // 4E: ProjectImportDialog opens a true modal fgui.Window and ignores late pick() errors after close().
         let rejectPick;
         const pickPromise = new Promise((_resolve, reject) => { rejectPick = reject; });

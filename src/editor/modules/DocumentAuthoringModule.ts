@@ -667,8 +667,8 @@ export class EditorDocumentAuthoring {
     }
 
     render(snapshot: EditorProjectSnapshot): void {
-        const dirty = this.session.commandAdapter.getSessionState().dirty;
-        this.workspace.render(snapshot, this.getActiveTab(snapshot), dirty);
+        const dirtyDocuments = this.session.commandAdapter.getDirtyDocumentIds();
+        this.workspace.render(snapshot, this.getActiveTab(snapshot), dirtyDocuments);
         this.syncPreviewScope(snapshot);
         this.persist(snapshot);
     }

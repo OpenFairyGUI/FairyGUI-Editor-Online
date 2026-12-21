@@ -99,7 +99,46 @@ export interface DisplayNodeEditableProps {
     group?: string;
 }
 
-export type DisplayNodeBlendMode = "normal" | "none" | "add" | "multiply" | "screen" | "erase";
+export const DISPLAY_NODE_BLEND_MODES = [
+    "normal",
+    "none",
+    "add",
+    "multiply",
+    "screen",
+    "erase",
+    "mask",
+    "below",
+    "off",
+    "one_oneminussrcalpha",
+    "custom1",
+    "custom2",
+    "custom3",
+] as const;
+
+export const DISPLAY_NODE_BLEND_MODE_LABELS: readonly string[] = [
+    "正常",
+    "无",
+    "叠加",
+    "正片叠底",
+    "滤色",
+    "擦除",
+    "遮罩",
+    "底部",
+    "关闭",
+    "反源透明",
+    "自定义 1",
+    "自定义 2",
+    "自定义 3",
+];
+
+export type DisplayNodeBlendMode = (typeof DISPLAY_NODE_BLEND_MODES)[number];
+
+export function normalizeDisplayNodeBlendMode(value: unknown): DisplayNodeBlendMode {
+    return typeof value === "string"
+        && (DISPLAY_NODE_BLEND_MODES as readonly string[]).includes(value)
+        ? value as DisplayNodeBlendMode
+        : "normal";
+}
 
 export interface DisplayNodeCommonEditableProperties {
     locked: boolean;

@@ -1,11 +1,12 @@
-import type {
-    DisplayNodeEditableProps,
-    EditorCommandError,
-    EditorCommandNodeState,
-    EditorCommandOperation,
-    EditorDisplayNodeSelector,
-    SetDisplayNodePropsCommand,
-    SetDisplayNodePropsOperation,
+import {
+    DISPLAY_NODE_BLEND_MODES,
+    type DisplayNodeEditableProps,
+    type EditorCommandError,
+    type EditorCommandNodeState,
+    type EditorCommandOperation,
+    type EditorDisplayNodeSelector,
+    type SetDisplayNodePropsCommand,
+    type SetDisplayNodePropsOperation,
 } from "../model/EditorCommand";
 import type {
     EditorProjectSnapshot,
@@ -242,7 +243,7 @@ export function validateSetDisplayNodeProps(snapshot: EditorProjectSnapshot | nu
     }
     if (
         command.props.blendMode !== undefined
-        && !["normal", "none", "add", "multiply", "screen", "erase"].includes(command.props.blendMode)
+        && !(DISPLAY_NODE_BLEND_MODES as readonly string[]).includes(command.props.blendMode)
     ) {
         return { code: "invalid_blend_mode", field: "blendMode", message: "Display node blend mode is invalid." };
     }

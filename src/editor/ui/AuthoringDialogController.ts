@@ -80,6 +80,7 @@ import type {
 } from "../model/ProjectSnapshot";
 import type { FairyPackageImportConflictStrategy } from "../services/FairyPackageTransfer";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
+import { disposeGObject } from "./EditorFormControls";
 
 export type ComponentTemplateKind =
     | "label"
@@ -102,6 +103,8 @@ interface AuthoringDialogControllerOptions {
     getSelectedDisplayNode: () => ProjectSnapshotDisplayNode | null;
     getSelectedDisplayNodeSelector: () => EditorDisplayNodeSelector | null;
     getSelectedComponentSelector: () => EditorComponentSelector | null;
+    getActiveDocumentComponent?: () => ProjectSnapshotComponent | null;
+    getActiveDocumentComponentSelector?: () => EditorComponentSelector | null;
     getSelectedControllerName: () => string;
     setSelectedControllerName: (name: string) => void;
     getSelectedTransitionName: () => string;
@@ -144,13 +147,16 @@ export class AuthoringDialogController {
 
     constructor(private readonly options: AuthoringDialogControllerOptions) {}
 
-    getActiveDialog(): fgui.Window | null { return this.activeDialog; }
+    getActiveDialog(): fgui.Window | null {
+        if (this.activeDialog?.isDisposed) this.activeDialog = null;
+        return this.activeDialog;
+    }
     setActiveDialog(dialog: fgui.Window | null): void { this.activeDialog = dialog; }
 
     dispose(): void {
-        this.activeDialog?.dispose();
+        disposeGObject(this.activeDialog);
         this.activeDialog = null;
-        this.controllerDialog?.dispose();
+        disposeGObject(this.controllerDialog);
         this.controllerDialog = null;
     }
 
@@ -378,7 +384,10 @@ export class AuthoringDialogController {
 
     private createControllerEditorContext(): ControllerEditorContext {
         return {
-            getSelectedComponentSelector: this.options.getSelectedComponentSelector,
+            getSelectedComponentSelector: () => (
+                this.options.getActiveDocumentComponentSelector?.()
+                ?? this.options.getSelectedComponentSelector()
+            ),
             getWorkingProject: this.options.getWorkingProject,
             getControllerDialog: () => this.controllerDialog,
             setControllerDialog: (dialog) => { this.controllerDialog = dialog; },
@@ -395,10 +404,11 @@ export class AuthoringDialogController {
     }
 
     private createTimelineItemEditorContext(): TimelineItemEditorContext {
-        const selector = this.options.getSelectedComponentSelector();
+        const selector = this.options.getActiveDocumentComponentSelector?.()
+            ?? this.options.getSelectedComponentSelector();
         return {
             selector,
-            component: this.options.getSelectedComponent(),
+            component: this.options.getActiveDocumentComponent?.() ?? this.options.getSelectedComponent(),
             transitionName: this.options.getSelectedTransitionName(),
             soundResources: selector
                 ? this.options.getProjectSnapshot()?.packages

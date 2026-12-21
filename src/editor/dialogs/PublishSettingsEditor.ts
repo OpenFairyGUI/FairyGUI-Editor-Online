@@ -128,11 +128,22 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     dialog.modal = true;
     dialog.name = "desktopPublishSettingsDialog";
     const content = fgui.UIPackage.createObject("Builder", "PublishDialog").asCom;
+    content.setSize(750, 588);
+    content.getChild("n1")?.setSize(196, 518);
+    content.getChild("pkgs")?.setSize(194, 516);
+    content.getChild("n132")?.setSize(1, 519);
+    content.getChild("n119")?.setXY(0, 542);
+    for (const footerName of ["publishAll", "publishDesc", "publish", "close"]) {
+        const btn = content.getChild(footerName);
+        if (btn) btn.y = 553;
+    }
     addDialogBackground(content);
     dialog.contentPane = content;
     const controller = content.getController("global");
     const globalPanel = content.getChild("globalSettings").asCom;
     const packagePanel = content.getChild("packageSettings").asCom;
+    globalPanel.setSize(544, 484);
+    packagePanel.setSize(544, 484);
     globalPanel.getController("support_atlas").selectedIndex = 1;
     packagePanel.getController("support_atlas").selectedIndex = 1;
     const layoutGlobalSections = (): void => {
@@ -164,6 +175,8 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
                     ],
                 },
             ],
+            6,
+            8,
         );
     };
     const layoutPackageSections = (): void => {
@@ -190,6 +203,8 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
                 { members: ["exclude_bar"] },
                 { members: ["n183", "n180", "excludedList", "removeExcluded", "addExcluded"] },
             ],
+            6,
+            8,
         );
     };
     reflowNestedGroups(globalPanel);
@@ -230,6 +245,53 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         const pkgBrowse = packagePanel.getChild(name);
         if (pkgBrowse) pkgBrowse.visible = false;
     }
+    for (const name of ["path", "branchPath", "codePath"]) {
+        const input = globalPanel.getChild(name);
+        if (input) {
+            input.x = 113;
+            input.setSize(400, 20);
+        }
+    }
+    for (const [name, infoName] of [["path", "n177"], ["branchPath", "n197"]] as const) {
+        const input = packagePanel.getChild(name);
+        if (input) {
+            input.x = 113;
+            input.setSize(372, 20);
+        }
+        const info = packagePanel.getChild(infoName);
+        if (info) info.x = 493;
+    }
+    const pkgCodePath = packagePanel.getChild("codePath");
+    if (pkgCodePath) {
+        pkgCodePath.x = 113;
+        pkgCodePath.setSize(400, 20);
+    }
+    for (const name of ["n187", "n188"]) {
+        const labelNode = packagePanel.getChild(name);
+        if (labelNode) labelNode.x = 11;
+    }
+    for (const name of ["maxAtlasSize", "sizeOption"]) {
+        const combo = packagePanel.getChild(name);
+        if (combo) combo.x = 113;
+    }
+    for (const name of ["paging", "square"]) {
+        const checkbox = packagePanel.getChild(name);
+        if (checkbox) checkbox.x = 234;
+    }
+    const pkgRotation = packagePanel.getChild("rotation");
+    if (pkgRotation) pkgRotation.x = 329;
+    const pkgOpenDef = packagePanel.getChild("openDefinition");
+    if (pkgOpenDef) pkgOpenDef.x = 397;
+    const pkgPathOption = packagePanel.getChild("pathOption");
+    if (pkgPathOption) pkgPathOption.x = 113;
+    const pkgCodePathOption = packagePanel.getChild("codePathOption");
+    if (pkgCodePathOption) pkgCodePathOption.x = 113;
+    const pkgAtlasOption = packagePanel.getChild("atlasOption");
+    if (pkgAtlasOption) pkgAtlasOption.x = 113;
+    const pkgExtractAlpha = packagePanel.getChild("extractAlpha");
+    if (pkgExtractAlpha) pkgExtractAlpha.x = 113;
+    const pkgGenCode = packagePanel.getChild("genCode");
+    if (pkgGenCode) pkgGenCode.x = 113;
     for (const name of ["n30", "n38", "n44"]) {
         const sectionBar = globalPanel.getChild(name);
         if (sectionBar) sectionBar.touchable = false;

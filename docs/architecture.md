@@ -13,7 +13,7 @@ FairyGUI Editor Online 由编辑器外壳、统一编辑模型、浏览器工作
 
 ## 启动与构建
 
-Vite 以 `src/vite-entry.ts` 为 Web 入口。入口初始化冻结的 LayaAir 3.3.10 舞台，再调用 `src/Main.ts` 创建 FairyGUI `GRoot` 和 `Builder/MainView`。`assets/` 是 Vite 的 `publicDir`，其中的 LayaAir、FairyGUI 运行时、编辑器界面包和 OpenFairyGUI 浏览器包会原样进入构建产物。
+Vite 以 `src/vite-entry.ts` 为 Web 入口。入口初始化冻结的 LayaAir 3.4.4 舞台，再调用 `src/Main.ts` 创建 FairyGUI `GRoot` 和 `Builder/MainView`。`assets/` 是 Vite 的 `publicDir`，其中的 LayaAir、FairyGUI 运行时、编辑器界面包和 OpenFairyGUI 浏览器包会原样进入构建产物。
 
 `npm run publish:editor-ui` 使用 OpenFairyGUI CLI 的 `--project-type layabox` 从 `vendor/FairyGUI-Editor/ui` 发布 `assets/resources/ui`。submodule 保持上游原样；运行时在 `MainView` 创建前注册统一 Loader 扩展，并在 `EditorShell` 初始化时设置浏览器版启动入口、可见性和提示文字。
 

@@ -1,18 +1,18 @@
-import type {
-    DisplayNodeBlendMode,
-    DisplayNodeCommonEditableProperties,
-    EditorComponentSelector,
-    EditorDisplayNodeSelector,
-    GraphEditableProperties,
-    GroupEditableProperties,
-    ImageEditableProperties,
-    ListEditableProperties,
-    Loader3DEditableProperties,
-    LoaderEditableProperties,
-    MovieClipEditableProperties,
-    TextEditableProperties,
-    TextInputEditableProperties,
-    TreeEditableProperties,
+import {
+    normalizeDisplayNodeBlendMode,
+    type DisplayNodeCommonEditableProperties,
+    type EditorComponentSelector,
+    type EditorDisplayNodeSelector,
+    type GraphEditableProperties,
+    type GroupEditableProperties,
+    type ImageEditableProperties,
+    type ListEditableProperties,
+    type Loader3DEditableProperties,
+    type LoaderEditableProperties,
+    type MovieClipEditableProperties,
+    type TextEditableProperties,
+    type TextInputEditableProperties,
+    type TreeEditableProperties,
 } from "../model/EditorCommand";
 import type {
     ComponentInspection,
@@ -147,7 +147,7 @@ export function readCommonDisplayProperties(node: UamDisplayNodeLike): DisplayNo
             y: Number(node.skew?.y || 0),
         },
         tooltips: String(node.tooltips || ""),
-        blendMode: normalizeBlendMode(node.blendMode),
+        blendMode: normalizeDisplayNodeBlendMode(node.blendMode),
         filter: String(node.filter || ""),
         filterData: String(node.filterData || ""),
     };
@@ -163,16 +163,6 @@ export function readGroupProperties(node: UamDisplayNodeLike): GroupEditableProp
         autoSizeDisabled: node.autoSizeDisabled === true,
         mainGridIndex: Number(node.mainGridIndex ?? -1),
     };
-}
-
-function normalizeBlendMode(value: unknown): DisplayNodeBlendMode {
-    return value === "none"
-        || value === "add"
-        || value === "multiply"
-        || value === "screen"
-        || value === "erase"
-        ? value
-        : "normal";
 }
 
 export function readLoader3DProperties(node: UamDisplayNodeLike): Loader3DEditableProperties {

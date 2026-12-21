@@ -8,6 +8,7 @@ import {
 import {
     addInspectorLine,
     bindModalDialogLifecycle,
+    createDialogButton,
     createInspectorButton,
     setActionEnabled,
     setOverflowText,
@@ -161,7 +162,7 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
     dialog.modal = true;
     dialog.name = "browserPluginDialog";
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(560, 608);
+    content.setSize(560, 580);
     dialog.contentPane = content;
     content.getChild("frame").asLabel.title = "浏览器插件";
     content.getChild("n2").visible = false;
@@ -171,31 +172,49 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
     const pluginView = fgui.UIPackage.createObject("Builder", "PlugInView").asCom;
     pluginView.name = "browserPluginView";
     pluginView.setXY(12, 30);
-    pluginView.setSize(536, 468);
+    pluginView.setSize(536, 434);
     pluginView.getChild("pluginFolder").visible = false;
     pluginView.getChild("newPlugin").visible = false;
     pluginView.getChild("reload").visible = false;
     content.addChild(pluginView);
     const list = pluginView.getChild("list").asList;
     list.setXY(0, 0);
-    list.setSize(536, 468);
+    list.setSize(536, 434);
     list.selectionMode = fgui.ListSelectionMode.Single;
-    const install = createInspectorButton(content, "browserPluginInstall", "安装插件…", 12, 506, 92);
-    const reload = createInspectorButton(content, "browserPluginReload", "重新载入", 112, 506, 88);
-    const toggle = createInspectorButton(content, "browserPluginToggle", "启用", 208, 506, 76);
-    const uninstall = createInspectorButton(content, "browserPluginUninstall", "卸载", 292, 506, 76);
-    const cancel = createInspectorButton(content, "browserPluginClose", "关闭", 464, 506, 84);
+
+    const statusBox = new fgui.GGraph();
+    statusBox.name = "browserPluginStatusBox";
+    statusBox.touchable = false;
+    statusBox.setXY(12, 472);
+    statusBox.setSize(536, 48);
+    statusBox.drawRect(1, "#292828", "#303030");
+    content.addChild(statusBox);
+
     const description = addInspectorLine(
         content,
         "browserPluginDescription",
         "安装带版本号的 ESM 插件清单；新插件默认停用。",
-        14,
-        540,
-        532,
+        20,
+        478,
+        520,
         "#bdbdbd",
     );
     description.singleLine = false;
-    description.setSize(532, 52);
+    description.setSize(520, 36);
+
+    const footerDivider = new fgui.GGraph();
+    footerDivider.name = "browserPluginFooterDivider";
+    footerDivider.touchable = false;
+    footerDivider.setXY(12, 529);
+    footerDivider.setSize(536, 1);
+    footerDivider.drawRect(0, "#292828", "#292828");
+    content.addChild(footerDivider);
+
+    const install = createDialogButton(content, "browserPluginInstall", "安装插件…", 12, 540, 92, 25);
+    const reload = createDialogButton(content, "browserPluginReload", "重新载入", 112, 540, 84, 25);
+    const toggle = createDialogButton(content, "browserPluginToggle", "启用", 204, 540, 76, 25);
+    const uninstall = createDialogButton(content, "browserPluginUninstall", "卸载", 288, 540, 76, 25);
+    const cancel = createDialogButton(content, "browserPluginClose", "关闭", 464, 540, 84, 25);
     let busy = false;
 
     const selected = (): BrowserPluginSummary | null => {

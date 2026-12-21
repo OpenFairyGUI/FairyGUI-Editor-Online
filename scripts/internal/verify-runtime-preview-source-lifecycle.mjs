@@ -260,6 +260,13 @@ const controllerSource = readFileSync("src/editor/runtime/RuntimePreviewControll
 assert(!controllerSource.includes("BrowserProjectStorage"));
 assert(controllerSource.includes("this.previewSourceRevision === sourceRevision"));
 assert(controllerSource.includes("runtimePackageLoader: AuthoringRuntimePackageLoader"));
+assert(controllerSource.includes("scrollPane.touchEffect = false;"), "Canvas docContainer scrollPane must disable touchEffect so node dragging never fights scroll bouncing.");
+assert(controllerSource.includes("scrollPane.bouncebackEffect = false;"), "Canvas docContainer scrollPane must disable bouncebackEffect.");
+assert(controllerSource.includes("this.disableAuthoringRuntimeBehaviors(root);"), "Authoring preview must clear live runtime relations on previewRoot and direct children.");
+assert(controllerSource.includes("root.relations?.clearAll?.();"), "Authoring preview must clear container-level relations on previewRoot.");
+assert(controllerSource.includes("object.relations?.clearAll?.();"), "Authoring preview must clear direct-child relations on previewRoot children.");
+assert(controllerSource.includes("x: activeObject.x,"), "Pivot handle must track live dragged/resized/rotated object coordinates rather than stale snapshot coordinates.");
+assert(controllerSource.includes("if (!this.hasActivePointerInteraction()) this.setResizeCursor(cursor);"), "Resize handle hover must not hijack cursor during active drag interactions.");
 
 console.log(JSON.stringify({
     ok: true,

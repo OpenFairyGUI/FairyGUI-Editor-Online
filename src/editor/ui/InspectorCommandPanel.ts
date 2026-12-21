@@ -1,7 +1,9 @@
 import { findComponent } from "../commands/AuthoringTransactionSupport";
-import type {
-    ComponentEditableProperties,
-    EditorDisplayNodeSelector,
+import {
+    DISPLAY_NODE_BLEND_MODES,
+    DISPLAY_NODE_BLEND_MODE_LABELS,
+    type ComponentEditableProperties,
+    type EditorDisplayNodeSelector,
 } from "../model/EditorCommand";
 import type {
     DisplayNodeRelationModel,
@@ -25,6 +27,7 @@ import {
     setOverflowText,
 } from "./EditorFormControls";
 import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
+import { fairyGuiColorToRgbHex } from "../runtime/FairyGuiColor";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 import type { EditorNumericInput, EditorTextInput } from "./EditorUiExtensions";
@@ -456,8 +459,10 @@ export class InspectorCommandPanel {
 
     layout(): void {
         const lineWidth = Math.max(120, this.list.width - 16);
-        for (let index = 0; index < this.list.numChildren; index += 1) {
-            const child = this.list.getChildAt(index);
+        const handled = new Set<fgui.GObject>();
+        const layoutChild = (child: fgui.GObject): void => {
+            if (handled.has(child)) return;
+            handled.add(child);
             if (child.name.indexOf("projectInspectorLine") === 0) {
                 child.setSize(lineWidth, 20);
             } else if (child.name.startsWith("inspectorSectionTitle")) {
@@ -466,11 +471,19 @@ export class InspectorCommandPanel {
                 child.name === "inspectorInfoPanel"
                 || child.name === "commandBasicPanel"
                 || child.name === "commandTextPanel"
+                || child.name === "commandTextInputPanel"
                 || child.name === "commandImagePanel"
+                || child.name === "commandMovieClipPanel"
                 || child.name === "commandGraphPanel"
                 || child.name === "commandGroupPanel"
                 || child.name === "commandLoaderPanel"
+                || child.name === "commandLoader3DPanel"
                 || child.name === "commandListPanel"
+                || child.name === "commandButtonInstancePanel"
+                || child.name === "commandLabelInstancePanel"
+                || child.name === "commandSliderInstancePanel"
+                || child.name === "commandProgressBarInstancePanel"
+                || child.name === "commandComboBoxInstancePanel"
                 || child.name === "commandComponentPropsPanel"
                 || child.name === "commandComponentDesignPanel"
                 || child.name === "commandComponentEtcPanel"
@@ -484,6 +497,10 @@ export class InspectorCommandPanel {
                 if (child.name === "inspectorInfoPanel") {
                     const title = child.asCom.getChild("title");
                     title?.setSize(Math.max(40, lineWidth - (title?.x || 0) - 6), title.height);
+                } else if (child.name === "commandComponentPropsPanel") {
+                    const targetWidth = Math.max(80, lineWidth - 118);
+                    child.asCom.getChild("inlineComponentMask")?.setSize(targetWidth, 20);
+                    child.asCom.getChild("inlineComponentHitTest")?.setSize(targetWidth, 20);
                 } else if (child.name === "commandRelationPanel" || child.name === "commandGearPanel") {
                     const nestedList = child.asCom.getChild("list")?.asList;
                     if (nestedList) {
@@ -519,6 +536,12 @@ export class InspectorCommandPanel {
                     child.asCom.getChildAt(lineIndex).setSize(Math.max(100, lineWidth - 20), 20);
                 }
             }
+        };
+        for (let index = 0; index < this.list.numChildren; index += 1) {
+            layoutChild(this.list.getChildAt(index));
+        }
+        for (const panel of this.sectionPanels) {
+            layoutChild(panel);
         }
     }
 
@@ -682,8 +705,15 @@ export class InspectorCommandPanel {
                 icon.shrinkOnly = true;
             }
             const title = infoPanel.getChild("title").asButton;
+            const infoWidth = Math.max(40, lineWidth - title.x - 6);
+            title.setSize(infoWidth, title.height);
+            const titleText = title.getChild("title")?.asTextField;
+            if (titleText) {
+                titleText.autoSize = fgui.AutoSizeType.None;
+                titleText.singleLine = true;
+                titleText.setSize(infoWidth, Math.max(18, titleText.height));
+            }
             setOverflowButtonTitle(title, `${selectedNode.type} · ${selectedNode.name || selectedNode.id}`);
-            title.setSize(Math.max(40, lineWidth - title.x - 6), title.height);
             title.tooltips = "点击在资源库中定位源资源";
             title.onClick(this, () => this.emit("info:locateSource"));
             this.list.addChild(infoPanel);
@@ -738,8 +768,8 @@ export class InspectorCommandPanel {
             this.fields.scaleY = configurePanelNumericInput(basicPanel, "scaleY", selectedNode.scale.y, liveSession, { step: 0.1 });
             this.fields.skewX = configurePanelNumericInput(basicPanel, "skewX", selectedNode.skew.x, liveSession);
             this.fields.skewY = configurePanelNumericInput(basicPanel, "skewY", selectedNode.skew.y, liveSession);
-            this.fields.pivotX = configurePanelNumericInput(basicPanel, "pivotX", selectedNode.pivotX, liveSession && pivotEditable, { min: 0, max: 1, step: 0.05 });
-            this.fields.pivotY = configurePanelNumericInput(basicPanel, "pivotY", selectedNode.pivotY, liveSession && pivotEditable, { min: 0, max: 1, step: 0.05 });
+            this.fields.pivotX = configurePanelNumericInput(basicPanel, "pivotX", selectedNode.pivotX, liveSession && pivotEditable, { step: 0.05 });
+            this.fields.pivotY = configurePanelNumericInput(basicPanel, "pivotY", selectedNode.pivotY, liveSession && pivotEditable, { step: 0.05 });
             this.fields.alpha = configurePanelNumericInput(basicPanel, "alpha", selectedNode.alpha, liveSession, { min: 0, max: 1, step: 0.05 });
             this.fields.rotation = configurePanelNumericInput(basicPanel, "rotation", selectedNode.rotation, liveSession);
             this.fields.aspect = configurePanelButton(basicPanel, "aspectLocked", "保持比例", selectedNode.aspect, liveSession);
@@ -863,6 +893,7 @@ export class InspectorCommandPanel {
                 eventOwner: this,
                 onCommit: () => this.emit("command:apply"),
                 onEditVertices: () => this.emit("graph:editVertices"),
+                onOpenDetails: () => this.emit("properties:graph"),
                 quickPresets: options.quickPresets,
             });
             this.inlineDisposers.push(...builtGraph.disposers);
@@ -875,6 +906,7 @@ export class InspectorCommandPanel {
                 lineWidth,
                 eventOwner: this,
                 onCommit: () => this.emit("command:apply"),
+                onOpenDetails: () => this.emit("properties:loader"),
                 quickPresets: options.quickPresets,
             });
             this.inlineDisposers.push(...builtLoader.disposers);
@@ -1003,9 +1035,9 @@ export class InspectorCommandPanel {
             effectPanel.name = "commandEffectPanel";
             const blendLabel = effectPanel.getChild("n56");
             if (blendLabel) blendLabel.text = "混合模式";
-            const blendModes = ["normal", "none", "add", "multiply", "screen", "erase"];
+            const blendModes = [...DISPLAY_NODE_BLEND_MODES];
             this.fields.blendMode = effectPanel.getChild("blendMode").asComboBox;
-            this.fields.blendMode.items = ["正常", "无", "叠加", "正片叠底", "屏幕", "擦除"];
+            this.fields.blendMode.items = [...DISPLAY_NODE_BLEND_MODE_LABELS];
             this.fields.blendMode.values = blendModes;
             this.fields.blendMode.selectedIndex = Math.max(0, blendModes.indexOf(selectedNode.blendMode));
             this.fields.filter = effectPanel.getChild("filter").asComboBox;
@@ -1079,8 +1111,27 @@ export class InspectorCommandPanel {
         label("fontSize").title = String(selectedNode.fontSize);
         const leading = panel.getChild("leading") as EditorNumericInput;
         const letterSpacing = panel.getChild("letterSpacing") as EditorNumericInput;
+        leading.configure({ integer: true });
+        letterSpacing.configure({ integer: true });
         leading.text = String(selectedNode.textProperties.leading);
         letterSpacing.text = String(selectedNode.textProperties.letterSpacing);
+        leading.editable = editable;
+        letterSpacing.editable = editable;
+        const fontControl = panel.getChild("font").asCom;
+        const fontTitle = fontControl.getChild("title") as EditorTextInput | null;
+        if (fontTitle) {
+            fontTitle.touchable = editable;
+            fontTitle.grayed = !editable;
+            if (fontTitle.input) fontTitle.input.editable = editable;
+        }
+        const fontSizeControl = panel.getChild("fontSize").asCom;
+        const fontSizeNumeric = fontSizeControl.getChild("title") as EditorNumericInput | null;
+        if (fontSizeNumeric && typeof fontSizeNumeric.configure === "function") {
+            fontSizeNumeric.configure({ integer: true, min: 1, max: 512 });
+            fontSizeNumeric.editable = editable;
+            fontSizeNumeric.touchable = editable;
+            fontSizeNumeric.grayed = !editable;
+        }
         panel.getController("align").selectedIndex = selectedNode.textProperties.align;
         panel.getController("verticalAlign").selectedIndex = selectedNode.textProperties.vAlign;
         const autoSize = panel.getChild("autoSize").asComboBox;
@@ -1116,7 +1167,7 @@ export class InspectorCommandPanel {
             varsEnabled.tooltips = "富文本节点不支持模板变量。";
         }
 
-        const color = /^#[0-9a-f]{6}$/i.test(selectedNode.color) ? selectedNode.color : "#000000";
+        const color = fairyGuiColorToRgbHex(selectedNode.color, "#000000");
         const colorButton = panel.getChild("color").asButton;
         const colorSwatch = colorButton.getChild("n1").asGraph;
         colorSwatch.fillColor = color;
@@ -1143,8 +1194,14 @@ export class InspectorCommandPanel {
         this.fields.textEditor = textEditor;
         if (!editable) return panel;
 
-        for (const field of [textEditor.text, textEditor.font, textEditor.fontSize]) {
+        for (const field of [textEditor.text, textEditor.font]) {
             const input = field.getTextField();
+            if (input instanceof fgui.GTextInput) this.bindInputCommit(input);
+        }
+        if (fontSizeNumeric && typeof fontSizeNumeric.configure === "function") {
+            this.bindNumericCommit(fontSizeNumeric);
+        } else {
+            const input = textEditor.fontSize.getTextField();
             if (input instanceof fgui.GTextInput) this.bindInputCommit(input);
         }
         this.bindNumericCommit(leading);
@@ -1164,6 +1221,7 @@ export class InspectorCommandPanel {
             const dispose = openBrowserColorPicker({
                 initialColor: textEditor.color,
                 ariaLabel: "Text color",
+                anchor: colorButton,
                 dataAttributes: { "data-fairy-editor-text-color": selectedNode.id },
                 onInput: (nextColor) => {
                     textEditor.color = nextColor;
@@ -1219,7 +1277,6 @@ export class InspectorCommandPanel {
             }
             openColorPickerDialog();
         });
-        const fontControl = panel.getChild("font").asCom;
         const showFontMenu = (anchor: fgui.GObject, preferPresets: boolean): void => {
             disposePopupMenu(this.textFontMenu);
             const menu = new fgui.PopupMenu();
@@ -1264,7 +1321,6 @@ export class InspectorCommandPanel {
             fontPresetChild.tooltips = "字体快捷预设（来自项目设置 → 快捷菜单）";
             fontPresetChild.onClick(this, () => showFontMenu(fontPresetChild, true));
         }
-        const fontSizeControl = panel.getChild("fontSize").asCom;
         const fontSizePresetButton = fontSizeControl.getChild("btn");
         if (fontSizePresetButton) {
             fontSizePresetButton.tooltips = "字号快捷预设（来自项目设置 → 快捷菜单）";

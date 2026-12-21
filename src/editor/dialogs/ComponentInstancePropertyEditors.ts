@@ -214,7 +214,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         const swatchControl = panel.getChild("titleColor");
         const swatchGraph = swatchControl?.asCom?.getChild("n1")?.asGraph || null;
         const normalizedInitial = /^#[0-9a-f]{6}$/i.test(initialColor) ? initialColor : "#FFFFFF";
-        if (swatchGraph) swatchGraph.color = normalizedInitial;
+        if (swatchGraph) swatchGraph.fillColor = normalizedInitial;
         titleColorInput = createInspectorTextInput(
             panel,
             "componentInstanceTitleColorInput",
@@ -227,7 +227,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         titleColorInput.on(Laya.Event.INPUT, options.eventOwner, () => {
             const value = titleColorInput?.text.trim() || "";
             if (/^#[0-9a-f]{6}$/i.test(value)) {
-                if (swatchGraph) swatchGraph.color = value;
+                if (swatchGraph) swatchGraph.fillColor = value;
                 panel.getChild("titleColorSet").asButton.selected = true;
             }
         });
@@ -238,12 +238,13 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                 const current = titleColorInput?.text.trim() || normalizedInitial;
                 const applyPickedColor = (color: string): void => {
                     if (titleColorInput) titleColorInput.text = color;
-                    if (swatchGraph) swatchGraph.color = color;
+                    if (swatchGraph) swatchGraph.fillColor = color;
                     panel.getChild("titleColorSet").asButton.selected = true;
                 };
                 closeColorPicker = openBrowserColorPicker({
                     initialColor: /^#[0-9a-f]{6}$/i.test(current) ? current : "#FFFFFF",
                     ariaLabel: "Component title color",
+                    anchor: swatchControl,
                     onInput: applyPickedColor,
                     onChange: applyPickedColor,
                     onClose: () => { closeColorPicker = null; },
@@ -282,9 +283,20 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             }));
             setLabel("icon", initial.icon);
             setLabel("selectedIcon", initial.selectedIcon);
-            panel.getChild("soundSet").asButton.selected = Boolean(initial.sound);
+            const soundSetBtn = panel.getChild("soundSet").asButton;
+            const soundLabel = label("sound");
+            soundSetBtn.selected = Boolean(initial.sound);
             setLabel("sound", initial.sound);
-            setLabel("volume", initial.soundVolumeScale * 100);
+            const syncButtonSoundEnabled = (): void => {
+                const active = soundSetBtn.selected;
+                soundLabel.touchable = active;
+                soundLabel.grayed = !active;
+                const soundText = soundLabel.getTextField();
+                if (soundText instanceof fgui.GTextInput) soundText.editable = active;
+            };
+            soundSetBtn.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncButtonSoundEnabled);
+            syncButtonSoundEnabled();
+            setLabel("volume", Math.round(initial.soundVolumeScale * 100));
             setLabel("controller", initial.controller);
             setLabel("page", initial.page);
             pickerDisposers.push(bindDropdownPickerButton(panel.getChild("controller"), {

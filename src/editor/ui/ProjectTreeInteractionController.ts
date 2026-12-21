@@ -139,7 +139,7 @@ export class ProjectTreeInteractionController {
             this.setCellLabel(cell, this.nodeLabels.get(node) || "");
             const icon = this.nodeIcons.get(node);
             cell.icon = icon ? fgui.UIPackage.getItemURL("Builder", node.expanded ? icon.open : icon.closed) : "";
-            this.configureLibraryCell(cell, node.data as LibraryItemData | null);
+            this.configureLibraryCell(cell, node.data as LibraryItemData | null, true);
         };
     }
 
@@ -232,12 +232,12 @@ export class ProjectTreeInteractionController {
         (list as unknown as { _lastSelectedIndex: number })._lastSelectedIndex = -1;
     }
 
-    configureLibraryCell(cell: fgui.GComponent, data: LibraryItemData | null): void {
+    configureLibraryCell(cell: fgui.GComponent, data: LibraryItemData | null, skipLabel = false): void {
         if (cell.parent === this.libraryList) {
             const titleChild = cell.getChild("title");
-            if (titleChild) titleChild.touchable = false;
+            if (titleChild && titleChild.touchable) titleChild.touchable = false;
         }
-        if (cell.text) this.setCellLabel(cell, cell.text);
+        if (!skipLabel && cell.text) this.setCellLabel(cell, cell.text);
         cell.off(fgui.Events.DRAG_START, this, this.onLibraryDragStart);
         cell.off(fgui.Events.DRAG_MOVE, this, this.onLibraryDragMove);
         cell.off(fgui.Events.DRAG_END, this, this.onLibraryDragEnd);
@@ -246,17 +246,18 @@ export class ProjectTreeInteractionController {
         const sign = cell.getChild("sign");
         if (sign) {
             const loader = sign.asLoader;
-            loader.fill = fgui.LoaderFillType.Scale;
-            loader.shrinkOnly = true;
+            if (loader.fill !== fgui.LoaderFillType.Scale) loader.fill = fgui.LoaderFillType.Scale;
+            if (!loader.shrinkOnly) loader.shrinkOnly = true;
             const exportResourceId = data?.kind === "component"
                 ? data.componentId
                 : data?.kind === "resource"
                     ? data.resourceId
                     : "";
-            loader.url = exportResourceId
+            const nextSignUrl = exportResourceId
                 && this.context.isComponentExported(data!.packageId, exportResourceId)
                 ? fgui.UIPackage.getItemURL("Builder", "bullet_red")
                 : "";
+            if (loader.url !== nextSignUrl) loader.url = nextSignUrl;
         }
         if (data) cell.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onLibraryRightMouseDown, [cell]);
         if (
@@ -273,7 +274,7 @@ export class ProjectTreeInteractionController {
     }
 
     private setCellLabel(cell: fgui.GComponent, value: string): void {
-        cell.text = value;
+        if (cell.text !== value) cell.text = value;
         cell.tooltips = value;
         const title = cell.getChild("title")?.asTextField;
         if (title) setOverflowText(title, value);

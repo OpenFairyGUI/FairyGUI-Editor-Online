@@ -11,7 +11,7 @@ import {
     prepareAddWindowFrameComponent,
     type ButtonStateResourceUrls,
 } from "../commands/PackageComponentTransactions";
-import { addDialogBackground, bindModalDialogLifecycle, createInspectorButton, disposePopupMenu } from "../ui/EditorFormControls";
+import { addDialogBackground, bindModalDialogLifecycle, createDialogButton, disposePopupMenu } from "../ui/EditorFormControls";
 
 export type ComponentTemplateEditorContext = {
     packageId: string | null;
@@ -47,6 +47,7 @@ type TemplateDialogOptions = {
         prevChild: string;
         nextChild: string;
         getSteps(content: fgui.GComponent): number[];
+        pageMembers?: Record<number, string[]>;
     };
     configure?(content: fgui.GComponent): void;
     prepare(content: fgui.GComponent, name: string, path: string): HighRiskTransactionPreparation;
@@ -59,6 +60,7 @@ export function showLabelTemplateEditor(options: ComponentTemplateEditorContext)
         submitChild: "n6",
         pathBrowseChild: "n14",
         configure: (content) => {
+            content.getChild("n3")?.setSize(262, 20);
             const widthInput = getEmbeddedTextInput(content, "n8");
             const heightInput = getEmbeddedTextInput(content, "n10");
             widthInput.text = "400";
@@ -95,6 +97,14 @@ export function showButtonTemplateEditor(options: ComponentTemplateEditorContext
             { childName: "n10", kinds: ["image"], hint: "拖入或右键选择按下悬浮图片（可选）" },
         ],
         configure: (content) => {
+            content.getChild("n2")?.setSize(304, 20);
+            for (const labelName of ["n3", "n4", "n5", "n6"]) {
+                const labelNode = content.getChild(labelName)?.asTextField;
+                if (!labelNode) continue;
+                labelNode.singleLine = true;
+                labelNode.x = 22;
+                labelNode.setSize(143, 19);
+            }
             content.getController("c1").selectedIndex = 1;
             const widthInput = getEmbeddedTextInput(content, "n19");
             const heightInput = getEmbeddedTextInput(content, "n21");
@@ -149,6 +159,15 @@ export function showComboBoxTemplateEditor(options: ComponentTemplateEditorConte
             prevChild: "n63",
             nextChild: "n18",
             getSteps: () => [0, 1, 2, 3],
+            pageMembers: {
+                0: ["n17", "n31"],
+                1: ["n32", "n30", "n19", "n20", "n21", "n22", "n23", "n24", "n25", "n26", "n62", "n35"],
+                2: ["n36", "n64", "n38", "n41"],
+                3: ["n42", "n60", "n49", "n50", "n51", "n52", "n53", "n54", "n55", "n56", "n59", "n61", "n44"],
+            },
+        },
+        configure: (content) => {
+            content.getChild("n3")?.setSize(277, 20);
         },
         prepare: (content, name, path) => prepareAddComboBoxComponent(
             options.getWorkingProject(),
@@ -175,7 +194,21 @@ export function showProgressBarTemplateEditor(options: ComponentTemplateEditorCo
             { childName: "n83", kinds: ["image"], hint: "拖入或右键选择进度条伸缩图片（可选）" },
         ],
         configure: (content) => {
+            content.getChild("n3")?.setSize(284, 20);
+            for (const labelName of ["n36", "n82", "n87"]) {
+                const labelNode = content.getChild(labelName)?.asTextField;
+                if (!labelNode) continue;
+                labelNode.x = 218;
+                labelNode.setSize(84, 18);
+                labelNode.singleLine = true;
+            }
+            content.getChild("n38")?.setXY(306, 181);
+            content.getChild("n38")?.setSize(284, 20);
+            content.getChild("n83")?.setXY(306, 208);
+            content.getChild("n83")?.setSize(284, 20);
             const titleType = content.getChild("titleType").asComboBox;
+            titleType.setXY(306, 235);
+            content.getChild("reverse")?.setXY(306, 267);
             titleType.items = ["None", "Percent", "Value / Max", "Value", "Max"];
             titleType.values = ["0", "1", "2", "3", "4"];
             titleType.selectedIndex = 0;
@@ -214,8 +247,15 @@ export function showSliderTemplateEditor(options: ComponentTemplateEditorContext
             prevChild: "n63",
             nextChild: "n18",
             getSteps: () => [0, 1, 2, 3],
+            pageMembers: {
+                0: ["n17", "n64", "n65", "n90", "titleType", "n31"],
+                1: ["n36", "n38", "n92", "n41"],
+                2: ["n83", "n84", "n88", "n87"],
+                3: ["n68", "n70", "n71", "n72", "n73", "n74", "n75", "n76", "n77", "n78", "n79", "n80"],
+            },
         },
         configure: (content) => {
+            content.getChild("n3")?.setSize(283, 20);
             const titleType = content.getChild("titleType").asComboBox;
             titleType.items = ["None", "Percent", "Value / Max", "Value", "Max"];
             titleType.values = ["0", "1", "2", "3", "4"];
@@ -263,6 +303,16 @@ export function showScrollBarTemplateEditor(options: ComponentTemplateEditorCont
             prevChild: "n63",
             nextChild: "n18",
             getSteps: (content) => (content.getChild("n66").asButton.selected ? [0, 3, 4] : [0, 1, 2, 3, 4]),
+            pageMembers: {
+                0: ["n17", "n64", "n65", "n66", "n31"],
+                1: ["n32", "n30", "n19", "n20", "n21", "n22", "n23", "n24", "n25", "n26", "n62", "n35"],
+                2: ["n42", "n60", "n49", "n50", "n51", "n52", "n53", "n54", "n55", "n56", "n59", "n61", "n44"],
+                3: ["n36", "n38", "n81", "n41"],
+                4: ["n68", "n70", "n71", "n72", "n73", "n74", "n75", "n76", "n77", "n78", "n79", "n80"],
+            },
+        },
+        configure: (content) => {
+            content.getChild("n3")?.setSize(280, 20);
         },
         prepare: (content, name, path) => prepareAddScrollBarComponent(
             options.getWorkingProject(),
@@ -396,7 +446,6 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
     for (const slot of config.resourceSlots || []) {
         const slotHost = content.getChild(slot.childName)?.asCom;
         if (!slotHost) continue;
-        slotHost.visible = true;
         const slotInput = slotHost.getChild("title")?.asTextInput;
         if (slotInput) {
             slotInput.editable = true;
@@ -441,22 +490,32 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
         const prevBtn = content.getChild(wizard.prevChild)?.asButton;
         const nextBtn = content.getChild(wizard.nextChild)?.asButton;
         const submitBtn = content.getChild(config.submitChild)?.asButton;
-        const quickCreateBtn = createInspectorButton(
+        const quickCreateBtn = createDialogButton(
             content,
             "templateQuickCreate",
             "直接创建",
             14,
             submitBtn ? submitBtn.y : content.height - 40,
-            84,
+            88,
+            25,
         );
         quickCreateBtn.tooltips = "跳过图片配置步骤，立即使用默认样式创建";
         quickCreateBtn.onClick(options.eventOwner, () => void submit());
-        const syncQuickCreate = (): void => {
+        const syncWizardPageVisibility = (): void => {
             const steps = wizard.getSteps(content);
-            quickCreateBtn.visible = controller.selectedIndex !== steps[steps.length - 1];
+            const activeIndex = controller.selectedIndex;
+            quickCreateBtn.visible = activeIndex !== steps[steps.length - 1];
+            if (!wizard.pageMembers) return;
+            for (const [pageIndexKey, names] of Object.entries(wizard.pageMembers)) {
+                const visible = Number(pageIndexKey) === activeIndex;
+                for (const childName of names) {
+                    const child = content.getChild(childName);
+                    if (child) child.visible = visible;
+                }
+            }
         };
-        controller.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncQuickCreate);
-        syncQuickCreate();
+        controller.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncWizardPageVisibility);
+        syncWizardPageVisibility();
         nextBtn?.onClick(options.eventOwner, () => {
             const steps = wizard.getSteps(content);
             const currentPos = steps.indexOf(controller.selectedIndex);

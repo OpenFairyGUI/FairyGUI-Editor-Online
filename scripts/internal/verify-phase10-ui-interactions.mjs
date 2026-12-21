@@ -174,6 +174,19 @@ const browserPluginHost = await importTypeScriptModule("src/editor/runtime/Brows
 const projectImportDialog = await importTypeScriptModule("src/editor/dialogs/ProjectImportDialog.ts");
 const resourcePreview = await importTypeScriptModule("src/editor/ui/ResourcePreviewController.ts");
 const resourceEditors = await importTypeScriptModule("src/editor/dialogs/ResourceEditors.ts");
+const fairyGuiColor = await importTypeScriptModule("src/editor/runtime/FairyGuiColor.ts");
+
+assert.equal(fairyGuiColor.fairyGuiColorToRuntimeColor("#ff9f9f9f"), "#9f9f9f");
+assert.equal(fairyGuiColor.fairyGuiColorToRuntimeColor("#ff006699"), "#006699");
+assert.equal(fairyGuiColor.fairyGuiColorToRuntimeColor("#ff333333"), "#333333");
+assert.equal(fairyGuiColor.fairyGuiColorToRuntimeColor("#00ff6600"), "#ff660000");
+assert.equal(fairyGuiColor.fairyGuiColorToRuntimeColor("#49959595"), "#95959549");
+assert.equal(fairyGuiColor.fairyGuiColorToRuntimeColor("#112233"), "#112233");
+assert.equal(fairyGuiColor.fairyGuiColorToRgbHex("#ff9f9f9f"), "#9f9f9f");
+assert.equal(fairyGuiColor.fairyGuiColorToRgbHex("#00ff6600"), "#ff6600");
+assert.equal(fairyGuiColor.replaceFairyGuiColorRgb("#80112233", "#aabbcc"), "#80aabbcc");
+assert.equal(fairyGuiColor.replaceFairyGuiColorRgb("#112233", "#aabbcc"), "#aabbcc");
+assert.equal(fairyGuiColor.replaceFairyGuiColorRgb("#80112233", "#ff445566"), "#ff445566");
 
 assert.equal(projectImportDialog.formatFileSize(1000), "1000 B");
 assert.equal(projectImportDialog.formatFileSize(1536), "1.5 KB");
@@ -1069,10 +1082,49 @@ for (const snippet of [
 for (const snippet of [
     "private fitEditingBar(",
     '"当前过渡没有时间轴动作。"',
-    '{ name: "timelineAddAction", title: "+ 动作"',
+    'name: "timelineAddAction"',
+    'component: "FlatIconButton"',
+    'component: "ToggleIconButton"',
+    'component: "FlatIconButton_Check"',
+    'TIMELINE_ACTION_ICONS',
+    'timelineActionDivider',
 ]) {
-    assert(timelinePanelSource.includes(snippet), `Missing Timeline text fitting: ${snippet}`);
+    assert(timelinePanelSource.includes(snippet), `Missing Timeline native icon action bar wiring: ${snippet}`);
 }
+assert(
+    !timelinePanelSource.includes("createInspectorButton("),
+    "Timeline action bar must use native FlatIconButton/ToggleIconButton/FlatIconButton_Check instead of TextButton.",
+);
+assert(
+    !timelinePanelSource.includes("this.view.height - 19"),
+    "Timeline record button must stay in the top-left header bar instead of overlapping the bottom horizontal scrollbar.",
+);
+const timelineItemEditorSource = readSource("src/editor/dialogs/TimelineItemEditor.ts");
+const timelinePathEditorSource = readSource("src/editor/TimelinePathEditor.ts");
+const relationGearEditorSource = readSource("src/editor/dialogs/RelationGearEditors.ts");
+assert(
+    editorFormControlsSource.includes("export function disposeGObject("),
+    "EditorFormControls must export idempotent disposeGObject helper.",
+);
+assert(
+    !timelineItemEditorSource.includes("activeCurveDialog?.dispose()"),
+    "TimelineItemEditor must not double-dispose activeCurveDialog directly.",
+);
+assert(
+    timelineItemEditorSource.includes("disposeGObject(activeCurveDialog)")
+        && timelineItemEditorSource.includes("if (activeCurveDialog === opened) activeCurveDialog = null;"),
+    "TimelineItemEditor must clear and safely dispose activeCurveDialog.",
+);
+assert(
+    !timelinePathEditorSource.includes("dialog.dispose();")
+        && timelinePathEditorSource.includes("options.onDispose?.();"),
+    "TimelinePathEditor must close through pathLifecycle and notify onDispose.",
+);
+assert(
+    !relationGearEditorSource.includes("curveDialog?.dispose()")
+        && relationGearEditorSource.includes("disposeGObject(curveDialog)"),
+    "RelationGearEditors must safely dispose curveDialog via disposeGObject.",
+);
 for (const snippet of ["fitSingleRowButtons(list);", "fitLayout(): void", "this.controllerTimeline.fitLayout();"]) {
     assert(editorShell.includes(snippet), `Controller panel must remain on one fitted row: ${snippet}`);
 }
@@ -2407,6 +2459,26 @@ assert(editorShellSource.includes("syncMenuBarStartSceneState"), "StartScene mus
 assert(shellChromeSource.includes("isSaving(): boolean"), "ShellChrome must expose saving state for status bar prefix.");
 assert(timelinePanelSource.includes("timelineRecordAction"), "Timeline panel must expose optional keyframe record toggle.");
 assert(editorShell.includes("recordCanvasKeyframe("), "ControllerTimeline must support recording canvas transform keyframes.");
+const documentWorkspaceSource = readSource("src/editor/ui/DocumentWorkspaceController.ts");
+assert(runtimePreviewSource.includes("fairyGuiColorToRuntimeColor(graph.fillColor"), "Graph fillColor must convert FairyGUI #AARRGGBB to Laya runtime color.");
+assert(runtimePreviewSource.includes("fairyGuiColorToRuntimeColor(this.projectedComponent.bgColor"), "Component bgColor must convert FairyGUI #AARRGGBB to Laya runtime color.");
+assert(runtimePreviewSource.includes("configureOwnerScrollPane()"), "RuntimePreviewController must neutralize docContainer scrollPane touch-drag/bounce/scrollbars.");
+assert(runtimePreviewSource.includes("disableAuthoringRuntimeBehaviors(root)"), "RuntimePreviewController must clear live runtime relations on authoring preview root and direct children.");
+assert(documentWorkspaceSource.includes("measureButtonTextWidth(titleField, tabLabel)"), "Document tabs must measure full label width before sizing.");
+assert(documentWorkspaceSource.includes("titleField.setSize(Math.max(24, tabWidth - titleX - rightPadding + 4)"), "Document tab title field must expand with tab width instead of staying 10px.");
+assert(documentWorkspaceSource.includes("const isModified = dirtyDocuments.has(tabId);"), "Document tab modified state must be resolved per component tab instead of global dirty && isActive.");
+assert(documentWorkspaceSource.includes("closeButton?.asCom?.getController(\"modified\")"), "Document tab render must explicitly sync closeButton modified controller to avoid XML modified=1 dot leak.");
+assert(documentWorkspaceSource.includes("data-fairy-editor-dirty-document-tabs"), "DocumentWorkspaceController must expose open dirty tab ids for diagnostics.");
+assert(editorFormControlsSource.includes("title.displayObject.overflow = Laya.Text.VISIBLE"), "measureButtonTextWidth must temporarily clear ELLIPSIS overflow when measuring.");
+assert(!editorFormControlsSource.includes("frameBackground.visible = false"), "addDialogBackground must preserve native WindowFrame titlebar background n0.");
+assert(editorFormControlsSource.includes("export function createDialogButton("), "EditorFormControls must provide native 25px centered createDialogButton.");
+const componentTemplateEditorSource = readSource("src/editor/dialogs/ComponentTemplateEditors.ts");
+assert(!componentTemplateEditorSource.includes("slotHost.visible = true;"), "Template wizard slots must not force-override gearDisplay visibility across steps.");
+assert(componentTemplateEditorSource.includes("syncWizardPageVisibility"), "Component template wizards must isolate nested non-advanced group visibility per step.");
+assert(projectSettingsEditorSource.includes("const settingsLifecycle = bindModalDialogLifecycle(dialog,"), "ProjectSettingsDialog must bind modal Esc/cleanup lifecycle.");
+assert(projectSettingsEditorSource.includes("const stringsLifecycle = bindModalDialogLifecycle(dialog,"), "StringsFunctionDialog must bind modal Esc/cleanup lifecycle.");
+assert(browserPluginDialogSource.includes("browserPluginStatusBox"), "BrowserPluginDialog must place status/empty description above footer action buttons.");
+assert(resourceHealthDialogSource.includes("syncEntryCheckboxes"), "ResourceHealthDialog must clip long row titles before right checkbox and sync checkbox selection.");
 
 console.log(JSON.stringify({
     ok: true,

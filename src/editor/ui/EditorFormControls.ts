@@ -1,4 +1,8 @@
 import {
+    fairyGuiColorToRgbHex,
+    replaceFairyGuiColorRgb,
+} from "../runtime/FairyGuiColor";
+import {
     EditorNumericInput,
     EditorTextInput,
     type EditorNumericInputOptions,
@@ -6,12 +10,18 @@ import {
 
 export function addDialogBackground(content: fgui.GComponent, color = "#303030"): void {
     const frameBackground = content.getChild("frame")?.asCom?.getChild("n0");
-    if (frameBackground)
-        frameBackground.visible = false;
+    if (frameBackground) {
+        frameBackground.visible = true;
+    }
     const background = new fgui.GGraph();
     background.name = "desktopDialogBackground";
     background.touchable = false;
-    background.setSize(content.width, content.height);
+    if (frameBackground) {
+        background.setXY(1, 23);
+        background.setSize(Math.max(1, content.width - 2), Math.max(1, content.height - 24));
+    } else {
+        background.setSize(content.width, content.height);
+    }
     background.drawRect(0, "#000000", color);
     content.addChildAt(background, 0);
 }
@@ -100,6 +110,38 @@ export function createInspectorButton(
     button.title = title;
     button.setXY(x, y);
     button.setSize(width, 22);
+    const titleField = button.getTextField?.() || button.getChild("title")?.asTextField;
+    if (titleField) {
+        if (typeof fgui.AutoSizeType?.None === "number") {
+            titleField.autoSize = fgui.AutoSizeType.None;
+        }
+        titleField.singleLine = true;
+        titleField.align = "center";
+        titleField.valign = "middle";
+        titleField.setXY(2, 1);
+        titleField.setSize(Math.max(1, width - 4), 20);
+        if (titleField.displayObject && typeof Laya !== "undefined" && Laya.Text?.ELLIPSIS) {
+            titleField.displayObject.overflow = Laya.Text.ELLIPSIS;
+        }
+    }
+    list.addChild(button);
+    return button;
+}
+
+export function createDialogButton(
+    list: fgui.GComponent,
+    name: string,
+    title: string,
+    x: number,
+    y: number,
+    width: number,
+    height = 25,
+): fgui.GButton {
+    const button = fgui.UIPackage.createObject("Basic", "Button").asButton;
+    button.name = name;
+    button.title = title;
+    button.setXY(x, y);
+    button.setSize(width, height);
     list.addChild(button);
     return button;
 }
@@ -107,9 +149,11 @@ export function createInspectorButton(
 export function setOverflowText(target: fgui.GTextField, value: string): void {
     const maybeLabel = target as unknown as { getTextField?: () => fgui.GTextField };
     const textField = typeof maybeLabel.getTextField === "function" ? maybeLabel.getTextField() : target;
-    target.text = value;
-    textField.singleLine = true;
-    textField.displayObject.overflow = Laya.Text.ELLIPSIS;
+    if (target.text !== value) target.text = value;
+    if (!textField.singleLine) textField.singleLine = true;
+    if (textField.displayObject.overflow !== Laya.Text.ELLIPSIS) {
+        textField.displayObject.overflow = Laya.Text.ELLIPSIS;
+    }
     target.tooltips = value;
 }
 
@@ -135,12 +179,19 @@ function estimateSingleLineTextWidth(target: fgui.GTextField, value: string): nu
     return Math.ceil(units * fontSize);
 }
 
-function measureButtonTextWidth(title: fgui.GTextField, value: string): number {
+export function measureButtonTextWidth(title: fgui.GTextField, value: string): number {
     const prevAutoSize = title.autoSize;
+    const prevOverflow = title.displayObject?.overflow;
+    if (title.displayObject && typeof Laya !== "undefined" && Laya.Text?.VISIBLE) {
+        title.displayObject.overflow = Laya.Text.VISIBLE;
+    }
     title.autoSize = fgui.AutoSizeType.Both;
     title.ensureSizeCorrect?.();
     const measured = Number.isFinite(title.textWidth) ? Math.ceil(title.textWidth) : 0;
     title.autoSize = prevAutoSize;
+    if (title.displayObject && prevOverflow !== undefined) {
+        title.displayObject.overflow = prevOverflow;
+    }
     return Math.max(measured, estimateSingleLineTextWidth(title, value));
 }
 
@@ -155,6 +206,8 @@ export function sizeButtonToTitle(button: fgui.GButton, value: string, minWidth 
     const width = Math.max(minWidth, title.x + textWidth + 16);
     button.setSize(width, button.height);
     title.setSize(Math.max(1, width - title.x - 4), title.height);
+    title.displayObject.overflow = Laya.Text.ELLIPSIS;
+    title.ensureSizeCorrect?.();
 }
 
 export function fitSingleRowButtons(list: fgui.GList, gap = 2): void {
@@ -183,6 +236,7 @@ export function fitSingleRowButtons(list: fgui.GList, gap = 2): void {
             title.singleLine = true;
             title.setSize(Math.max(1, width - title.x - 4), title.height);
             title.displayObject.overflow = Laya.Text.ELLIPSIS;
+            title.ensureSizeCorrect?.();
         }
     }
 }
@@ -276,23 +330,107 @@ export function disposePopupMenu(menu: fgui.PopupMenu | null | undefined): void 
 export interface BrowserColorPickerOptions {
     initialColor: string;
     ariaLabel: string;
+    anchor?: fgui.GObject | null;
     dataAttributes?: Record<string, string>;
     onInput: (color: string) => void;
     onChange?: (color: string) => void;
     onClose?: () => void;
 }
 
+function resolveColorPickerViewportRect(
+    anchor?: fgui.GObject | null,
+): { left: number; top: number; width: number; height: number } | null {
+    const stage = typeof Laya !== "undefined" ? Laya.stage : null;
+    const stageWidth = Number(stage?.width || 0);
+    const stageHeight = Number(stage?.height || 0);
+    const canvas = (
+        typeof Laya !== "undefined"
+        && (Laya as unknown as { Browser?: { mainCanvas?: { source?: HTMLCanvasElement } } }).Browser?.mainCanvas?.source
+    ) || (
+        typeof document !== "undefined" && typeof document.querySelector === "function"
+            ? document.querySelector("canvas")
+            : null
+    );
+    const canvasRect = canvas && typeof canvas.getBoundingClientRect === "function"
+        ? canvas.getBoundingClientRect()
+        : null;
+    const viewportWidth = typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? window.innerWidth
+        : (canvasRect?.width || stageWidth || 0);
+    const viewportHeight = typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+        ? window.innerHeight
+        : (canvasRect?.height || stageHeight || 0);
+
+    const scaleX = canvasRect && stageWidth > 0 ? canvasRect.width / stageWidth : 1;
+    const scaleY = canvasRect && stageHeight > 0 ? canvasRect.height / stageHeight : 1;
+    const offsetLeft = canvasRect ? canvasRect.left : 0;
+    const offsetTop = canvasRect ? canvasRect.top : 0;
+
+    let stageX: number | null = null;
+    let stageY: number | null = null;
+    let width = 24;
+    let height = 20;
+
+    if (anchor && !isObjectDisposed(anchor) && typeof anchor.localToGlobal === "function") {
+        const topLeft = anchor.localToGlobal(0, 0);
+        const anchorWidth = Math.max(1, Number(anchor.width || 0));
+        const anchorHeight = Math.max(1, Number(anchor.height || 0));
+        const bottomRight = anchor.localToGlobal(anchorWidth, anchorHeight);
+        if (topLeft && Number.isFinite(topLeft.x) && Number.isFinite(topLeft.y)) {
+            stageX = topLeft.x;
+            stageY = topLeft.y;
+            if (bottomRight && Number.isFinite(bottomRight.x) && Number.isFinite(bottomRight.y)) {
+                width = Math.max(16, Math.round(Math.abs(bottomRight.x - topLeft.x) * scaleX));
+                height = Math.max(16, Math.round(Math.abs(bottomRight.y - topLeft.y) * scaleY));
+            } else {
+                width = Math.max(16, Math.round(anchorWidth * scaleX));
+                height = Math.max(16, Math.round(anchorHeight * scaleY));
+            }
+        }
+    }
+
+    if (stageX === null || stageY === null) {
+        const mouseX = Number(stage?.mouseX);
+        const mouseY = Number(stage?.mouseY);
+        if (Number.isFinite(mouseX) && Number.isFinite(mouseY) && (mouseX > 0 || mouseY > 0)) {
+            stageX = mouseX - 12;
+            stageY = mouseY - 10;
+        }
+    }
+
+    if (stageX === null || stageY === null) return null;
+
+    let left = Math.round(offsetLeft + stageX * scaleX);
+    let top = Math.round(offsetTop + stageY * scaleY);
+    if (viewportWidth > 0) {
+        left = Math.max(8, Math.min(Math.max(8, viewportWidth - width - 8), left));
+    }
+    if (viewportHeight > 0) {
+        top = Math.max(8, Math.min(Math.max(8, viewportHeight - height - 8), top));
+    }
+    return { left, top, width, height };
+}
+
 export function openBrowserColorPicker(options: BrowserColorPickerOptions): () => void {
     const input = document.createElement("input");
     input.type = "color";
-    input.value = /^#[0-9a-f]{6}$/i.test(options.initialColor) ? options.initialColor : "#000000";
+    input.value = fairyGuiColorToRgbHex(options.initialColor, "#000000");
     input.setAttribute("aria-label", options.ariaLabel);
     for (const [attribute, value] of Object.entries(options.dataAttributes || {})) {
         input.setAttribute(attribute, value);
     }
+    const rect = resolveColorPickerViewportRect(options.anchor);
     input.style.position = "fixed";
-    input.style.left = "-100px";
-    input.style.top = "-100px";
+    input.style.left = `${rect ? rect.left : 8}px`;
+    input.style.top = `${rect ? rect.top : 8}px`;
+    input.style.width = `${rect ? rect.width : 24}px`;
+    input.style.height = `${rect ? rect.height : 20}px`;
+    input.style.opacity = "0";
+    input.style.pointerEvents = "none";
+    input.style.padding = "0";
+    input.style.margin = "0";
+    input.style.border = "0";
+    input.style.zIndex = "2147483647";
 
     let disposed = false;
     const cleanup = (): void => {
@@ -321,6 +459,7 @@ export function openBrowserColorPicker(options: BrowserColorPickerOptions): () =
     input.addEventListener("change", onChange);
     input.addEventListener("cancel", onCancel);
     document.body.appendChild(input);
+    if (typeof input.offsetWidth === "number") void input.offsetWidth;
     input.click();
     return cleanup;
 }
@@ -340,6 +479,12 @@ export interface ModalDialogLifecycle {
 function isObjectDisposed(target: fgui.GObject): boolean {
     return target.isDisposed === true
         || (target as unknown as { disposed?: boolean }).disposed === true;
+}
+
+export function disposeGObject(target: fgui.GObject | null | undefined): void {
+    if (target && !isObjectDisposed(target)) {
+        target.dispose();
+    }
 }
 
 export function bindModalDialogLifecycle(
@@ -377,7 +522,7 @@ export function bindModalDialogLifecycle(
         try {
             runCleanup();
         } finally {
-            if (!isObjectDisposed(dialog)) dialog.dispose();
+            disposeGObject(dialog);
         }
     };
     const onUndisplay = (): void => {
@@ -387,7 +532,7 @@ export function bindModalDialogLifecycle(
             runCleanup();
         } finally {
             queueMicrotask(() => {
-                if (!isObjectDisposed(dialog)) dialog.dispose();
+                disposeGObject(dialog);
             });
         }
     };
@@ -581,24 +726,27 @@ export function bindColorInputWithPreset(
     let disposePicker: (() => void) | null = null;
     let suppressButtonClick = false;
     const applySwatch = (hex: string): void => {
-        if (swatch) swatch.fillColor = hex;
+        if (swatch) swatch.fillColor = fairyGuiColorToRgbHex(hex, "#ffffff");
         colorControl.tooltips = options.tooltipsPrefix ? `${options.tooltipsPrefix}：${hex}` : hex;
     };
     applySwatch(options.getColor());
     const openPicker = (): void => {
         disposePicker?.();
         const cleanup = openBrowserColorPicker({
-            initialColor: options.getColor(),
+            initialColor: fairyGuiColorToRgbHex(options.getColor(), "#000000"),
             ariaLabel: options.ariaLabel,
+            anchor: colorControl,
             dataAttributes: options.dataAttributes,
             onInput: (nextColor) => {
-                options.setColor(nextColor);
-                applySwatch(nextColor);
+                const merged = replaceFairyGuiColorRgb(options.getColor(), nextColor);
+                options.setColor(merged);
+                applySwatch(merged);
             },
             onChange: (nextColor) => {
-                options.setColor(nextColor);
-                applySwatch(nextColor);
-                options.onCommit?.(nextColor);
+                const merged = replaceFairyGuiColorRgb(options.getColor(), nextColor);
+                options.setColor(merged);
+                applySwatch(merged);
+                options.onCommit?.(merged);
             },
             onClose: () => {
                 if (disposePicker === cleanup) disposePicker = null;
@@ -616,9 +764,10 @@ export function bindColorInputWithPreset(
         const presets = options.presets?.length ? options.presets : DEFAULT_COLOR_PRESETS;
         for (const preset of presets) {
             menu.addItem(preset.label, () => {
-                options.setColor(preset.value);
-                applySwatch(preset.value);
-                options.onCommit?.(preset.value);
+                const merged = replaceFairyGuiColorRgb(options.getColor(), preset.value);
+                options.setColor(merged);
+                applySwatch(merged);
+                options.onCommit?.(merged);
             });
         }
         menu.addSeperator();

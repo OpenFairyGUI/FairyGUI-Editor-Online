@@ -11,6 +11,7 @@ import {
     addDialogBackground,
     addInspectorLine,
     bindModalDialogLifecycle,
+    createDialogButton,
     createInspectorButton,
     setActionEnabled,
 } from "../ui/EditorFormControls";
@@ -186,17 +187,21 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
     };
     pageController.on(fgui.Events.STATE_CHANGED, context.eventOwner, syncPageVisibility);
     const language = content.getChild("language").asComboBox;
+    language.setSize(275, 20);
     language.items = ["跟随浏览器", "简体中文", "English"];
     language.values = ["system", "zh-CN", "en"];
     language.tooltips = "当前在线版固定使用简体中文界面，此选项仅保存语言偏好标识";
     const preview = content.getChild("checkNewVersion").asComboBox;
+    preview.setSize(275, 20);
     content.getChild("n39").text = "组件缩略预览";
     preview.items = ["启用", "停用"];
     preview.values = ["enabled", "disabled"];
     const publishAction = content.getChild("publishAction").asComboBox;
+    publishAction.setSize(275, 20);
     publishAction.items = ["发布当前包", "发布所有修改过的包", "发布所有包"];
     publishAction.values = ["current", "modified", "all"];
     const saveBeforePublish = content.getChild("saveBeforePublish").asComboBox;
+    saveBeforePublish.setSize(275, 20);
     saveBeforePublish.items = ["是", "否"];
     saveBeforePublish.values = ["yes", "no"];
     const editorFont = content.getChild("editorFont").asCom.getChild("title").asTextInput;
@@ -204,22 +209,26 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
     const shortcutList = content.getChild("functionList").asList;
     const resetShortcuts = content.getChild("resetHotkeys").asButton;
     resetShortcuts.title = "恢复默认快捷键";
-    const recordSelectedShortcut = createInspectorButton(
+    resetShortcuts.setXY(452, 378);
+    resetShortcuts.setSize(126, 25);
+    const recordSelectedShortcut = createDialogButton(
         content,
         "recordSelectedHotkey",
         "录制快捷键",
-        Math.max(70, resetShortcuts.x - 188),
-        resetShortcuts.y,
+        264,
+        378,
         88,
+        25,
     );
     recordSelectedShortcut.tooltips = "为当前选中的命令录制新快捷键（也可双击列表项）";
-    const resetSelectedShortcut = createInspectorButton(
+    const resetSelectedShortcut = createDialogButton(
         content,
         "resetSelectedHotkey",
         "重置选中项",
-        Math.max(160, resetShortcuts.x - 94),
-        resetShortcuts.y,
+        358,
+        378,
         88,
+        25,
     );
     resetSelectedShortcut.tooltips = "仅恢复当前选中的快捷键为默认值";
     const syncSelectedShortcutActions = (): void => {
@@ -273,14 +282,20 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
         render();
         context.setStatus(`已恢复“${entry.label}”为默认快捷键：${defaultValue || "未分配"}。`);
     });
-    content.getChild("n67").text = "桌面布局";
-    const layoutSummary = content.getChild("pngTool").asCom.getChild("title").asTextInput;
+    const layoutLabel = content.getChild("n67");
+    layoutLabel.text = "桌面布局";
+    layoutLabel.setXY(154, 32);
+    layoutLabel.setSize(137, 19);
+    const layoutInputHost = content.getChild("pngTool").asCom;
+    layoutInputHost.setXY(293, 31);
+    layoutInputHost.setSize(191, 20);
+    const layoutSummary = layoutInputHost.getChild("title").asTextInput;
     layoutSummary.text = "仅保存在当前浏览器";
     layoutSummary.editable = false;
     const resetLayout = content.getChild("browseTool").asButton;
     resetLayout.title = "重置";
-    resetLayout.setXY(492, 28);
-    resetLayout.setSize(76, 25);
+    resetLayout.setXY(492, 29);
+    resetLayout.setSize(76, 24);
 
     let rendering = false;
     const render = (): void => {
@@ -363,7 +378,9 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
         getActiveDialog: context.getActiveDialog,
         setActiveDialog: context.setActiveDialog,
     });
-    content.getChild("cancel").asButton.onClick(context.eventOwner, lifecycle.close);
+    const cancelButton = content.getChild("cancel").asButton;
+    cancelButton.setXY(493, 430);
+    cancelButton.onClick(context.eventOwner, lifecycle.close);
 
     render();
     syncPageVisibility();

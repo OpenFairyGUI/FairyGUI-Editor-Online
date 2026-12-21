@@ -8,6 +8,10 @@ import type {
     LoaderEditableProperties,
 } from "../model/EditorCommand";
 import {
+    fairyGuiColorToRgbHex,
+    replaceFairyGuiColorRgb,
+} from "../runtime/FairyGuiColor";
+import {
     addDialogBackground,
     addInspectorLine,
     bindColorInputWithPreset,
@@ -62,7 +66,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     const colorSwatch = colorControl.getChild("n1").asGraph;
     colorControl.enabled = true;
     colorControl.tooltips = "点击选择颜色，或编辑右侧十六进制色值。";
-    colorSwatch.fillColor = current.color;
+    colorSwatch.fillColor = fairyGuiColorToRgbHex(current.color, "#ffffff");
     const colorInput = createInspectorTextInput(
         content,
         "loaderColorInput",
@@ -75,19 +79,21 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     let disposeColorPicker: (() => void) | null = null;
     colorInput.on(Laya.Event.INPUT, options.eventOwner, () => {
         const value = colorInput.text.trim();
-        if (/^#[0-9a-f]{6}$/i.test(value)) colorSwatch.fillColor = value;
+        if (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value)) {
+            colorSwatch.fillColor = fairyGuiColorToRgbHex(value, "#ffffff");
+        }
     });
     colorControl.onClick(options.eventOwner, () => {
         disposeColorPicker?.();
         const raw = colorInput.text.trim();
-        const alphaSuffix = /^#[0-9a-f]{8}$/i.test(raw) ? raw.slice(7) : "";
-        const initialHex = /^#[0-9a-f]{6}/i.test(raw) ? raw.slice(0, 7) : "#ffffff";
+        const initialHex = fairyGuiColorToRgbHex(raw, "#ffffff");
         const dispose = openBrowserColorPicker({
             initialColor: initialHex,
             ariaLabel: "Loader color",
+            anchor: colorControl,
             onInput: (nextColor) => {
                 colorSwatch.fillColor = nextColor;
-                colorInput.text = `${nextColor}${alphaSuffix}`;
+                colorInput.text = replaceFairyGuiColorRgb(raw, nextColor);
             },
             onClose: () => {
                 if (disposeColorPicker === dispose) disposeColorPicker = null;

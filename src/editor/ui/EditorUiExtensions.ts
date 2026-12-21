@@ -498,6 +498,20 @@ export class EditorIconLoader extends fgui.GLoader {
         this.fill = fgui.LoaderFillType.Scale;
         this.shrinkOnly = true;
     }
+
+    protected override loadExternal(): void {
+        const targetUrl = this.url;
+        if (!targetUrl) return;
+        void fgui.AssetProxy.inst.load(targetUrl, Laya.Loader.IMAGE).then((tex: Laya.Texture | null) => {
+            if (this.isDisposed || this.url !== targetUrl) return;
+            if (tex != null) this.onExternalLoadSuccess(tex);
+            else this.onExternalLoadFailed();
+        }).catch(() => {
+            if (!this.isDisposed && this.url === targetUrl) {
+                this.onExternalLoadFailed();
+            }
+        });
+    }
 }
 
 export class EditorCustomArrangePanel extends fgui.GComponent {
@@ -617,6 +631,27 @@ export function registerEditorUiExtensions(): void {
             const item = originalAddItem.call(this, caption, handler as any);
             const shortcut = item?.getChild("shortcut");
             if (shortcut) shortcut.text = "";
+            const titleField = item?.getTextField?.() || item?.getChild("title")?.asTextField;
+            if (titleField && this.contentPane) {
+                const prevAutoSize = titleField.autoSize;
+                const prevOverflow = titleField.displayObject?.overflow;
+                if (titleField.displayObject && typeof Laya !== "undefined" && Laya.Text?.VISIBLE) {
+                    titleField.displayObject.overflow = Laya.Text.VISIBLE;
+                }
+                if (typeof fgui.AutoSizeType?.Both === "number") {
+                    titleField.autoSize = fgui.AutoSizeType.Both;
+                }
+                titleField.ensureSizeCorrect?.();
+                const measured = Number.isFinite(titleField.textWidth) ? Math.ceil(titleField.textWidth) : 0;
+                if (prevAutoSize !== undefined) titleField.autoSize = prevAutoSize;
+                if (titleField.displayObject && prevOverflow !== undefined) {
+                    titleField.displayObject.overflow = prevOverflow;
+                }
+                const neededWidth = Math.min(420, Math.ceil(titleField.x + Math.max(measured, caption.length * 9) + 28));
+                if (neededWidth > this.contentPane.width) {
+                    this.contentPane.width = neededWidth;
+                }
+            }
             return item;
         };
         editorPopupMenuShortcutPatched = true;

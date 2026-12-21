@@ -28,6 +28,9 @@ import {
     snapshotDisplayNode,
     validateSetDisplayNodeProps,
 } from "./DisplayNodePropsLogic";
+import { getDesktopDocumentTabId } from "../runtime/DesktopDocumentTabs";
+
+const COMPONENT_REFERENCE_PATH_PATTERN = /^packages\.([^.]+)\.resources\.([^.]+)\.component(?:\.|$)/;
 
 interface CommandHistoryGroup {
     command?: EditorCommand;
@@ -48,6 +51,8 @@ export class EditorCommandAdapter {
     private redoStack: CommandHistoryGroup[] = [];
     private currentStateId = 0;
     private savedStateId = 0;
+    private savedAnchorStateId = 0;
+    private readonly savedDivergedDocumentIds = new Set<string>();
     private nextStateId = 0;
     private commandLog: EditorCommandHistoryEntry[] = [];
     private commandSequence = 0;
@@ -68,6 +73,8 @@ export class EditorCommandAdapter {
         this.redoStack = [];
         this.currentStateId = 0;
         this.savedStateId = 0;
+        this.savedAnchorStateId = 0;
+        this.savedDivergedDocumentIds.clear();
         this.nextStateId = 0;
         this.commandLog = [];
         this.commandSequence = 0;
@@ -142,6 +149,29 @@ export class EditorCommandAdapter {
 
     markSaved(stateId = this.currentStateId): void {
         this.savedStateId = stateId;
+        this.savedAnchorStateId = stateId;
+        this.savedDivergedDocumentIds.clear();
+    }
+
+    getDirtyDocumentIds(): Set<string> {
+        const dirty = new Set<string>();
+        if (!this.isDirty()) return dirty;
+        for (const documentId of this.savedDivergedDocumentIds) dirty.add(documentId);
+        if (this.currentStateId === this.savedAnchorStateId) return dirty;
+        if (this.history.length > 0 && this.history[0].beforeStateId === this.savedAnchorStateId) {
+            this.collectHistoryDocumentIds(this.history, 0, dirty);
+            return dirty;
+        }
+        const savedHistoryIndex = this.history.findIndex((entry) => entry.afterStateId === this.savedAnchorStateId);
+        if (savedHistoryIndex >= 0) {
+            this.collectHistoryDocumentIds(this.history, savedHistoryIndex + 1, dirty);
+            return dirty;
+        }
+        const savedRedoIndex = this.redoStack.findIndex((entry) => entry.afterStateId === this.savedAnchorStateId);
+        if (savedRedoIndex >= 0) {
+            this.collectHistoryDocumentIds(this.redoStack, savedRedoIndex, dirty);
+        }
+        return dirty;
     }
 
     isLiveSessionAligned(): boolean {
@@ -857,6 +887,13 @@ export class EditorCommandAdapter {
     private pushHistoryEntry(
         entry: Omit<CommandHistoryGroup, "beforeStateId" | "afterStateId">,
     ): void {
+        const savedRedoIndex = this.redoStack.findIndex(
+            (item) => item.afterStateId === this.savedAnchorStateId,
+        );
+        if (savedRedoIndex >= 0) {
+            this.collectHistoryDocumentIds(this.redoStack, savedRedoIndex, this.savedDivergedDocumentIds);
+            this.savedAnchorStateId = this.currentStateId;
+        }
         const beforeStateId = this.currentStateId;
         const afterStateId = ++this.nextStateId;
         this.history.push({ ...entry, beforeStateId, afterStateId });
@@ -866,6 +903,110 @@ export class EditorCommandAdapter {
 
     private isDirty(): boolean {
         return this.currentStateId !== this.savedStateId;
+    }
+
+    private collectHistoryDocumentIds(
+        entries: readonly CommandHistoryGroup[],
+        startIndex: number,
+        target: Set<string>,
+    ): void {
+        for (let index = startIndex; index < entries.length; index += 1) {
+            const entry = entries[index];
+            this.collectOperationsDocumentIds(entry.forwardOperations, target);
+            this.collectOperationsDocumentIds(entry.inverseOperations, target);
+        }
+    }
+
+    private collectOperationsDocumentIds(
+        operations: readonly EditorCommandOperation[],
+        target: Set<string>,
+    ): void {
+        for (const operation of operations) {
+            this.collectOperationDocumentIds(operation, target);
+        }
+    }
+
+    private collectOperationDocumentIds(
+        operation: EditorCommandOperation,
+        target: Set<string>,
+    ): void {
+        switch (operation.kind) {
+            case "setDisplayNodeProps":
+            case "setComponentProps":
+            case "removeComponent":
+            case "attachDisplayNode":
+            case "detachDisplayNode":
+            case "addController":
+            case "updateController":
+            case "removeController":
+            case "addTransition":
+            case "updateTransition":
+            case "removeTransition":
+            case "addLookGear":
+            case "updateLookGear":
+            case "removeLookGear":
+            case "addGear":
+            case "updateGear":
+            case "removeGear":
+                target.add(getDesktopDocumentTabId({
+                    packageId: operation.selector.packageId,
+                    componentId: operation.selector.componentResourceId,
+                }));
+                return;
+            case "moveComponent":
+                target.add(getDesktopDocumentTabId({
+                    packageId: operation.selector.packageId,
+                    componentId: operation.selector.componentResourceId,
+                }));
+                target.add(getDesktopDocumentTabId({
+                    packageId: operation.toPackageId,
+                    componentId: operation.selector.componentResourceId,
+                }));
+                return;
+            case "addComponent": {
+                const componentId = typeof (operation.component as { id?: unknown } | null | undefined)?.id === "string"
+                    ? (operation.component as { id: string }).id
+                    : "";
+                if (componentId) {
+                    target.add(getDesktopDocumentTabId({
+                        packageId: operation.selector.packageId,
+                        componentId,
+                    }));
+                }
+                return;
+            }
+            case "renameResource":
+            case "moveResource":
+            case "setResourceFavorite":
+            case "setResourceExported":
+                if (this.hasSnapshotComponent(operation.selector.packageId, operation.selector.resourceId)) {
+                    target.add(getDesktopDocumentTabId({
+                        packageId: operation.selector.packageId,
+                        componentId: operation.selector.resourceId,
+                    }));
+                }
+                return;
+            case "retargetResourceReferences":
+                if (Array.isArray(operation.paths)) {
+                    for (const refPath of operation.paths) {
+                        const match = COMPONENT_REFERENCE_PATH_PATTERN.exec(refPath);
+                        if (match) {
+                            target.add(getDesktopDocumentTabId({
+                                packageId: match[1],
+                                componentId: match[2],
+                            }));
+                        }
+                    }
+                }
+                return;
+            default:
+                return;
+        }
+    }
+
+    private hasSnapshotComponent(packageId: string, componentId: string): boolean {
+        const pkg = this.snapshot?.packages.find((candidate) => candidate.id === packageId);
+        return Boolean(pkg?.components.some((candidate) => candidate.id === componentId));
     }
 
     private canApplyLocally(operations: EditorCommandOperation[]): boolean {

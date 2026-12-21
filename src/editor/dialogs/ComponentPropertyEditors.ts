@@ -11,7 +11,12 @@ import type {
     EditorComponentSelector,
 } from "../model/EditorCommand";
 import type { ProjectSnapshotComponent } from "../model/ProjectSnapshot";
+import type { EditorNumericInput } from "../ui/EditorUiExtensions";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
+import {
+    fairyGuiColorToRgbHex,
+    replaceFairyGuiColorRgb,
+} from "../runtime/FairyGuiColor";
 import {
     addInspectorLine,
     addDialogBackground,
@@ -20,6 +25,7 @@ import {
     createInspectorButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposeGObject,
     disposePopupMenu,
     openBrowserColorPicker,
 } from "../ui/EditorFormControls";
@@ -312,7 +318,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     let activeScrollDialog: fgui.Window | null = null;
     panel.getChild("scrollEdit").enabled = true;
     panel.getChild("scrollEdit").asButton.onClick(options.eventOwner, () => {
-        activeScrollDialog?.dispose();
+        disposeGObject(activeScrollDialog);
         const scrollDialog = new fgui.Window();
         scrollDialog.modal = true;
         activeScrollDialog = scrollDialog;
@@ -402,7 +408,9 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     designPanel.getChild("src").asLabel.title = current.designImage;
     designPanel.getChild("offsetX").asLabel.title = String(current.designImageOffset.x);
     designPanel.getChild("offsetY").asLabel.title = String(current.designImageOffset.y);
-    designPanel.getChild("alpha").asLabel.title = String(current.designImageAlpha);
+    const designAlphaInput = designPanel.getChild("alpha") as EditorNumericInput;
+    designAlphaInput.configure({ integer: true, min: 0, max: 100 });
+    designAlphaInput.title = String(current.designImageAlpha);
     designPanel.getController("layer").selectedIndex = current.designImageLayer;
     designPanel.getChild("forTest").asButton.selected = current.designImageForTest;
     content.addChild(designPanel);
@@ -480,7 +488,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     const bgColorButton = panel.getChild("bgColor").asButton;
     const colorSwatch = bgColorButton.getChild("n1").asGraph;
     let bgColorValue = current.bgColor;
-    const pickerColor = /^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : "#383838";
+    const pickerColor = fairyGuiColorToRgbHex(bgColorValue, "#383838");
     colorSwatch.fillColor = pickerColor;
     bgColorButton.tooltips = `Background color: ${bgColorValue || "(default)"}. Click to pick.`;
     let disposeColorPicker: (() => void) | null = null;
@@ -491,12 +499,13 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     bgColorButton.onClick(options.eventOwner, () => {
         removeColorPicker();
         disposeColorPicker = openBrowserColorPicker({
-            initialColor: /^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : pickerColor,
+            initialColor: fairyGuiColorToRgbHex(bgColorValue, pickerColor),
             ariaLabel: "Component background color",
+            anchor: bgColorButton,
             dataAttributes: { "data-fairy-editor-component-background-color": selector.componentResourceId },
             onInput: (nextColor) => {
-                bgColorValue = nextColor;
-                colorSwatch.fillColor = bgColorValue;
+                bgColorValue = replaceFairyGuiColorRgb(bgColorValue, nextColor);
+                colorSwatch.fillColor = fairyGuiColorToRgbHex(bgColorValue, "#383838");
                 bgColorButton.tooltips = `Background color: ${bgColorValue}. Click to pick.`;
                 bgColorEnabled.selected = true;
                 options.setDebugAttribute("data-fairy-editor-component-background-color-draft", bgColorValue);
@@ -548,8 +557,13 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         const clipX = Number(advancedInputs.clipX.text);
         const clipY = Number(advancedInputs.clipY.text);
         const idNum = Number(advancedInputs.idNum.text);
-        if (![designImageAlpha, designImageLayer, designImageX, designImageY, clipX, clipY, idNum].every(Number.isFinite)) {
-            options.setStatus("Advanced component properties must be numeric.");
+        if (
+            ![designImageAlpha, designImageLayer, designImageX, designImageY, clipX, clipY, idNum].every(Number.isFinite)
+            || !Number.isInteger(designImageAlpha)
+            || designImageAlpha < 0
+            || designImageAlpha > 100
+        ) {
+            options.setStatus("设计图透明度须为 0-100 的整数，且高级属性须为有效数字。");
             return null;
         }
         const selectedExtRaw = extensionType.value || `base:${current.extensionType}`;
@@ -638,7 +652,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
             removeColorPicker();
             disposePopupMenu(pivotPresetMenu);
             pivotPresetMenu = null;
-            activeScrollDialog?.dispose();
+            disposeGObject(activeScrollDialog);
             activeScrollDialog = null;
         },
     });

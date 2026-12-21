@@ -1,7 +1,7 @@
 import type { BrowserProjectImportResult } from "../services/BrowserProjectImport";
 import {
     bindModalDialogLifecycle,
-    createInspectorButton,
+    createDialogButton,
     setOverflowText,
     type ModalDialogLifecycle,
 } from "../ui/EditorFormControls";
@@ -117,21 +117,23 @@ export class ProjectImportDialog {
         this.setText(dialog, "n20", "目标");
         this.setInput(dialog, "name", "未选择");
         this.setInput(dialog, "path", "-");
+        dialog.getChild("name")?.setSize(396, 20);
         dialog.getChild("path")?.setSize(244, 20);
 
         const folderButton = dialog.getChild("btnBrowse").asButton;
         folderButton.title = "文件夹";
-        folderButton.setXY(344, 58);
-        folderButton.setSize(72, 25);
+        folderButton.setXY(344, 57);
+        folderButton.setSize(68, 24);
         folderButton.onClick(this, this.pickDirectory);
 
-        const zipButton = createInspectorButton(
+        const zipButton = createDialogButton(
             dialog,
             "projectImportZip",
             "ZIP",
-            424,
-            58,
-            64,
+            420,
+            57,
+            68,
+            24,
         );
         zipButton.onClick(this, this.pickZip);
 

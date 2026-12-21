@@ -940,6 +940,10 @@ export class ResourceAuthoringController {
         let suffix = 1;
         while (occupied.has(`${baseName}${suffix}`.toLocaleLowerCase())) suffix += 1;
         const name = content.getChild("n3").asLabel;
+        const pathBrowse = content.getChild("n10");
+        if (pathBrowse) {
+            name.setSize(Math.max(name.width, pathBrowse.x + pathBrowse.width - name.x), name.height);
+        }
         name.title = `${baseName}${suffix}`;
         const selectedFolder = this.selectedResourceFolder?.packageId === selectedPackage.id
             ? this.selectedResourceFolder

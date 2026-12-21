@@ -21,6 +21,7 @@ import {
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposeGObject,
     openBrowserColorPicker,
     setActionEnabled,
 } from "../ui/EditorFormControls";
@@ -82,7 +83,7 @@ export function showTimelineItemEditor(
         soundValues.push(sourceSoundUrl);
     }
 
-    options.getActiveDialog()?.dispose();
+    disposeGObject(options.getActiveDialog());
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "timelineItemEditorDialog";
@@ -236,6 +237,7 @@ export function showTimelineItemEditor(
             const dispose = openBrowserColorPicker({
                 initialColor,
                 ariaLabel,
+                anchor: button,
                 onInput: (nextColor) => {
                     input.text = nextColor;
                 },
@@ -294,7 +296,7 @@ export function showTimelineItemEditor(
         onDispose: () => {
             disposeColorPicker?.();
             disposeColorPicker = null;
-            activeCurveDialog?.dispose();
+            disposeGObject(activeCurveDialog);
             activeCurveDialog = null;
         },
     });
@@ -303,8 +305,9 @@ export function showTimelineItemEditor(
         const startY = Number(startInput.text.split(",")[1]) || 0;
         const endX = Number(endInput.text.split(",")[0]) || 0;
         const endY = Number(endInput.text.split(",")[1]) || 0;
-        activeCurveDialog?.dispose();
-        activeCurveDialog = showTimelinePathEditor({
+        disposeGObject(activeCurveDialog);
+        let opened: fgui.Window | null = null;
+        opened = showTimelinePathEditor({
             mode: "path",
             value: pathInput.text,
             defaultPoints: createDefaultTimelinePath(endX - startX, endY - startY),
@@ -314,11 +317,16 @@ export function showTimelineItemEditor(
                 options.setDebugAttribute("data-fairy-editor-timeline-curve-draft", value ? "path" : "path-cleared");
                 hint.text = "Motion path draft updated. Apply the outer Timeline action to save it.";
             },
+            onDispose: () => {
+                if (activeCurveDialog === opened) activeCurveDialog = null;
+            },
         });
+        activeCurveDialog = opened;
     });
     customEaseEditButton.onClick(options.eventOwner, () => {
-        activeCurveDialog?.dispose();
-        activeCurveDialog = showTimelinePathEditor({
+        disposeGObject(activeCurveDialog);
+        let opened: fgui.Window | null = null;
+        opened = showTimelinePathEditor({
             mode: "ease",
             value: customEaseInput.text,
             defaultPoints: createDefaultCustomEasePath(),
@@ -328,7 +336,11 @@ export function showTimelineItemEditor(
                 options.setDebugAttribute("data-fairy-editor-timeline-curve-draft", "ease");
                 hint.text = "Custom ease draft updated. Apply the outer Timeline action to save it.";
             },
+            onDispose: () => {
+                if (activeCurveDialog === opened) activeCurveDialog = null;
+            },
         });
+        activeCurveDialog = opened;
     });
 
     const updateActionState = (resetValues: boolean): void => {
@@ -360,8 +372,13 @@ export function showTimelineItemEditor(
         const pairSpec = pairLabels[actionType] || null;
         const usePairControls = Boolean(pairSpec) && startInput.text.split(",").length <= 2 && endInput.text.split(",").length <= 2;
 
+        const setTextInputVisible = (input: fgui.GTextInput, visible: boolean): void => {
+            input.visible = visible;
+            if (input.parent) input.parent.visible = visible;
+        };
+
         startValueLabel.text = soundAction ? "Sound" : iconAction ? "Icon" : "Start value";
-        startInput.visible = !soundAction && !visibleAction && !iconAction && !usePairControls;
+        setTextInputVisible(startInput, !soundAction && !visibleAction && !iconAction && !usePairControls);
         startColorButton.visible = colorAction;
         startVisibleToggle.host.visible = visibleAction;
         if (visibleAction) {
@@ -369,9 +386,10 @@ export function showTimelineItemEditor(
         }
         startIconInput.visible = iconAction;
         if (iconAction) startIconInput.title = startInput.text;
-        for (const control of [startPairXLabel, startPairX, startPairYLabel, startPairY]) {
-            control.visible = usePairControls;
-        }
+        startPairXLabel.visible = usePairControls;
+        startPairYLabel.visible = usePairControls;
+        setTextInputVisible(startPairX, usePairControls);
+        setTextInputVisible(startPairY, usePairControls);
         if (usePairControls && pairSpec) {
             startPairXLabel.text = pairSpec[0];
             startPairYLabel.text = pairSpec[1];
@@ -379,7 +397,7 @@ export function showTimelineItemEditor(
         }
         soundInput.visible = soundAction;
         soundVolumeLabel.visible = soundAction;
-        soundVolumeInput.visible = soundAction;
+        setTextInputVisible(soundVolumeInput, soundAction);
         targetInput.grayed = soundAction;
         targetInput.touchable = !soundAction;
         tweenControl.host.grayed = !tweenEnabled;
@@ -388,13 +406,14 @@ export function showTimelineItemEditor(
         const endActive = tweenEnabled && tweenControl.button.selected;
         durationInput.editable = endActive;
         durationInput.grayed = !endActive;
-        endInput.visible = !usePairControls;
+        setTextInputVisible(endInput, !usePairControls);
         endInput.editable = endActive;
         endInput.grayed = !endActive;
         endColorButton.visible = colorAction && endActive;
-        for (const control of [endPairXLabel, endPairX, endPairYLabel, endPairY]) {
-            control.visible = usePairControls;
-        }
+        endPairXLabel.visible = usePairControls;
+        endPairYLabel.visible = usePairControls;
+        setTextInputVisible(endPairX, usePairControls);
+        setTextInputVisible(endPairY, usePairControls);
         endPairX.editable = endActive;
         endPairX.grayed = !endActive;
         endPairY.editable = endActive;
@@ -526,7 +545,7 @@ export function showTransitionPropertiesEditor(options: TimelineItemEditorContex
         return;
     }
 
-    options.getActiveDialog()?.dispose();
+    disposeGObject(options.getActiveDialog());
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopTransitionPropertiesDialog";

@@ -8,21 +8,21 @@ import type {
     ProjectSnapshotSource,
     ProjectSnapshotTotals,
 } from "../model/ProjectSnapshot";
-import type {
-    ComponentInstanceEditableProperties,
-    ComponentCustomPropertyDefinition,
-    ComponentCustomPropertyValue,
-    ComponentControllerPageOverride,
-    DisplayNodeBlendMode,
-    GraphEditableProperties,
-    GroupEditableProperties,
-    ImageEditableProperties,
-    ListEditableProperties,
-    Loader3DEditableProperties,
-    LoaderEditableProperties,
-    MovieClipEditableProperties,
-    TextInputEditableProperties,
-    TreeEditableProperties,
+import {
+    normalizeDisplayNodeBlendMode,
+    type ComponentInstanceEditableProperties,
+    type ComponentCustomPropertyDefinition,
+    type ComponentCustomPropertyValue,
+    type ComponentControllerPageOverride,
+    type GraphEditableProperties,
+    type GroupEditableProperties,
+    type ImageEditableProperties,
+    type ListEditableProperties,
+    type Loader3DEditableProperties,
+    type LoaderEditableProperties,
+    type MovieClipEditableProperties,
+    type TextInputEditableProperties,
+    type TreeEditableProperties,
 } from "../model/EditorCommand";
 import {
     readGraphProperties,
@@ -206,6 +206,7 @@ interface UamDisplayNodeLike {
         resourceId?: string;
     };
     instanceProperties?: unknown;
+    propertyOverrides?: Array<{ target?: string; propertyId?: number; value?: string }>;
     customPropertyValues?: ComponentCustomPropertyValue[];
     controllerPageOverrides?: ComponentControllerPageOverride[];
 }
@@ -400,6 +401,26 @@ function mapDisplayNode(
     const componentInstanceProperties = node.kind === "component"
         ? mapComponentInstanceProperties(node.instanceProperties, inferredExtensionType)
         : undefined;
+    const rawPropertyOverrides = node.kind === "component"
+        ? (Array.isArray(node.propertyOverrides)
+            ? node.propertyOverrides
+                .filter((entry) => entry && typeof entry.target === "string" && (entry.propertyId === 0 || entry.propertyId === 1))
+                .map((entry) => ({
+                    target: String(entry.target),
+                    propertyId: entry.propertyId as 0 | 1,
+                    value: String(entry.value ?? ""),
+                }))
+            : Array.isArray(node.customPropertyValues)
+                ? node.customPropertyValues.map((property) => ({ ...property }))
+                : null)
+        : null;
+    const rawControllerPageOverrides = node.kind === "component"
+        ? (typeof node.controllerOverrides === "string"
+            ? parseControllerOverridesString(node.controllerOverrides)
+            : Array.isArray(node.controllerPageOverrides)
+                ? node.controllerPageOverrides.map((override) => ({ ...override }))
+                : null)
+        : null;
     return {
         id: String(node.id || ""),
         name: String(node.name || node.id || ""),
@@ -434,7 +455,7 @@ function mapDisplayNode(
         alpha: toNumber(node.alpha, 1),
         rotation: toNumber(node.rotation, 0),
         tooltips: String(node.tooltips || ""),
-        blendMode: normalizeBlendMode(node.blendMode),
+        blendMode: normalizeDisplayNodeBlendMode(node.blendMode),
         filter: String(node.filter || ""),
         filterData: String(node.filterData || ""),
         pivotX: toNumber(node.pivot?.x, 0),
@@ -458,17 +479,17 @@ function mapDisplayNode(
         ...(componentInstanceProperties
             ? { componentInstancePropertiesExplicit: Boolean(node.instanceProperties) }
             : {}),
-        ...(node.kind === "component" && node.customPropertyValues?.length
-            ? { componentCustomPropertyValues: node.customPropertyValues.map((property) => ({ ...property })) }
+        ...(node.kind === "component" && rawPropertyOverrides?.length
+            ? { componentCustomPropertyValues: rawPropertyOverrides }
             : {}),
         ...(node.kind === "component"
-            ? { componentCustomPropertyValuesExplicit: Boolean(node.customPropertyValues) }
+            ? { componentCustomPropertyValuesExplicit: Boolean(rawPropertyOverrides?.length) }
             : {}),
-        ...(node.kind === "component" && node.controllerPageOverrides?.length
-            ? { componentControllerPageOverrides: node.controllerPageOverrides.map((override) => ({ ...override })) }
+        ...(node.kind === "component" && rawControllerPageOverrides?.length
+            ? { componentControllerPageOverrides: rawControllerPageOverrides }
             : {}),
         ...(node.kind === "component"
-            ? { componentControllerPageOverridesExplicit: Boolean(node.controllerPageOverrides) }
+            ? { componentControllerPageOverridesExplicit: Boolean(rawControllerPageOverrides?.length) }
             : {}),
         group: String(node.group || ""),
         gearCount: node.gears?.length || 0,
@@ -645,12 +666,15 @@ function toNumber(value: unknown, fallback: number): number {
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-function normalizeBlendMode(value: unknown): DisplayNodeBlendMode {
-    return value === "none"
-        || value === "add"
-        || value === "multiply"
-        || value === "screen"
-        || value === "erase"
-        ? value
-        : "normal";
+function parseControllerOverridesString(raw: string): ComponentControllerPageOverride[] {
+    const tokens = raw.split(",").map((token) => token.trim());
+    const overrides: ComponentControllerPageOverride[] = [];
+    for (let index = 0; index + 1 < tokens.length; index += 2) {
+        const controllerName = tokens[index];
+        const pageId = tokens[index + 1];
+        if (controllerName && pageId) {
+            overrides.push({ controllerName, pageId });
+        }
+    }
+    return overrides;
 }

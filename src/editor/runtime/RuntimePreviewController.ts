@@ -26,6 +26,10 @@ import {
     type AuthoringPreviewProjectionPlan,
 } from "./AuthoringPreviewProjection";
 import type { AuthoringNodeVisualOverride } from "./AuthoringGearPreview";
+import {
+    fairyGuiColorToRgbHex,
+    fairyGuiColorToRuntimeColor,
+} from "./FairyGuiColor";
 
 export type RuntimePreviewSelectionHandler = (
     nodeIds: string[],
@@ -338,9 +342,7 @@ export class RuntimePreviewController {
     ) {
         this.owner = owner;
         this.viewport = viewport;
-        if (this.owner.scrollPane) {
-            this.owner.scrollPane.mouseWheelEnabled = false;
-        }
+        this.configureOwnerScrollPane();
         this.placeholder = placeholder;
         this.onSelectNode = onSelectNode;
         this.onRuntimePackageLoad = onRuntimePackageLoad;
@@ -607,6 +609,7 @@ export class RuntimePreviewController {
         this.setPlaceholderVisible(false);
         this.owner.addChild(root);
 
+        this.disableAuthoringRuntimeBehaviors(root);
         this.bindSelectableObjects(root);
         this.synchronizeAuthoringObjects(component);
         if (this.zoom === 1 && this.panX === 0 && this.panY === 0) {
@@ -621,6 +624,10 @@ export class RuntimePreviewController {
     }
 
     layout(): void {
+        if (this.owner.scrollPane) {
+            this.owner.scrollPane.setPosX(0, false);
+            this.owner.scrollPane.setPosY(0, false);
+        }
         this.layoutBackground();
 
         const root = this.previewRoot;
@@ -641,14 +648,7 @@ export class RuntimePreviewController {
         this.layoutComponentCanvas(x, y, width, height, scale);
         root.setScale(scale, scale);
         root.setXY(x, y);
-        this.owner.setChildIndex(this.canvasBackground, 0);
-        this.owner.setChildIndex(this.componentCanvasBackground, 1);
-        this.owner.setChildIndex(this.selectionFrame, this.owner.numChildren - 1);
-        this.owner.setChildIndex(this.marqueeFrame, this.owner.numChildren - 1);
-        for (const handle of this.resizeHandles.values()) {
-            this.owner.setChildIndex(handle, this.owner.numChildren - 1);
-        }
-        this.owner.setChildIndex(this.rotateHandle, this.owner.numChildren - 1);
+        this.ensureBaseLayerOrder(root);
         this.updateSelectionFrame();
         this.layoutInlineTextEditor();
     }
@@ -983,6 +983,7 @@ export class RuntimePreviewController {
             if (!object) {
                 object = this.createAuthoringProxy(child);
                 root.addChild(object);
+                this.disableAuthoringChildRuntimeBehaviors(object);
                 this.previewObjects.set(child.id, object);
                 this.previewObjectSignatures.set(child.id, nextSignature);
                 this.authoringProxyIds.add(child.id);
@@ -1123,7 +1124,7 @@ export class RuntimePreviewController {
         if (object instanceof fgui.GTextField) {
             object.align = "center";
             object.valign = "middle";
-            object.color = state.color || "#d8efff";
+            object.color = fairyGuiColorToRgbHex(state.color, "#d8efff");
         }
         return object;
     }
@@ -1190,10 +1191,11 @@ export class RuntimePreviewController {
         if (override.text !== undefined) object.text = override.text;
         if (override.icon !== undefined) object.icon = override.icon;
         if (override.color !== undefined) {
+            const rgbHex = fairyGuiColorToRgbHex(override.color, "#ffffff");
             if (object instanceof fgui.GTextField || object instanceof fgui.GImage || object instanceof fgui.GMovieClip || object instanceof fgui.GLoader) {
-                object.color = override.color;
+                object.color = rgbHex;
             } else if (object instanceof fgui.GButton || object instanceof fgui.GLabel) {
-                object.titleColor = override.color;
+                object.titleColor = rgbHex;
             } else if (object instanceof fgui.GGraph && state.graphProperties) {
                 this.drawGraphObject(object, { ...state.graphProperties, fillColor: override.color });
             }
@@ -1258,7 +1260,7 @@ export class RuntimePreviewController {
             object.selectedTitle = instance.selectedTitle;
             object.icon = instance.icon;
             object.selectedIcon = instance.selectedIcon;
-            if (instance.titleColor) object.titleColor = instance.titleColor;
+            if (instance.titleColor) object.titleColor = fairyGuiColorToRgbHex(instance.titleColor, "#000000");
             if (instance.titleFontSize > 0) object.titleFontSize = instance.titleFontSize;
             object.selected = instance.checked;
             object.sound = instance.sound;
@@ -1266,12 +1268,12 @@ export class RuntimePreviewController {
         } else if (instance?.extensionType === "Label" && object instanceof fgui.GLabel) {
             object.title = instance.title;
             object.icon = instance.icon;
-            if (instance.titleColor) object.titleColor = instance.titleColor;
+            if (instance.titleColor) object.titleColor = fairyGuiColorToRgbHex(instance.titleColor, "#000000");
             if (instance.titleFontSize > 0) object.titleFontSize = instance.titleFontSize;
         } else if (instance?.extensionType === "ComboBox" && object instanceof fgui.GComboBox) {
             object.text = instance.title;
             object.icon = instance.icon;
-            if (instance.titleColor) object.titleColor = instance.titleColor;
+            if (instance.titleColor) object.titleColor = fairyGuiColorToRgbHex(instance.titleColor, "#000000");
             object.popupDirection = instance.popupDirection;
             object.visibleItemCount = instance.visibleItemCount;
             object.items = instance.items.map((item) => item.title || "");
@@ -1287,7 +1289,7 @@ export class RuntimePreviewController {
         }
         if (object instanceof fgui.GImage && snapshotState.imageProperties) {
             const image = snapshotState.imageProperties;
-            object.color = image.color;
+            object.color = fairyGuiColorToRgbHex(image.color, "#ffffff");
             object.flip = image.flip;
             object.fillMethod = image.fillMethod;
             object.fillOrigin = image.fillOrigin;
@@ -1297,7 +1299,7 @@ export class RuntimePreviewController {
             const movieClip = snapshotState.movieClipProperties;
             object.playing = movieClip.playing;
             object.frame = movieClip.frame;
-            object.color = movieClip.color;
+            object.color = fairyGuiColorToRgbHex(movieClip.color, "#ffffff");
         } else if (object instanceof fgui.GLoader && snapshotState.loaderProperties) {
             const loader = snapshotState.loaderProperties;
             object.fill = loader.fill;
@@ -1308,7 +1310,7 @@ export class RuntimePreviewController {
             object.verticalAlign = ["top", "middle", "bottom"][loader.vAlign] || "top";
             object.playing = loader.playing;
             object.frame = loader.frame;
-            object.color = loader.color;
+            object.color = fairyGuiColorToRgbHex(loader.color, "#ffffff");
             object.fillMethod = loader.fillMethod;
             object.fillOrigin = loader.fillOrigin;
             object.fillClockwise = loader.fillClockwise;
@@ -1332,7 +1334,7 @@ export class RuntimePreviewController {
             object.playing = loader.playing;
             object.frame = loader.frame;
             object.loop = loader.loop;
-            object.color = loader.color;
+            object.color = fairyGuiColorToRgbHex(loader.color, "#ffffff");
             try {
                 object.url = loader.url;
             } catch {
@@ -1394,7 +1396,7 @@ export class RuntimePreviewController {
             if (snapshotState.fontSize !== undefined && snapshotState.fontSize > 0) {
                 object.fontSize = snapshotState.fontSize;
             }
-            if (state.color) object.color = state.color;
+            if (state.color) object.color = fairyGuiColorToRgbHex(state.color, "#000000");
             const properties = snapshotState.textProperties;
             if (properties) {
                 object.align = ["left", "center", "right"][properties.align] || "left";
@@ -1408,7 +1410,7 @@ export class RuntimePreviewController {
                 object.italic = properties.italic;
                 object.bold = properties.bold;
                 object.stroke = properties.strokeColor ? properties.strokeSize : 0;
-                if (properties.strokeColor) object.strokeColor = properties.strokeColor;
+                if (properties.strokeColor) object.strokeColor = fairyGuiColorToRgbHex(properties.strokeColor, "#000000");
             }
             if (object instanceof fgui.GTextInput && snapshotState.textInputProperties) {
                 object.promptText = snapshotState.textInputProperties.promptText;
@@ -1434,11 +1436,13 @@ export class RuntimePreviewController {
     }
 
     private drawGraphObject(object: fgui.GGraph, graph: GraphEditableProperties): void {
+        const lineColor = fairyGuiColorToRuntimeColor(graph.lineColor, "#000000");
+        const fillColor = fairyGuiColorToRuntimeColor(graph.fillColor, "#ffffff");
         if (graph.graphType === 1) {
             object.drawRect(
                 graph.lineSize,
-                graph.lineColor,
-                graph.fillColor,
+                lineColor,
+                fillColor,
                 graph.cornerRadius || undefined,
             );
         } else if (graph.graphType === 2) {
@@ -1449,17 +1453,17 @@ export class RuntimePreviewController {
                 object.height / 2,
                 object.width / 2,
                 object.height / 2,
-                graph.fillColor,
-                graph.lineSize > 0 ? graph.lineColor : null,
+                fillColor,
+                graph.lineSize > 0 ? lineColor : null,
                 graph.lineSize,
             );
         } else if (graph.graphType === 3 && graph.points && graph.points.length >= 6) {
-            object.drawPolygon(graph.lineSize, graph.lineColor, graph.fillColor, [...graph.points]);
+            object.drawPolygon(graph.lineSize, lineColor, fillColor, [...graph.points]);
         } else if (graph.graphType === 4 && graph.sides >= 3) {
             object.drawRegularPolygon(
                 graph.lineSize,
-                graph.lineColor,
-                graph.fillColor,
+                lineColor,
+                fillColor,
                 graph.sides,
                 graph.startAngle,
                 graph.distances ? [...graph.distances] : undefined,
@@ -1696,7 +1700,7 @@ export class RuntimePreviewController {
             const newScale = nextZoom;
             const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
             const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
-            const cursorOwner = this.owner.globalToLocal(event.stageX, event.stageY);
+            const cursorOwner = this.ownerGlobalToLocal(event.stageX, event.stageY);
             const oldRootX = viewportX + Math.floor((viewportWidth - contentWidth * oldScale) / 2) + this.panX;
             const oldRootY = viewportY + Math.floor((viewportHeight - contentHeight * oldScale) / 2) + this.panY;
             const localX = (cursorOwner.x - oldRootX) / oldScale;
@@ -2227,6 +2231,7 @@ export class RuntimePreviewController {
             this.resizeState = null;
             this.setResizeCursor("");
             this.unbindCanvasInteractionEvents();
+            this.hideSnapGuides();
             if (!resize.moved) return;
 
             void this.commitNodeResize(resize);
@@ -2237,6 +2242,7 @@ export class RuntimePreviewController {
         if (state && event.touchId === state.touchId) {
             this.dragState = null;
             this.unbindCanvasInteractionEvents();
+            this.hideSnapGuides();
             if (!state.moved) return;
 
             void this.commitNodeDrag(state);
@@ -2367,6 +2373,7 @@ export class RuntimePreviewController {
         this.panState = null;
         this.setResizeCursor("");
         this.marqueeFrame.visible = false;
+        this.hideSnapGuides();
         this.unbindCanvasInteractionEvents();
         if (restoreObjects && state) {
             for (const item of state.items) {
@@ -2437,12 +2444,11 @@ export class RuntimePreviewController {
 
     private updateMarqueeFrame(state: RuntimePreviewMarqueeState): void {
         const rect = resolveDesktopCanvasRect(state.startStagePointer, state.currentStagePointer);
-        const topLeft = this.owner.globalToLocal(rect.x, rect.y);
+        const topLeft = this.ownerGlobalToLocal(rect.x, rect.y);
         this.marqueeFrame.visible = true;
         this.marqueeFrame.setXY(Math.round(topLeft.x), Math.round(topLeft.y));
         this.marqueeFrame.setSize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
         this.marqueeFrame.drawRect(1, "#8ac6ff", "rgba(109,184,255,0.12)");
-        this.owner.setChildIndex(this.marqueeFrame, this.owner.numChildren - 1);
     }
 
     private commitMarqueeSelection(state: RuntimePreviewMarqueeState): void {
@@ -2525,7 +2531,7 @@ export class RuntimePreviewController {
                 return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
             })()
             : this.getObjectGlobalBounds(objects[0], nodeById.get(this.selectedNodeId));
-        const localRect = this.owner.globalToLocalRect(
+        const localRect = this.ownerGlobalToLocalRect(
             globalRect.x,
             globalRect.y,
             globalRect.width,
@@ -2546,7 +2552,6 @@ export class RuntimePreviewController {
                 Math.round(localRect.x + localRect.width * spec.xFactor - handle.width / 2),
                 Math.round(localRect.y + localRect.height * spec.yFactor - handle.height / 2),
             );
-            this.owner.setChildIndex(handle, this.owner.numChildren - 1);
         }
         this.rotateHandle.visible = !!this.onRotateNode && !lockedSelection;
         if (this.rotateHandle.visible) {
@@ -2554,7 +2559,6 @@ export class RuntimePreviewController {
                 Math.round(localRect.x + localRect.width / 2 - this.rotateHandle.width / 2),
                 Math.round(localRect.y - 24),
             );
-            this.owner.setChildIndex(this.rotateHandle, this.owner.numChildren - 1);
         }
         const pivotNode = objects.length === 1
             ? this.projectedComponent?.children.find((node) => node.id === this.selectedNodeId)
@@ -2564,31 +2568,35 @@ export class RuntimePreviewController {
             && !!pivotNode
             && this.supportsPivot(pivotNode);
         if (this.pivotHandle.visible && pivotNode) {
+            const activeObject = objects[0];
             const target = this.pivotState?.nodeId === pivotNode.id
                 ? this.pivotState.target
                 : {
-                    x: pivotNode.x,
-                    y: pivotNode.y,
-                    pivotX: pivotNode.pivotX,
-                    pivotY: pivotNode.pivotY,
+                    x: activeObject.x,
+                    y: activeObject.y,
+                    pivotX: activeObject.pivotX ?? pivotNode.pivotX,
+                    pivotY: activeObject.pivotY ?? pivotNode.pivotY,
                 };
-            const pivotProject = pivotNode.pivotAsAnchor
+            const pivotAsAnchor = activeObject.pivotAsAnchor ?? pivotNode.pivotAsAnchor;
+            const pivotProject = pivotAsAnchor
                 ? { x: target.x, y: target.y }
                 : {
-                    x: target.x + target.pivotX * objects[0].width,
-                    y: target.y + target.pivotY * objects[0].height,
+                    x: target.x + target.pivotX * activeObject.width,
+                    y: target.y + target.pivotY * activeObject.height,
                 };
             const pivotStage = this.previewRoot.localToGlobal(pivotProject.x, pivotProject.y);
-            const pivotLocal = this.owner.globalToLocal(pivotStage.x, pivotStage.y);
+            const pivotLocal = this.ownerGlobalToLocal(pivotStage.x, pivotStage.y);
             this.pivotHandle.setXY(
                 Math.round(pivotLocal.x - this.pivotHandle.width / 2),
                 Math.round(pivotLocal.y - this.pivotHandle.height / 2),
             );
-            this.owner.setChildIndex(this.pivotHandle, this.owner.numChildren - 1);
         }
         if (lockedSelection) this.hideGraphPointHandles();
         else this.updateGraphPointHandles();
-        if (this.canvasSettings.alignmentGuides && (this.dragState || this.resizeState)) {
+        if (
+            this.canvasSettings.alignmentGuides
+            && ((this.dragState && this.dragState.moved) || (this.resizeState && this.resizeState.moved))
+        ) {
             const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
             const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
             const guides = this.resolveAlignmentGuides(localRect, nodeById);
@@ -2597,7 +2605,6 @@ export class RuntimePreviewController {
                 this.snapVerticalGuide.setXY(Math.round(guides.verticalX), viewportY);
                 this.snapVerticalGuide.setSize(1, Math.max(1, this.viewport.height));
                 this.snapVerticalGuide.drawRect(0, "#57d6ff", "#57d6ff");
-                this.owner.setChildIndex(this.snapVerticalGuide, this.owner.numChildren - 1);
             } else {
                 this.snapVerticalGuide.visible = false;
             }
@@ -2606,7 +2613,6 @@ export class RuntimePreviewController {
                 this.snapHorizontalGuide.setXY(viewportX, Math.round(guides.horizontalY));
                 this.snapHorizontalGuide.setSize(Math.max(1, this.viewport.width), 1);
                 this.snapHorizontalGuide.drawRect(0, "#57d6ff", "#57d6ff");
-                this.owner.setChildIndex(this.snapHorizontalGuide, this.owner.numChildren - 1);
             } else {
                 this.snapHorizontalGuide.visible = false;
             }
@@ -2677,12 +2683,11 @@ export class RuntimePreviewController {
                 visualOrigin.x + points[index * 2],
                 visualOrigin.y + points[index * 2 + 1],
             );
-            const local = this.owner.globalToLocal(point.x, point.y);
+            const local = this.ownerGlobalToLocal(point.x, point.y);
             handle.setXY(
                 Math.round(local.x - handle.width / 2),
                 Math.round(local.y - handle.height / 2),
             );
-            this.owner.setChildIndex(handle, this.owner.numChildren - 1);
         }
         if (this.editingVerticesBar) {
             const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
@@ -2692,7 +2697,6 @@ export class RuntimePreviewController {
                 Math.round(viewportX + (Math.max(1, this.viewport.width) - this.editingVerticesBar.width) / 2),
                 Math.round(viewportY + 10),
             );
-            this.owner.setChildIndex(this.editingVerticesBar, this.owner.numChildren - 1);
         }
     }
 
@@ -2705,12 +2709,24 @@ export class RuntimePreviewController {
         for (const handle of this.resizeHandles.values()) handle.visible = false;
     }
 
+    private hasActivePointerInteraction(): boolean {
+        return Boolean(
+            this.dragState
+            || this.marqueeState
+            || this.resizeState
+            || this.rotateState
+            || this.pivotState
+            || this.graphPointState
+            || this.panState,
+        );
+    }
+
     private onResizeHandleMouseOver(cursor: string): void {
-        if (!this.resizeState) this.setResizeCursor(cursor);
+        if (!this.hasActivePointerInteraction()) this.setResizeCursor(cursor);
     }
 
     private onResizeHandleMouseOut(): void {
-        if (!this.resizeState) this.setResizeCursor("");
+        if (!this.hasActivePointerInteraction()) this.setResizeCursor("");
     }
 
     private setResizeCursor(cursor: string): void {
@@ -2760,7 +2776,7 @@ export class RuntimePreviewController {
         if (!object) return;
         const node = this.projectedComponent?.children.find((child) => child.id === session.nodeId);
         const globalRect = this.getObjectGlobalBounds(object, node);
-        const localRect = this.owner.globalToLocalRect(
+        const localRect = this.ownerGlobalToLocalRect(
             globalRect.x,
             globalRect.y,
             globalRect.width,
@@ -2934,14 +2950,14 @@ export class RuntimePreviewController {
         const candidateY: number[] = [];
         if (this.previewRoot) {
             const rootGlobal = this.previewRoot.localToGlobalRect(0, 0, this.previewRoot.width, this.previewRoot.height);
-            const rootLocal = this.owner.globalToLocalRect(rootGlobal.x, rootGlobal.y, rootGlobal.width, rootGlobal.height);
+            const rootLocal = this.ownerGlobalToLocalRect(rootGlobal.x, rootGlobal.y, rootGlobal.width, rootGlobal.height);
             candidateX.push(rootLocal.x, rootLocal.x + rootLocal.width / 2, rootLocal.x + rootLocal.width);
             candidateY.push(rootLocal.y, rootLocal.y + rootLocal.height / 2, rootLocal.y + rootLocal.height);
         }
         for (const [id, object] of this.previewObjects) {
             if (!object.visible || this.selectedNodeIds.has(id) || !this.isNodeInInteractionScope(id)) continue;
             const global = this.getObjectGlobalBounds(object, nodeById.get(id));
-            const local = this.owner.globalToLocalRect(global.x, global.y, global.width, global.height);
+            const local = this.ownerGlobalToLocalRect(global.x, global.y, global.width, global.height);
             candidateX.push(local.x, local.x + local.width / 2, local.x + local.width);
             candidateY.push(local.y, local.y + local.height / 2, local.y + local.height);
         }
@@ -3015,6 +3031,88 @@ export class RuntimePreviewController {
         }
     }
 
+    private configureOwnerScrollPane(): void {
+        const scrollPane = this.owner.scrollPane;
+        if (!scrollPane) return;
+        scrollPane.mouseWheelEnabled = false;
+        scrollPane.touchEffect = false;
+        scrollPane.bouncebackEffect = false;
+        scrollPane.cancelDragging?.();
+        const internals = scrollPane as unknown as {
+            _inertiaDisabled?: boolean;
+            _hzScrollBar?: fgui.GObject | null;
+            _vtScrollBar?: fgui.GObject | null;
+        };
+        internals._inertiaDisabled = true;
+        if (internals._hzScrollBar) {
+            internals._hzScrollBar.displayObject?.removeSelf?.();
+            internals._hzScrollBar.dispose?.();
+            internals._hzScrollBar = null;
+        }
+        if (internals._vtScrollBar) {
+            internals._vtScrollBar.displayObject?.removeSelf?.();
+            internals._vtScrollBar.dispose?.();
+            internals._vtScrollBar = null;
+        }
+        scrollPane.onOwnerSizeChanged?.();
+        scrollPane.setPosX?.(0, false);
+        scrollPane.setPosY?.(0, false);
+    }
+
+    private disableAuthoringRuntimeBehaviors(root: fgui.GComponent): void {
+        root.relations?.clearAll?.();
+        for (let index = 0; index < root.numChildren; index += 1) {
+            this.disableAuthoringChildRuntimeBehaviors(root.getChildAt(index));
+        }
+    }
+
+    private disableAuthoringChildRuntimeBehaviors(object: fgui.GObject): void {
+        object.relations?.clearAll?.();
+        const childScrollPane = object.asCom?.scrollPane;
+        if (childScrollPane) {
+            childScrollPane.touchEffect = false;
+            childScrollPane.bouncebackEffect = false;
+            childScrollPane.mouseWheelEnabled = false;
+        }
+    }
+
+    private ensureBaseLayerOrder(root: fgui.GComponent): void {
+        if (this.owner.getChildIndex(this.canvasBackground) !== 0) {
+            this.owner.setChildIndex(this.canvasBackground, 0);
+        }
+        if (this.owner.getChildIndex(this.componentCanvasBackground) !== 1) {
+            this.owner.setChildIndex(this.componentCanvasBackground, 1);
+        }
+        if (root.parent === this.owner && this.owner.getChildIndex(root) !== 2) {
+            this.owner.setChildIndex(root, 2);
+        }
+    }
+
+    private ownerGlobalToLocal(stageX: number, stageY: number): { x: number; y: number } {
+        const local = this.owner.globalToLocal(stageX, stageY);
+        const scrollPane = this.owner.scrollPane;
+        return {
+            x: local.x + (scrollPane ? scrollPane.posX : 0),
+            y: local.y + (scrollPane ? scrollPane.posY : 0),
+        };
+    }
+
+    private ownerGlobalToLocalRect(
+        stageX: number,
+        stageY: number,
+        width: number,
+        height: number,
+    ): { x: number; y: number; width: number; height: number } {
+        const local = this.owner.globalToLocalRect(stageX, stageY, width, height);
+        const scrollPane = this.owner.scrollPane;
+        return {
+            x: local.x + (scrollPane ? scrollPane.posX : 0),
+            y: local.y + (scrollPane ? scrollPane.posY : 0),
+            width: local.width,
+            height: local.height,
+        };
+    }
+
     private layoutBackground(): void {
         const viewportWidth = Math.max(1, this.viewport.width);
         const viewportHeight = Math.max(1, this.viewport.height);
@@ -3024,13 +3122,15 @@ export class RuntimePreviewController {
         this.canvasBackground.setXY(viewportX, viewportY);
         this.canvasBackground.setSize(viewportWidth, viewportHeight);
         this.canvasBackground.drawRect(0, "#000000", this.canvasSettings.backgroundColor);
-        this.owner.setChildIndex(this.canvasBackground, 0);
+        if (this.owner.getChildIndex(this.canvasBackground) !== 0) {
+            this.owner.setChildIndex(this.canvasBackground, 0);
+        }
     }
 
     private layoutComponentCanvas(x: number, y: number, width: number, height: number, scale: number): void {
         const componentColor = this.projectedComponent?.bgColorEnabled
-            && /^#[0-9a-f]{6}$/i.test(this.projectedComponent.bgColor || "")
-            ? this.projectedComponent.bgColor!
+            && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(this.projectedComponent.bgColor || "")
+            ? fairyGuiColorToRuntimeColor(this.projectedComponent.bgColor, this.canvasSettings.canvasColor)
             : this.canvasSettings.canvasColor;
         const sameColor = componentColor === this.canvasSettings.backgroundColor;
         if (sameColor && !this.canvasSettings.showGrid && !this.canvasSettings.componentEdge) {

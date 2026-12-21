@@ -15,6 +15,7 @@ import {
     findNamedController,
     findNamedGear,
     findGearTemplate,
+    readComponentReference,
     createGearForController,
     createXyGear,
     readFirstPageId,
@@ -29,6 +30,7 @@ export type TypedGearModel = UamGearLike;
 
 export interface DisplayNodeGearEditorModel {
     nodeKind: string;
+    extensionType: string;
     controllers: Array<{
         name: string;
         pages: Array<{ id: string; name: string }>;
@@ -385,19 +387,65 @@ export function prepareRemoveGenericGear(
     };
 }
 
-export function displayNodeSupportsGearKind(nodeKind: string, kind: string): boolean {
+export function resolveDisplayNodeExtensionType(
+    projectValue: unknown,
+    ownerPackageId: string,
+    node: UamDisplayNodeLike | null | undefined,
+): string {
+    if (!node || node.kind !== "component") return "";
+    const instanceExt = (node as { instanceProperties?: { extensionType?: unknown } }).instanceProperties?.extensionType;
+    if (typeof instanceExt === "string" && instanceExt) return instanceExt;
+    const reference = readComponentReference(node, ownerPackageId);
+    if (!reference) return "";
+    return String(findComponent(projectValue, reference)?.properties?.extensionType || "");
+}
+
+export function displayNodeSupportsGearKind(nodeKind: string, kind: string, extensionType = ""): boolean {
     if (!SUPPORTED_GEAR_KINDS.has(kind)) return false;
     if (kind === "look") return nodeKind !== "group";
-    if (kind === "color") return nodeKind !== "group" && nodeKind !== "component";
+    if (kind === "color") {
+        if (nodeKind === "group") return false;
+        if (nodeKind === "component") return extensionType === "Button" || extensionType === "Label";
+        return true;
+    }
     if (kind === "animation") return nodeKind === "movieClip" || nodeKind === "loader" || nodeKind === "loader3D";
     if (kind === "fontSize") {
         return nodeKind === "text"
             || nodeKind === "richText"
             || nodeKind === "textInput"
             || nodeKind === "button"
-            || nodeKind === "label";
+            || nodeKind === "label"
+            || (nodeKind === "component" && (extensionType === "Button" || extensionType === "Label"));
     }
     return true;
+}
+
+export function rebindTypedGearController(
+    gear: TypedGearModel,
+    controller: { name: string; pages: Array<{ id: string; name: string }> },
+): TypedGearModel {
+    const next = cloneJson(gear);
+    next.controllerName = controller.name;
+    const pageIds = new Set(controller.pages.map((page) => page.id));
+    const fallbackPageId = controller.pages[0]?.id;
+    if (next.kind === "display" || next.kind === "display2") {
+        next.visibleOnPageIds = (next.visibleOnPageIds || []).filter((pageId) => pageIds.has(pageId));
+        if (next.visibleOnPageIds.length === 0 && fallbackPageId) {
+            next.visibleOnPageIds.push(fallbackPageId);
+        }
+    } else {
+        next.states = (next.states || []).filter((state) => {
+            const pageId = (state as { pageId?: unknown }).pageId;
+            return typeof pageId === "string" && pageIds.has(pageId);
+        });
+        if (next.states.length === 0 && fallbackPageId) {
+            next.states.push({
+                pageId: fallbackPageId,
+                value: next.defaultValue !== undefined ? cloneJson(next.defaultValue) : null,
+            });
+        }
+    }
+    return next;
 }
 
 export function getDisplayNodeGearEditorModel(
@@ -409,6 +457,7 @@ export function getDisplayNodeGearEditorModel(
     if (!component || !node) return null;
     return {
         nodeKind: String(node.kind || ""),
+        extensionType: resolveDisplayNodeExtensionType(projectValue, selector.packageId, node),
         controllers: (component.controllers || []).flatMap((controller) => {
             if (!controller.name) return [];
             const pages = (controller.pages || []).flatMap((page) => page.id
@@ -430,7 +479,8 @@ export function createTypedGearModel(
     const node = findDisplayNode(projectValue, selector);
     if (!component || !node) return missingDisplayNode(selector);
     const normalizedKind = kind.trim();
-    if (!displayNodeSupportsGearKind(String(node.kind || ""), normalizedKind)) {
+    const extensionType = resolveDisplayNodeExtensionType(projectValue, selector.packageId, node);
+    if (!displayNodeSupportsGearKind(String(node.kind || ""), normalizedKind, extensionType)) {
         return {
             ok: false,
             code: "unsupported_gear_kind",
@@ -496,9 +546,10 @@ export function prepareUpdateDisplayNodeGears(
     if (!gears) {
         return { ok: false, code: "invalid_gear_models", message: "Gear models must be structured data." };
     }
+    const extensionType = resolveDisplayNodeExtensionType(projectValue, selector.packageId, node);
     const seenKinds = new Set<string>();
     for (const gear of gears) {
-        const validation = validateTypedGearModel(component, node, gear);
+        const validation = validateTypedGearModel(component, node, gear, extensionType);
         if (validation) return validation;
         const kind = String(gear.kind || "");
         if (seenKinds.has(kind)) {
@@ -574,8 +625,13 @@ function createTypedGearDefaultValue(kind: string, node: UamDisplayNodeLike): Re
                 scaleX: finiteOr(node.scale?.x, 1),
                 scaleY: finiteOr(node.scale?.y, 1),
             };
-        case "color":
-            return { color: node.color || "#ffffff", outlineColor: node.outlineColor || null };
+        case "color": {
+            const instanceColor = (node as { instanceProperties?: { titleColor?: unknown } }).instanceProperties?.titleColor;
+            const resolvedColor = typeof instanceColor === "string" && isColor(instanceColor)
+                ? instanceColor
+                : node.color || "#ffffff";
+            return { color: resolvedColor, outlineColor: node.outlineColor || null };
+        }
         case "animation":
             return {
                 frame: Math.max(0, Math.trunc(finiteOr(node.frame, 0))),
@@ -587,8 +643,13 @@ function createTypedGearDefaultValue(kind: string, node: UamDisplayNodeLike): Re
             return { text: String(node.text || "") };
         case "icon":
             return { icon: String(node.icon || "") };
-        case "fontSize":
-            return { fontSize: Math.max(1, finiteOr(node.fontSize, 12)) };
+        case "fontSize": {
+            const instanceFontSize = (node as { instanceProperties?: { titleFontSize?: unknown } }).instanceProperties?.titleFontSize;
+            const baseFontSize = typeof instanceFontSize === "number" && instanceFontSize > 0
+                ? instanceFontSize
+                : finiteOr(node.fontSize, 12);
+            return { fontSize: Math.max(1, baseFontSize) };
+        }
         default:
             return null;
     }
@@ -598,13 +659,14 @@ function validateTypedGearModel(
     component: UamComponentLike,
     node: UamDisplayNodeLike,
     gear: UamGearLike,
+    extensionType = "",
 ): { ok: false; code: string; message: string } | null {
     if (!gear || typeof gear !== "object" || Array.isArray(gear)) {
         return { ok: false, code: "invalid_gear_model", message: "Each gear must be an object." };
     }
     const kind = typeof gear.kind === "string" ? gear.kind : "";
     const controllerName = typeof gear.controllerName === "string" ? gear.controllerName : "";
-    if (!displayNodeSupportsGearKind(String(node.kind || ""), kind)) {
+    if (!displayNodeSupportsGearKind(String(node.kind || ""), kind, extensionType)) {
         return { ok: false, code: "unsupported_gear_kind", message: `${kind || "(empty)"} gear is not supported by ${node.kind || "unknown"} nodes.` };
     }
     const controller = findNamedController(component, controllerName);

@@ -12,6 +12,7 @@ interface TimelinePathEditorOptions {
     value: string;
     defaultPoints: TimelinePathPoint[];
     onApply: (value: string) => void;
+    onDispose?: () => void;
 }
 
 interface NumericInput {
@@ -474,7 +475,7 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
     clearButton.onClick(dialog, () => {
         points = [];
         options.onApply("");
-        dialog.dispose();
+        pathLifecycle.close();
     });
 
     const confirm = content.getChild("n1").asButton;
@@ -487,7 +488,10 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
     cancel.setSize(94, 22);
     const pathLifecycle = bindModalDialogLifecycle(dialog, {
         eventOwner: dialog,
-        onDispose: stopDrag,
+        onDispose: () => {
+            stopDrag();
+            options.onDispose?.();
+        },
     });
     confirm.onClick(dialog, () => {
         if (points.length < 2) {

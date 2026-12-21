@@ -15,8 +15,24 @@ const {
     createInverseDisplayNodeProps,
     validateSetDisplayNodeProps,
 } = await importTypeScriptModule("src/editor/commands/DisplayNodePropsLogic.ts");
-const { prepareGroupDisplayNodes } = await importTypeScriptModule(
+const {
+    createTypedGearModel,
+    displayNodeSupportsGearKind,
+    getDisplayNodeGearEditorModel,
+    prepareGroupDisplayNodes,
+    prepareSetComponentProperties,
+    prepareUpdateDisplayNodeGears,
+    readComponentProperties,
+    rebindTypedGearController,
+} = await importTypeScriptModule(
     "src/editor/commands/HighRiskAuthoringTransactions.ts",
+);
+const {
+    DISPLAY_NODE_BLEND_MODES,
+    normalizeDisplayNodeBlendMode,
+} = await importTypeScriptModule("src/editor/model/EditorCommand.ts");
+const { createProjectSnapshotFromUamProject } = await importTypeScriptModule(
+    "src/editor/services/UamProjectSnapshotAdapter.ts",
 );
 
 const legacySnapshot = {
@@ -337,7 +353,165 @@ assert.deepEqual(liveGroup.position, { x: 42, y: 84 });
 assert.deepEqual(liveGroup.size, { width: 160, height: 90 });
 assert.equal(liveGroup.visible, false);
 
+// Inspector P0 regressions:
+// 1) designImageAlpha 0..100 integer scale contract
+const defaultCompProps = readComponentProperties({});
+assert.equal(defaultCompProps.designImageAlpha, 50, "Default designImageAlpha must match OpenFairyGUI 0..100 scale (50).");
+const validCompPrep = prepareSetComponentProperties(
+    baselineReport.uamProject,
+    liveOwner,
+    { width: 800, height: 600 },
+    { ...defaultCompProps, designImageAlpha: 75 },
+);
+assert.equal(validCompPrep.ok, true);
+const updatedCompProject = applyUamTransaction(structuredClone(baselineReport.uamProject), [validCompPrep.transaction.operation]);
+const updatedComp = updatedCompProject.packages.find((pkg) => pkg.id === liveOwner.packageId).resources
+    .find((resource) => resource.id === liveOwner.componentResourceId).component;
+assert.equal(updatedComp.properties.designImageAlpha, 75);
+const invalidFloatAlphaPrep = prepareSetComponentProperties(
+    baselineReport.uamProject,
+    liveOwner,
+    { width: 800, height: 600 },
+    { ...defaultCompProps, designImageAlpha: 0.5 },
+);
+assert.equal(invalidFloatAlphaPrep.ok, false, "Fractional 0..1 designImageAlpha must be rejected.");
+const invalidHighAlphaPrep = prepareSetComponentProperties(
+    baselineReport.uamProject,
+    liveOwner,
+    { width: 800, height: 600 },
+    { ...defaultCompProps, designImageAlpha: 101 },
+);
+assert.equal(invalidHighAlphaPrep.ok, false, "designImageAlpha > 100 must be rejected.");
+
+// 2) Full 13 UamBlendMode values pass validation, snapshot mapping, and live UAM transaction
+assert.equal(DISPLAY_NODE_BLEND_MODES.length, 13);
+for (const mode of DISPLAY_NODE_BLEND_MODES) {
+    assert.equal(normalizeDisplayNodeBlendMode(mode), mode);
+    assert.equal(
+        validateSetDisplayNodeProps(renameSnapshot, { ...renameCmd, props: { blendMode: mode } }),
+        null,
+        `Blend mode ${mode} must pass display-node command validation.`,
+    );
+}
+const customBlendProject = applyUamTransaction(structuredClone(baselineReport.uamProject), [{
+    opId: "op-blend-custom1",
+    kind: "setDisplayNodeProps",
+    selector: { ...liveOwner, displayNodeId: "n12" },
+    props: { blendMode: "one_oneminussrcalpha" },
+}]);
+assert.equal(findLiveNode(customBlendProject, "n12").blendMode, "one_oneminussrcalpha");
+const customBlendSnapshot = createProjectSnapshotFromUamProject(customBlendProject, {
+    projectPath: "test.fairy",
+    openfairyguiVersion: "0.11.0",
+    reader: "UamBaseline",
+});
+const mappedBlendNode = customBlendSnapshot.packages.find((pkg) => pkg.id === liveOwner.packageId)
+    .components.find((comp) => comp.id === liveOwner.componentResourceId)
+    .children.find((child) => child.id === "n12");
+assert.equal(mappedBlendNode.blendMode, "one_oneminussrcalpha", "UamProjectSnapshotAdapter must preserve all 13 UAM blend modes.");
+
+// 3) UamProjectSnapshotAdapter reads real UAM propertyOverrides and controllerOverrides
+const projectWithOverrides = structuredClone(baselineReport.uamProject);
+const pkg0 = projectWithOverrides.packages.find((pkg) => pkg.id === liveOwner.packageId);
+const mainComp = pkg0.resources.find((resource) => resource.id === liveOwner.componentResourceId).component;
+const compRefNode = mainComp.displayList.find((node) => node.kind === "component");
+assert(compRefNode, "Baseline component must contain a component reference node.");
+compRefNode.propertyOverrides = [{ target: "title", propertyId: 0, value: "CustomTitle" }];
+compRefNode.controllerOverrides = "c1,1,c2,0";
+const overridesSnapshot = createProjectSnapshotFromUamProject(projectWithOverrides, {
+    projectPath: "test.fairy",
+    openfairyguiVersion: "0.11.0",
+    reader: "UamBaseline",
+});
+const mappedCompRef = overridesSnapshot.packages.find((pkg) => pkg.id === liveOwner.packageId)
+    .components.find((comp) => comp.id === liveOwner.componentResourceId)
+    .children.find((child) => child.id === compRefNode.id);
+assert.deepEqual(mappedCompRef.componentCustomPropertyValues, [{ target: "title", propertyId: 0, value: "CustomTitle" }]);
+assert.deepEqual(mappedCompRef.componentControllerPageOverrides, [
+    { controllerName: "c1", pageId: "1" },
+    { controllerName: "c2", pageId: "0" },
+]);
+
+// 4) Button/Label component instance gear support + controller rebind page normalization
+assert.equal(displayNodeSupportsGearKind("component", "color", "Button"), true);
+assert.equal(displayNodeSupportsGearKind("component", "fontSize", "Button"), true);
+assert.equal(displayNodeSupportsGearKind("component", "color", "Label"), true);
+assert.equal(displayNodeSupportsGearKind("component", "fontSize", "Label"), true);
+assert.equal(displayNodeSupportsGearKind("component", "color", ""), false);
+assert.equal(displayNodeSupportsGearKind("component", "fontSize", ""), false);
+const gearFixture = {
+    packages: [{
+        id: "pkg1",
+        resources: [
+            { kind: "component", id: "btnComp", component: { properties: readComponentProperties({ properties: { extensionType: "Button" } }), displayList: [], controllers: [], transitions: [] } },
+            {
+                kind: "component",
+                id: "hostComp",
+                component: {
+                    size: { width: 200, height: 100 },
+                    properties: readComponentProperties({}),
+                    controllers: [
+                        { name: "c1", pages: [{ id: "pA", name: "A" }, { id: "pB", name: "B" }] },
+                        { name: "c2", pages: [{ id: "x0", name: "Zero" }, { id: "x1", name: "One" }] },
+                    ],
+                    displayList: [{
+                        kind: "component",
+                        id: "btnInst",
+                        name: "btnInst",
+                        resource: { resourceId: "btnComp" },
+                        instanceProperties: { extensionType: "Button", titleColor: "#112233", titleFontSize: 20 },
+                        gears: [],
+                    }],
+                },
+            },
+        ],
+    }],
+};
+const btnSelector = { packageId: "pkg1", componentResourceId: "hostComp", displayNodeId: "btnInst" };
+const gearModel = getDisplayNodeGearEditorModel(gearFixture, btnSelector);
+assert.equal(gearModel.extensionType, "Button");
+const btnColorGear = createTypedGearModel(gearFixture, btnSelector, "color", "c1");
+assert.equal(btnColorGear.ok, true);
+assert.equal(btnColorGear.gear.defaultValue.color, "#112233");
+const btnFontGear = createTypedGearModel(gearFixture, btnSelector, "fontSize", "c1");
+assert.equal(btnFontGear.ok, true);
+assert.equal(btnFontGear.gear.defaultValue.fontSize, 20);
+const reboundColorGear = rebindTypedGearController(btnColorGear.gear, gearModel.controllers[1]);
+assert.equal(reboundColorGear.controllerName, "c2");
+assert.deepEqual(reboundColorGear.states.map((s) => s.pageId), ["x0"]);
+const btnDisplayGear = createTypedGearModel(gearFixture, btnSelector, "display", "c1");
+assert.equal(btnDisplayGear.ok, true);
+const reboundDisplayGear = rebindTypedGearController(btnDisplayGear.gear, gearModel.controllers[1]);
+assert.equal(reboundDisplayGear.controllerName, "c2");
+assert.deepEqual(reboundDisplayGear.visibleOnPageIds, ["x0"]);
+const gearUpdatePrep = prepareUpdateDisplayNodeGears(gearFixture, btnSelector, [reboundDisplayGear, reboundColorGear, btnFontGear.gear]);
+assert.equal(gearUpdatePrep.ok, true, "Rebound Button gears must pass prepareUpdateDisplayNodeGears validation.");
+
+// 5) Static UI wiring guards for P0 fixes
+const [cmdPanelSrc, inlinePanelsSrc, shellSrc] = await Promise.all([
+    readFile(path.resolve("src/editor/ui/InspectorCommandPanel.ts"), "utf8"),
+    readFile(path.resolve("src/editor/ui/InspectorInlinePanels.ts"), "utf8"),
+    readFile(path.resolve("src/editor/EditorShell.ts"), "utf8"),
+]);
+for (const panelName of [
+    "commandMovieClipPanel",
+    "commandLoader3DPanel",
+    "commandTextInputPanel",
+    "commandButtonInstancePanel",
+    "commandLabelInstancePanel",
+    "commandSliderInstancePanel",
+    "commandProgressBarInstancePanel",
+    "commandComboBoxInstancePanel",
+]) {
+    assert(cmdPanelSrc.includes(`child.name === "${panelName}"`), `InspectorCommandPanel.layout() must include ${panelName}.`);
+}
+assert(cmdPanelSrc.includes("for (const panel of this.sectionPanels)"), "InspectorCommandPanel.layout() must resize collapsed section panels.");
+assert(inlinePanelsSrc.includes('const LOADER_FILL_TYPE_LABELS = ["无", "等比缩放", "等比缩放匹配高", "等比缩放匹配宽", "自由缩放", "等比缩放无黑边"]'), "Loader/Loader3D fill labels must match LoaderFillType 0..5.");
+assert(inlinePanelsSrc.includes('"ui://Builder/GearPropsItem2"'), "Inline gear panel must render GearPropsItem2 for display/display2.");
+assert(inlinePanelsSrc.includes("{ integer: true, min: 0, max: 100 }"), "ComDesignPropsPanel alpha must use 0..100 integer range.");
+assert(shellSrc.includes("renderResource(resource, this.commandAdapter.getSessionState().liveSession)"), "renderResourceInspector must pass liveSession editable state.");
+
 console.log(JSON.stringify({
     ok: true,
-    inspectorReaders: 10,
+    inspectorReaders: 15,
 }));

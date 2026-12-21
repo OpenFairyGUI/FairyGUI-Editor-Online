@@ -22,6 +22,7 @@ import {
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposeGObject,
     disposePopupMenu,
 } from "../ui/EditorFormControls";
 
@@ -424,7 +425,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
         onDispose: () => {
             disposePopupMenu(addMenu);
             addMenu = null;
-            curveDialog?.dispose();
+            disposeGObject(curveDialog);
             curveDialog = null;
             options.setDebugAttribute("data-fairy-editor-gears-dialog", "closed");
         },
@@ -761,8 +762,9 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                             54,
                         );
                         editCurveButton.onClick(options.eventOwner, () => {
-                            curveDialog?.dispose();
-                            const opened = showTimelinePathEditor({
+                            disposeGObject(curveDialog);
+                            let opened: fgui.Window | null = null;
+                            opened = showTimelinePathEditor({
                                 mode: "ease",
                                 value: customEaseInput?.text || String(gear.customEasePath || ""),
                                 defaultPoints: createDefaultCustomEasePath(),
@@ -770,11 +772,11 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
                                     gear.customEasePath = encoded;
                                     if (customEaseInput) customEaseInput.text = encoded;
                                 },
+                                onDispose: () => {
+                                    if (curveDialog === opened) curveDialog = null;
+                                },
                             });
                             curveDialog = opened;
-                            opened.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-                                if (curveDialog === opened) curveDialog = null;
-                            });
                         });
                     }
                 }
@@ -921,7 +923,7 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
         addMenu = menu;
         const usedKinds = new Set(draftGears.map((gear) => gear.kind));
         const availableKinds = DESKTOP_GEAR_KINDS.filter((kind) =>
-            !usedKinds.has(kind) && displayNodeSupportsGearKind(model.nodeKind, kind),
+            !usedKinds.has(kind) && displayNodeSupportsGearKind(model.nodeKind, kind, model.extensionType),
         );
         for (const kind of availableKinds) {
             const item = menu.addItem(DESKTOP_GEAR_LABELS[kind], () => {

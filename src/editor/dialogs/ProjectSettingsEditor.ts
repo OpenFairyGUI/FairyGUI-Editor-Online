@@ -33,6 +33,7 @@ import {
     addDialogBackground,
     addInspectorLine,
     bindModalDialogLifecycle,
+    createDialogButton,
     createInspectorButton,
     disposePopupMenu,
     openBrowserColorPicker,
@@ -278,12 +279,18 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
     const getIgnoreDiscarded = (): boolean => ignoreDiscardedCheck.selected;
     const importSummaryLine = addInspectorLine(content, "stringsImportSummary", "", 198, 27, 270, "#8ccf7e");
     importSummaryLine.visible = false;
-    const previewButton = createInspectorButton(content, "stringsPreviewEntries", "预览条目…", 18, 356, 96);
+    const previewButton = createDialogButton(content, "stringsPreviewEntries", "预览条目…", 18, 355, 96, 25);
     const syncPreviewControls = (): void => {
         const onImportPage = page.selectedPage === "2";
         previewButton.title = onImportPage ? "预览差异…" : "预览条目…";
         importSummaryLine.visible = onImportPage && Boolean(importSummaryLine.text);
+        for (const name of ["n54", "importPkgList", "n56", "n57", "import", "n60"]) {
+            const child = content.getChild(name);
+            if (child) child.visible = onImportPage;
+        }
     };
+    page.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncPreviewControls);
+    syncPreviewControls();
     const getSelectedImportPackageIds = (): Set<string> => {
         return new Set(Array.from({ length: importPkgList.numChildren }, (_, index) => importPkgList.getChildAt(index).asButton)
             .filter((item) => item.selected)
@@ -453,11 +460,15 @@ export function showStringsFunctionDialog(options: ProjectSettingsEditorContext)
         options.setStatus(`Imported ${result.matched} strings across ${result.commands.length + result.gearUpdates.length} display nodes.`);
         dialog.dispose();
     })());
-    content.getChild("close").asButton.onClick(options.eventOwner, () => dialog.dispose());
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        setChildPreviewDialog(null);
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const stringsLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            setChildPreviewDialog(null);
+        },
     });
+    content.getChild("close").asButton.onClick(options.eventOwner, stringsLifecycle.close);
     dialog.contentPane = content;
     options.setActiveDialog(dialog);
     dialog.show();
@@ -563,6 +574,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     const projectId = String(project.projectId || "");
     const projectDisplayName = String((project as { name?: unknown }).name || "").trim() || projectId;
     const projectName = label(basic, "projectName");
+    projectName.setSize(268, 20);
     projectName.title = projectDisplayName;
     projectName.tooltips = projectId ? `${projectDisplayName} (ID: ${projectId})` : projectDisplayName;
     setOverflowText(projectName.getTextField(), projectId);
@@ -590,6 +602,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     };
     const rawProjectType = String(project.projectType ?? "");
     const projectType = basic.getChild("projectType").asComboBox;
+    projectType.setSize(268, 20);
     projectType.items = [PROJECT_TYPE_LABELS[rawProjectType] ? `${PROJECT_TYPE_LABELS[rawProjectType]} (${rawProjectType})` : rawProjectType];
     projectType.values = [rawProjectType];
     projectType.selectedIndex = 0;
@@ -598,6 +611,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
 
     const commonPanel = content.getChild("common").asCom;
     const fontNameField = label(commonPanel, "fontName");
+    fontNameField.setSize(264, 20);
     fontNameField.title = String(common.font ?? "");
     label(commonPanel, "fontSize").title = String(common.fontSize ?? 12);
     let currentTextColor = normalizeHexColor(common.textColor) || "#000000";
@@ -618,6 +632,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
         const dispose = openBrowserColorPicker({
             initialColor: currentTextColor,
             ariaLabel: "Project default text color",
+            anchor: textColorButton,
             dataAttributes: { "data-fairy-editor-project-text-color": "common" },
             onInput: (nextColor) => syncTextColorSwatch(nextColor),
             onChange: (nextColor) => syncTextColorSwatch(nextColor),
@@ -629,6 +644,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     });
     const chooseFontButton = commonPanel.getChild("chooseFont");
     if (chooseFontButton) {
+        chooseFontButton.setXY(396, 6);
         chooseFontButton.tooltips = "选择工程位图字体或常用字体";
         chooseFontButton.onClick(options.eventOwner, () => {
             disposePopupMenu(commonFontMenu);
@@ -657,12 +673,18 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
             menu.show(chooseFontButton);
         });
     }
-    commonPanel.getChild("pivot").asComboBox.value = String(common.pivot ?? "default");
+    const pivotCombo = commonPanel.getChild("pivot").asComboBox;
+    pivotCombo.setSize(288, 20);
+    pivotCombo.value = String(common.pivot ?? "default");
     const scrollBars = object(common.scrollBars);
     const scrollDisplay = commonPanel.getChild("scrollBarDisplay").asComboBox;
+    scrollDisplay.setSize(288, 20);
     scrollDisplay.items = ["默认", "总是显示", "自动隐藏", "隐藏"];
     scrollDisplay.values = ["default", "visible", "auto", "hidden"];
     scrollDisplay.value = String(scrollBars.defaultDisplay ?? "default");
+    for (const fieldName of ["vtScrollBarRes", "hzScrollBarRes", "tipsRes", "buttonClickSound"]) {
+        commonPanel.getChild(fieldName)?.setSize(288, 20);
+    }
     label(commonPanel, "vtScrollBarRes").title = String(scrollBars.vertical ?? "");
     label(commonPanel, "hzScrollBarRes").title = String(scrollBars.horizontal ?? "");
     label(commonPanel, "tipsRes").title = String(common.tipsRes ?? "");
@@ -675,13 +697,27 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     setScheme("fontSizeScheme", common.fontSizeScheme);
     setScheme("fontScheme", common.fontScheme);
     setScheme("colorScheme", common.colorScheme);
-    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 302, 355, 84);
+    quickPanel.getChild("n33")?.setXY(8, 6);
+    quickPanel.getChild("fontSizeScheme")?.setXY(8, 26);
+    quickPanel.getChild("fontSizeScheme")?.setSize(412, 106);
+    quickPanel.getChild("n84")?.setXY(8, 140);
+    quickPanel.getChild("fontScheme")?.setXY(8, 162);
+    quickPanel.getChild("fontScheme")?.setSize(412, 106);
+    const colorSchemeLabel = quickPanel.getChild("n32");
+    if (colorSchemeLabel) {
+        colorSchemeLabel.setXY(8, 276);
+        colorSchemeLabel.setSize(320, 18);
+    }
+    quickPanel.getChild("colorScheme")?.setXY(8, 298);
+    quickPanel.getChild("colorScheme")?.setSize(412, 110);
+    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 336, 273, 84);
     quickPickColorButton.tooltips = "使用取色器向颜色快捷方案追加一行记录";
     quickPickColorButton.onClick(options.eventOwner, () => {
         disposeQuickColorPicker?.();
         const dispose = openBrowserColorPicker({
             initialColor: currentTextColor,
             ariaLabel: "Quick color scheme entry",
+            anchor: quickPickColorButton,
             dataAttributes: { "data-fairy-editor-project-quick-color": "append" },
             onInput: () => undefined,
             onChange: (nextColor) => {
@@ -746,6 +782,13 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     adaptationPanel.getChild("moveDown").asButton.onClick(options.eventOwner, () => moveDevice(1));
 
     const branchPanel = content.getChild("branch").asCom;
+    const branchEmptySeparator = branchPanel.getChild("n140");
+    if (branchEmptySeparator) branchEmptySeparator.visible = false;
+    const branchNameHeader = branchPanel.getChild("n141");
+    if (branchNameHeader) {
+        branchNameHeader.setXY(13, 91);
+        branchNameHeader.setSize(396, 18);
+    }
     const branchList = branchPanel.getChild("branches").asList;
     const getLiveBranches = (): string[] => {
         const liveProject = options.getWorkingProject() as { branches?: unknown } | null;
@@ -1051,20 +1094,25 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
             if (close) dialog.dispose();
         }
     };
+    const settingsLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            disposeCommonColorPicker?.();
+            disposeCommonColorPicker = null;
+            disposeQuickColorPicker?.();
+            disposeQuickColorPicker = null;
+            disposePopupMenu(commonFontMenu);
+            commonFontMenu = null;
+            setLanguageAuditChildDialog(null);
+        },
+    });
     content.getChild("ok").asButton.onClick(options.eventOwner, () => void commit(true));
     content.getChild("apply").asButton.onClick(options.eventOwner, () => void commit(false));
-    content.getChild("cancel").asButton.onClick(options.eventOwner, () => dialog.dispose());
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        disposeCommonColorPicker?.();
-        disposeCommonColorPicker = null;
-        disposeQuickColorPicker?.();
-        disposeQuickColorPicker = null;
-        disposePopupMenu(commonFontMenu);
-        commonFontMenu = null;
-        setLanguageAuditChildDialog(null);
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    });
+    content.getChild("cancel").asButton.onClick(options.eventOwner, settingsLifecycle.close);
     options.setActiveDialog(dialog);
     dialog.show();
+    dialog.centerOn(fgui.GRoot.inst, true);
     options.setStatus("Editing project settings.");
 }

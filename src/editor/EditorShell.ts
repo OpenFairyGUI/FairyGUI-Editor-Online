@@ -1137,7 +1137,7 @@ export class EditorShell {
     }
 
     private renderResourceInspector(resource: ProjectSnapshotResource | null): void {
-        this.inspectorCommandPanel.renderResource(resource);
+        this.inspectorCommandPanel.renderResource(resource, this.commandAdapter.getSessionState().liveSession);
     }
 
     private renderResourceFolderInspector(folder: ProjectSnapshotResourceFolder | null): void {
@@ -2314,6 +2314,46 @@ export class EditorShell {
     private showCanvasSettings(): void {
         const panel = fgui.UIPackage.createObject("Builder", "CanvasSettingsPanel").asCom;
         panel.name = "desktopCanvasSettingsPanel";
+        panel.setSize(316, 198);
+        const bgLabel = panel.getChild("n1")?.asTextField;
+        const canvasLabel = panel.getChild("n0")?.asTextField;
+        const bgColorBtn = panel.getChild("backgroundColor");
+        const canvasColorBtn = panel.getChild("canvasColor");
+        const gridSizeLabel = panel.getChild("n11")?.asTextField;
+        const gridBrightLabel = panel.getChild("n14")?.asTextField;
+        const rightEdge = 294;
+        if (bgLabel) {
+            bgLabel.align = "left";
+            bgLabel.setXY(18, 18);
+            bgLabel.setSize(58, 18);
+        }
+        if (bgColorBtn) bgColorBtn.setXY(80, 17);
+        const canvasColorWidth = canvasColorBtn ? Math.max(30, canvasColorBtn.width) : 34;
+        if (canvasColorBtn) canvasColorBtn.setXY(rightEdge - canvasColorWidth, 17);
+        if (canvasLabel) {
+            canvasLabel.align = "right";
+            canvasLabel.setXY(rightEdge - canvasColorWidth - 66, 18);
+            canvasLabel.setSize(60, 18);
+        }
+        panel.getChild("auxline1")?.setXY(18, 48);
+        panel.getChild("auxline2")?.setXY(18, 76);
+        panel.getChild("showGrid")?.setXY(18, 104);
+        if (gridSizeLabel) {
+            gridSizeLabel.align = "right";
+            gridSizeLabel.setXY(106, 104);
+            gridSizeLabel.setSize(34, 19);
+        }
+        panel.getChild("gridSize")?.setXY(144, 103);
+        panel.getChild("gridSize")?.setSize(44, 20);
+        if (gridBrightLabel) {
+            gridBrightLabel.align = "right";
+            gridBrightLabel.setXY(208, 104);
+            gridBrightLabel.setSize(38, 19);
+        }
+        panel.getChild("gridColor")?.setXY(rightEdge - 44, 103);
+        panel.getChild("gridColor")?.setSize(44, 20);
+        panel.getChild("snapToGrid")?.setXY(18, 132);
+        panel.getChild("docScaleOption")?.setXY(18, 160);
         const check = (name: string): fgui.GButton => panel.getChild(name).asButton;
         const numeric = (name: string): fgui.GLabel => panel.getChild(name).asLabel;
         check("auxline1").selected = this.canvasSettings.componentEdge;
@@ -2341,6 +2381,7 @@ export class EditorShell {
                 const dispose = openBrowserColorPicker({
                     initialColor: get(),
                     ariaLabel: name === "backgroundColor" ? "Canvas background color" : "Component canvas color",
+                    anchor: button,
                     onInput: (nextColor) => {
                         set(nextColor);
                         swatch.fillColor = nextColor;
@@ -2480,13 +2521,30 @@ export class EditorShell {
         content.getChild("license").visible = false;
         const message = content.getChild("msg").asRichTextField;
         message.setXY(20, 38);
-        message.setSize(454, 252);
         message.align = "left";
-        message.fontSize = lines.length > 14 ? 10 : 12;
-        const columnLength = Math.ceil(lines.length / 2);
-        message.text = lines.length > 14
-            ? lines.slice(0, columnLength).map((line, index) => `${line.padEnd(31)}${lines[index + columnLength] || ""}`).join("\n")
-            : lines.join("\n");
+        if (lines.length > 14) {
+            const columnLength = Math.ceil(lines.length / 2);
+            message.setSize(220, 256);
+            message.fontSize = 11;
+            message.leading = 5;
+            message.text = lines.slice(0, columnLength).join("\n");
+            const rightColumn = new fgui.GRichTextField();
+            rightColumn.name = "helpDialogRightColumn";
+            rightColumn.setXY(254, 38);
+            rightColumn.setSize(220, 256);
+            rightColumn.fontSize = 11;
+            rightColumn.leading = 5;
+            rightColumn.color = "#bdbdbd";
+            rightColumn.align = "left";
+            rightColumn.autoSize = fgui.AutoSizeType.None;
+            rightColumn.text = lines.slice(columnLength).join("\n");
+            content.addChild(rightColumn);
+        } else {
+            message.setSize(454, 252);
+            message.fontSize = 12;
+            message.leading = 6;
+            message.text = lines.join("\n");
+        }
         const close = content.getChild("n14").asButton;
         close.title = "关闭";
         close.visible = true;
@@ -2857,6 +2915,7 @@ export class EditorShell {
             this.clearResourceSelection();
             const selectedPackage = this.projectSnapshot?.packages.find((pkg) => pkg.id === data.packageId) || null;
             this.projectExplorer.populateLibrary();
+            this.populateInspectorFromSnapshot();
             this.setTransientStatus(`已选择资源包：${selectedPackage ? selectedPackage.name : data.packageId}。`);
             return;
         }

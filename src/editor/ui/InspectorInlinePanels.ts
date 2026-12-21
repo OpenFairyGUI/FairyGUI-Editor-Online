@@ -5,6 +5,7 @@ import {
     getDisplayNodeGearEditorModel,
     getDisplayNodeRelationModel,
     readComponentProperties,
+    rebindTypedGearController,
     type DisplayNodeRelationModel,
     type TypedGearModel,
 } from "../commands/HighRiskAuthoringTransactions";
@@ -29,11 +30,13 @@ import type {
 } from "../model/ProjectSnapshot";
 import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
+import { fairyGuiColorToRgbHex } from "../runtime/FairyGuiColor";
 import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 import {
     bindColorInputWithPreset,
     bindDropdownPickerButton,
     bindFontSizeInput,
+    createInspectorButton,
     createTimelineComboBox,
     disposePopupMenu,
     setActionEnabled,
@@ -223,11 +226,15 @@ function configureInlineCombo(
 }
 
 function getFillOriginItems(method: number): string[] {
+    if (method === 0) return ["(无)"];
     if (method === 1) return ["左", "右"];
     if (method === 2) return ["上", "下"];
     if (method === 3) return ["左上", "右上", "左下", "右下"];
     return ["上", "下", "左", "右"];
 }
+
+const LOADER_FILL_TYPE_LABELS = ["无", "等比缩放", "等比缩放匹配高", "等比缩放匹配宽", "自由缩放", "等比缩放无黑边"];
+const LOADER_FILL_TYPE_VALUES = ["0", "1", "2", "3", "4", "5"];
 
 function syncFillControls(
     fillMethod: fgui.GComboBox,
@@ -277,7 +284,7 @@ export function buildInlineImagePanel(options: {
     panel.setSize(lineWidth, Math.max(156, panel.height - 26));
 
     const disposers: Array<() => void> = [];
-    let colorValue = /^#[0-9a-f]{6}$/i.test(current.color) ? current.color : "#ffffff";
+    let colorValue = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(current.color) ? current.color : "#ffffff";
     const colorControl = panel.getChild("color");
     colorControl.touchable = editable;
     colorControl.grayed = !editable;
@@ -294,7 +301,7 @@ export function buildInlineImagePanel(options: {
         }));
     } else {
         const swatch = colorControl.asCom.getChild("n1")?.asGraph;
-        if (swatch) swatch.fillColor = colorValue;
+        if (swatch) swatch.fillColor = fairyGuiColorToRgbHex(colorValue, "#ffffff");
     }
 
     const flipHZ = panel.getChild("flipHZ").asButton;
@@ -366,9 +373,10 @@ export function buildInlineGraphPanel(options: {
     eventOwner: object;
     onCommit: () => void;
     onEditVertices: () => void;
+    onOpenDetails?: () => void;
     quickPresets?: ProjectQuickPresets;
 }): InlinePanelBuildResult<InlineGraphEditorFields> {
-    const { selectedNode, editable, lineWidth, eventOwner, onCommit, onEditVertices, quickPresets } = options;
+    const { selectedNode, editable, lineWidth, eventOwner, onCommit, onEditVertices, onOpenDetails, quickPresets } = options;
     const current = selectedNode.graphProperties!;
     const panel = fgui.UIPackage.createObject("Builder", "GraphPropsPanel").asCom;
     panel.name = "commandGraphPanel";
@@ -396,6 +404,13 @@ export function buildInlineGraphPanel(options: {
     if (editable) polygonEdit.onClick(eventOwner, onEditVertices);
 
     const lineSize = configureInlineNumeric(panel, "lineSize", current.lineSize, editable, eventOwner, onCommit, { integer: true, min: 0 });
+    if (onOpenDetails) {
+        const advancedBtn = createInspectorButton(panel, "graphOpenDetails", "高级…", 196, 32, 64);
+        advancedBtn.setSize(64, 20);
+        advancedBtn.tooltips = "编辑颜色透明度 (#AARRGGBB)、顶点数值与锁定形状";
+        setActionEnabled(advancedBtn, editable);
+        if (editable) advancedBtn.onClick(eventOwner, onOpenDetails);
+    }
     const cornerRadius = configureInlineTextInput(
         panel,
         "cornerRadius",
@@ -404,12 +419,12 @@ export function buildInlineGraphPanel(options: {
         eventOwner,
         onCommit,
     );
-    const sides = configureInlineNumeric(panel, "sides", current.sides || 5, editable, eventOwner, onCommit, { integer: true, min: 3 });
-    const startAngle = configureInlineNumeric(panel, "startAngle", current.startAngle || 0, editable, eventOwner, onCommit);
+    const sides = configureInlineNumeric(panel, "sides", current.sides || 5, editable, eventOwner, onCommit, { integer: true, min: 3, max: 100 });
+    const startAngle = configureInlineNumeric(panel, "startAngle", current.startAngle || 0, editable, eventOwner, onCommit, { step: 0.1 });
 
     const disposers: Array<() => void> = [];
-    let lineColor = /^#[0-9a-f]{6}$/i.test(current.lineColor) ? current.lineColor : "#000000";
-    let fillColor = /^#[0-9a-f]{6}$/i.test(current.fillColor) ? current.fillColor : "#ffffff";
+    let lineColor = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(current.lineColor) ? current.lineColor : "#000000";
+    let fillColor = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(current.fillColor) ? current.fillColor : "#ffffff";
     const lineColorControl = panel.getChild("lineColor");
     const fillColorControl = panel.getChild("fillColor");
     lineColorControl.touchable = fillColorControl.touchable = editable;
@@ -439,9 +454,9 @@ export function buildInlineGraphPanel(options: {
         });
     } else {
         const ls = lineColorControl.asCom.getChild("n1")?.asGraph;
-        if (ls) ls.fillColor = lineColor;
+        if (ls) ls.fillColor = fairyGuiColorToRgbHex(lineColor, "#000000");
         const fs = fillColorControl.asCom.getChild("n1")?.asGraph;
-        if (fs) fs.fillColor = fillColor;
+        if (fs) fs.fillColor = fairyGuiColorToRgbHex(fillColor, "#ffffff");
     }
 
     return {
@@ -646,9 +661,10 @@ export function buildInlineLoaderPanel(options: {
     lineWidth: number;
     eventOwner: object;
     onCommit: () => void;
+    onOpenDetails?: () => void;
     quickPresets?: ProjectQuickPresets;
 }): InlinePanelBuildResult<InlineLoaderEditorFields> {
-    const { selectedNode, editable, lineWidth, eventOwner, onCommit, quickPresets } = options;
+    const { selectedNode, editable, lineWidth, eventOwner, onCommit, onOpenDetails, quickPresets } = options;
     const current = selectedNode.loaderProperties!;
     const panel = fgui.UIPackage.createObject("Builder", "LoaderPropsPanel").asCom;
     panel.name = "commandLoaderPanel";
@@ -664,8 +680,8 @@ export function buildInlineLoaderPanel(options: {
     autoSize.touchable = editable;
     autoSize.grayed = !editable;
     const fill = panel.getChild("fill").asComboBox;
-    fill.items = ["无", "等比缩放", "缩放填满", "高度适配", "宽度适配", "自由缩放"];
-    fill.values = ["0", "1", "2", "3", "4", "5"];
+    fill.items = [...LOADER_FILL_TYPE_LABELS];
+    fill.values = [...LOADER_FILL_TYPE_VALUES];
     fill.selectedIndex = Math.max(0, Math.min(5, current.fill));
     fill.touchable = editable;
     fill.grayed = !editable;
@@ -693,7 +709,7 @@ export function buildInlineLoaderPanel(options: {
     playing.grayed = !editable;
 
     const disposers: Array<() => void> = [];
-    let colorValue = /^#[0-9a-f]{6}$/i.test(current.color) ? current.color : "#ffffff";
+    let colorValue = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(current.color) ? current.color : "#ffffff";
     const colorControl = panel.getChild("color");
     colorControl.touchable = editable;
     colorControl.grayed = !editable;
@@ -709,7 +725,7 @@ export function buildInlineLoaderPanel(options: {
         }));
     } else {
         const swatch = colorControl.asCom.getChild("n1")?.asGraph;
-        if (swatch) swatch.fillColor = colorValue;
+        if (swatch) swatch.fillColor = fairyGuiColorToRgbHex(colorValue, "#ffffff");
     }
 
     const fillMethod = panel.getChild("fillMethod").asComboBox;
@@ -731,6 +747,13 @@ export function buildInlineLoaderPanel(options: {
         { min: 0, max: 100 },
     );
     syncFillControls(fillMethod, fillOrigin, fillClockwise, fillAmount, editable, current.fillOrigin);
+    if (onOpenDetails) {
+        const advancedBtn = createInspectorButton(panel, "loaderOpenDetails", "高级…", 152, 263, 88);
+        advancedBtn.setSize(88, 20);
+        advancedBtn.tooltips = "编辑自动调整大小、错误标志与十六进制颜色";
+        setActionEnabled(advancedBtn, editable);
+        if (editable) advancedBtn.onClick(eventOwner, onOpenDetails);
+    }
 
     if (editable) {
         for (const control of [clearOnPublish, autoSize, fill, shrinkOnly, playing, fillOrigin, fillClockwise]) {
@@ -1009,7 +1032,7 @@ export function buildInlineComponentPanels(options: {
     etcPanel.setSize(lineWidth, etcPanel.height);
 
     let bgColorValue = current.bgColor;
-    const pickerFallback = /^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : "#383838";
+    const pickerFallback = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(bgColorValue) ? bgColorValue : "#383838";
 
     const commitAll = (): void => {
         if (!editable) return;
@@ -1073,7 +1096,7 @@ export function buildInlineComponentPanels(options: {
                 bgColorEnabled: bgEnabled,
                 designImage: designSrc.trimmedText,
                 designImageOffset: { x: dOx, y: dOy },
-                designImageAlpha: Math.max(0, Math.min(1, dAlpha)),
+                designImageAlpha: Math.max(0, Math.min(100, Math.round(dAlpha))),
                 designImageLayer: designLayerCtrl.selectedIndex,
                 designImageForTest: designForTest.selected,
                 remark: remarkInput.text,
@@ -1089,8 +1112,8 @@ export function buildInlineComponentPanels(options: {
     const minHeightInput = configureInlineNumeric(propsPanel, "minHeight", current.minSize.height, editable, eventOwner, commitAll, { min: 0 });
     const maxWidthInput = configureInlineNumeric(propsPanel, "maxWidth", current.maxSize.width, editable, eventOwner, commitAll, { min: 0 });
     const maxHeightInput = configureInlineNumeric(propsPanel, "maxHeight", current.maxSize.height, editable, eventOwner, commitAll, { min: 0 });
-    const pivotXInput = configureInlineNumeric(propsPanel, "pivotX", current.pivot.x, editable, eventOwner, commitAll, { min: 0, max: 1, step: 0.05 });
-    const pivotYInput = configureInlineNumeric(propsPanel, "pivotY", current.pivot.y, editable, eventOwner, commitAll, { min: 0, max: 1, step: 0.05 });
+    const pivotXInput = configureInlineNumeric(propsPanel, "pivotX", current.pivot.x, editable, eventOwner, commitAll, { step: 0.05 });
+    const pivotYInput = configureInlineNumeric(propsPanel, "pivotY", current.pivot.y, editable, eventOwner, commitAll, { step: 0.05 });
 
     const fitSizeBtn = propsPanel.getChild("fitSize").asButton;
     setActionEnabled(fitSizeBtn, editable);
@@ -1148,8 +1171,13 @@ export function buildInlineComponentPanels(options: {
     overflowCombo.grayed = !editable;
 
     const scrollEditBtn = propsPanel.getChild("scrollEdit").asButton;
-    scrollEditBtn.tooltips = "打开完整组件与滚动设置";
-    setActionEnabled(scrollEditBtn, editable && overflowCombo.selectedIndex >= 2);
+    const syncScrollEditTooltip = (): void => {
+        scrollEditBtn.tooltips = overflowCombo.selectedIndex >= 2
+            ? "打开完整组件与滚动设置（滚动条、边缘柔化与 ID）"
+            : "打开完整组件设置（边缘柔化与 ID）";
+    };
+    syncScrollEditTooltip();
+    setActionEnabled(scrollEditBtn, editable);
     if (editable) scrollEditBtn.onClick(eventOwner, onOpenFullComponentDialog);
 
     const marginInput = configureInlineTextInput(
@@ -1237,7 +1265,7 @@ export function buildInlineComponentPanels(options: {
     if (editable) {
         disposers.push(bindColorInputWithPreset(bgColorControl, {
             eventOwner,
-            getColor: () => (/^#[0-9a-f]{6}$/i.test(bgColorValue) ? bgColorValue : pickerFallback),
+            getColor: () => (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(bgColorValue) ? bgColorValue : pickerFallback),
             setColor: (next) => {
                 bgColorValue = next;
                 bgColorEnabled.selected = true;
@@ -1249,13 +1277,13 @@ export function buildInlineComponentPanels(options: {
         }));
     } else {
         const swatch = bgColorControl.asCom.getChild("n1")?.asGraph;
-        if (swatch) swatch.fillColor = pickerFallback;
+        if (swatch) swatch.fillColor = fairyGuiColorToRgbHex(pickerFallback, "#383838");
     }
 
     const designSrc = configureInlineTextInput(designPanel, "src", current.designImage, editable, eventOwner, commitAll);
     const designOffsetX = configureInlineNumeric(designPanel, "offsetX", current.designImageOffset.x, editable, eventOwner, commitAll);
     const designOffsetY = configureInlineNumeric(designPanel, "offsetY", current.designImageOffset.y, editable, eventOwner, commitAll);
-    const designAlpha = configureInlineNumeric(designPanel, "alpha", current.designImageAlpha, editable, eventOwner, commitAll, { min: 0, max: 1, step: 0.05 });
+    const designAlpha = configureInlineNumeric(designPanel, "alpha", current.designImageAlpha, editable, eventOwner, commitAll, { integer: true, min: 0, max: 100 });
     const designLayerCtrl = designPanel.getController("layer");
     designLayerCtrl.selectedIndex = current.designImageLayer;
     for (const layerName of ["layer", "n67"]) {
@@ -1286,7 +1314,7 @@ export function buildInlineComponentPanels(options: {
             extCombo.on(fgui.Events.STATE_CHANGED, eventOwner, commitAll);
         }
         overflowCombo.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
-            setActionEnabled(scrollEditBtn, overflowCombo.selectedIndex >= 2);
+            syncScrollEditTooltip();
             commitAll();
         });
         maskCombo.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
@@ -1455,12 +1483,17 @@ export function buildInlineGearPanel(options: {
     const disposers: Array<() => void> = [];
 
     const controllerOptions = model.controllers.map((ctrl) => ({ label: ctrl.name, value: ctrl.name }));
+    const controllerByName = new Map(model.controllers.map((ctrl) => [ctrl.name, ctrl]));
 
     for (const [index, gear] of model.gears.entries()) {
         const displayGear = gear.kind === "display" || gear.kind === "display2";
-        const row = list.addItemFromPool("ui://Builder/GearPropsItem").asCom;
+        const row = list.addItemFromPool(displayGear ? "ui://Builder/GearPropsItem2" : "ui://Builder/GearPropsItem").asCom;
         row.setSize(lineWidth, 30);
-        row.getController("gearType").selectedPage = String(gear.kind || "display");
+        if (displayGear) {
+            row.getController("second").selectedIndex = gear.kind === "display2" ? 1 : 0;
+        } else {
+            row.getController("gearType").selectedPage = String(gear.kind || "display");
+        }
         const icon = row.getChild("image")?.asLoader;
         if (icon) {
             icon.fill = fgui.LoaderFillType.Scale;
@@ -1478,17 +1511,101 @@ export function buildInlineGearPanel(options: {
                 getOptions: () => controllerOptions,
                 getValue: () => String(gear.controllerName || ""),
                 onSelect: (nextCtrl) => {
-                    if (!nextCtrl || nextCtrl === gear.controllerName) return;
+                    if (nextCtrl === gear.controllerName) return;
                     const nextGears = structuredClone(model.gears);
-                    nextGears[index].controllerName = nextCtrl;
+                    if (!nextCtrl) {
+                        nextGears.splice(index, 1);
+                        onCommitGears(nextGears);
+                        return;
+                    }
+                    const targetController = controllerByName.get(nextCtrl);
+                    if (!targetController || targetController.pages.length === 0) return;
+                    nextGears[index] = rebindTypedGearController(nextGears[index], targetController);
                     onCommitGears(nextGears);
                 },
-                emptyLabel: String(gear.controllerName || ""),
-                tooltips: "切换齿轮绑定的控制器",
+                emptyLabel: "(无 · 移除)",
+                tooltips: "切换齿轮绑定的控制器，选择(无)可移除此齿轮",
             }));
         }
 
-        if (!displayGear) {
+        if (displayGear) {
+            const boundController = controllerByName.get(String(gear.controllerName || ""));
+            const selectedIds = new Set(gear.visibleOnPageIds || []);
+            const pagesHost = row.getChild("pages");
+            if (pagesHost) {
+                const selectedLabels = (boundController?.pages || [])
+                    .map((page, pageIndex) => ({
+                        id: page.id,
+                        label: `${pageIndex}:${page.name || page.id}`,
+                    }))
+                    .filter((entry) => selectedIds.has(entry.id))
+                    .map((entry) => entry.label);
+                pagesHost.asLabel.title = selectedLabels.length > 0 ? selectedLabels.join(",") : "(无)";
+                pagesHost.touchable = editable && Boolean(boundController?.pages.length);
+                pagesHost.grayed = !pagesHost.touchable;
+                pagesHost.tooltips = selectedLabels.length > 0
+                    ? `可见页面：${selectedLabels.join(", ")}`
+                    : "点击选择在哪些页面显示";
+                let pagesMenu: fgui.PopupMenu | null = null;
+                if (pagesHost.touchable && boundController) {
+                    const onPagesClick = (event?: Laya.Event): void => {
+                        event?.stopPropagation?.();
+                        disposePopupMenu(pagesMenu);
+                        const menu = new fgui.PopupMenu();
+                        pagesMenu = menu;
+                        const commitPageIds = (nextIds: string[]): void => {
+                            const nextGears = structuredClone(model.gears);
+                            nextGears[index].visibleOnPageIds = nextIds;
+                            onCommitGears(nextGears);
+                        };
+                        for (const [pageIndex, page] of boundController.pages.entries()) {
+                            const item = menu.addItem(`${pageIndex}:${page.name || page.id}`, () => {
+                                const updated = new Set(gear.visibleOnPageIds || []);
+                                if (updated.has(page.id)) updated.delete(page.id);
+                                else updated.add(page.id);
+                                const ordered = boundController.pages
+                                    .map((candidate) => candidate.id)
+                                    .filter((id) => updated.has(id));
+                                commitPageIds(ordered);
+                            });
+                            item.name = `gearDisplayPage_${page.id}`;
+                            menu.setItemCheckable(item.name, true);
+                            menu.setItemChecked(item.name, selectedIds.has(page.id));
+                        }
+                        menu.addSeperator();
+                        menu.addItem("全选", () => commitPageIds(boundController.pages.map((page) => page.id)));
+                        menu.addItem("反选", () => commitPageIds(
+                            boundController.pages.map((page) => page.id).filter((id) => !selectedIds.has(id)),
+                        ));
+                        menu.addItem("全不选", () => commitPageIds([]));
+                        menu.show(pagesHost);
+                    };
+                    pagesHost.onClick(eventOwner, onPagesClick);
+                    disposers.push(() => {
+                        pagesHost.offClick(eventOwner, onPagesClick);
+                        disposePopupMenu(pagesMenu);
+                        pagesMenu = null;
+                    });
+                }
+            }
+            if (gear.kind === "display2") {
+                const condBtn = row.getChild("cond")?.asButton;
+                if (condBtn) {
+                    condBtn.selected = gear.condition === "1";
+                    condBtn.tooltips = condBtn.selected ? "条件：或 (OR)" : "条件：与 (AND)";
+                    setActionEnabled(condBtn, editable);
+                    const onCond = () => {
+                        const nextGears = structuredClone(model.gears);
+                        nextGears[index].condition = condBtn.selected ? "1" : "0";
+                        onCommitGears(nextGears);
+                    };
+                    if (editable) {
+                        condBtn.on(fgui.Events.STATE_CHANGED, eventOwner, onCond);
+                        disposers.push(() => condBtn.off(fgui.Events.STATE_CHANGED, eventOwner, onCond));
+                    }
+                }
+            }
+        } else {
             const tweenBtn = row.getChild("tween")?.asButton;
             if (tweenBtn) {
                 tweenBtn.selected = Boolean(gear.tween);
@@ -1552,7 +1669,9 @@ export function buildInlineGearPanel(options: {
     let addMenu: fgui.PopupMenu | null = null;
     addBtn.setXY(10, rowHeight + 4);
     const usedKinds = new Set(model.gears.map((gear) => String(gear.kind || "")));
-    const availableKinds = GEAR_KINDS.filter((kind) => !usedKinds.has(kind) && displayNodeSupportsGearKind(model.nodeKind, kind));
+    const availableKinds = GEAR_KINDS.filter((kind) => (
+        !usedKinds.has(kind) && displayNodeSupportsGearKind(model.nodeKind, kind, model.extensionType)
+    ));
     const canAdd = editable && model.controllers.length > 0 && availableKinds.length > 0;
     setActionEnabled(addBtn, editable && model.controllers.length > 0);
     addBtn.tooltips = model.controllers.length === 0
@@ -1620,15 +1739,20 @@ export function buildInlineMovieClipPanel(options: {
     if (colorControl) {
         colorControl.touchable = editable;
         colorControl.grayed = !editable;
-        disposers.push(bindColorInputWithPreset(colorControl, {
-            eventOwner,
-            getColor: () => currentColor,
-            setColor: (hex) => { currentColor = hex; },
-            ariaLabel: "动画颜色",
-            presets: quickPresets?.colors,
-            tooltipsPrefix: "动画颜色",
-            onCommit: () => onCommit(),
-        }));
+        if (editable) {
+            disposers.push(bindColorInputWithPreset(colorControl, {
+                eventOwner,
+                getColor: () => currentColor,
+                setColor: (hex) => { currentColor = hex; },
+                ariaLabel: "动画颜色",
+                presets: quickPresets?.colors,
+                tooltipsPrefix: "动画颜色",
+                onCommit: () => onCommit(),
+            }));
+        } else {
+            const swatch = colorControl.asCom.getChild("n1")?.asGraph;
+            if (swatch) swatch.fillColor = fairyGuiColorToRgbHex(currentColor, "#ffffff");
+        }
     }
 
     // Hide unsupported brightness row so no dead numeric control remains visible.
@@ -1672,8 +1796,8 @@ export function buildInlineLoader3DPanel(options: {
     const fillCombo = configureInlineCombo(
         panel,
         "fill",
-        ["无", "按比例缩放", "按比例缩放并填满", "自由缩放", "按比例缩放并保持内容不裁切"],
-        ["0", "1", "2", "3", "4"],
+        [...LOADER_FILL_TYPE_LABELS],
+        [...LOADER_FILL_TYPE_VALUES],
         String(props.fill),
         editable,
         eventOwner,
@@ -1706,15 +1830,20 @@ export function buildInlineLoader3DPanel(options: {
     if (colorControl) {
         colorControl.touchable = editable;
         colorControl.grayed = !editable;
-        disposers.push(bindColorInputWithPreset(colorControl, {
-            eventOwner,
-            getColor: () => currentColor,
-            setColor: (hex) => { currentColor = hex; },
-            ariaLabel: "3D 装载器颜色",
-            presets: quickPresets?.colors,
-            tooltipsPrefix: "颜色",
-            onCommit: () => onCommit(),
-        }));
+        if (editable) {
+            disposers.push(bindColorInputWithPreset(colorControl, {
+                eventOwner,
+                getColor: () => currentColor,
+                setColor: (hex) => { currentColor = hex; },
+                ariaLabel: "3D 装载器颜色",
+                presets: quickPresets?.colors,
+                tooltipsPrefix: "颜色",
+                onCommit: () => onCommit(),
+            }));
+        } else {
+            const swatch = colorControl.asCom.getChild("n1")?.asGraph;
+            if (swatch) swatch.fillColor = fairyGuiColorToRgbHex(currentColor, "#ffffff");
+        }
     }
 
     const animItems = props.animationName ? [props.animationName, ""] : [""];
@@ -1896,11 +2025,20 @@ export function buildInlineComponentInstancePanel(options: {
                 onCommit: () => onCommit(),
             }));
         }
+        const titleFontSizeHost = panel.getChild("titleFontSize");
+        const syncTitleFontSizeEnabled = (active: boolean): void => {
+            if (!titleFontSizeHost) return;
+            titleFontSizeHost.touchable = active;
+            titleFontSizeHost.grayed = !active;
+            const inner = titleFontSizeHost.asCom?.getChild("title") as EditorNumericInput | null;
+            if (inner && "editable" in inner) inner.editable = active;
+        };
         const titleFontSizeSet = configureInlineToggle(panel, "titleFontSizeSet", instance.titleFontSize > 0, editable, eventOwner, () => {
+            syncTitleFontSizeEnabled(editable && titleFontSizeSet.selected);
             onCommit();
         });
         titleFontSizeSet.title = "";
-        const fontSizeBinding = bindFontSizeInput(panel.getChild("titleFontSize"), {
+        const fontSizeBinding = bindFontSizeInput(titleFontSizeHost, {
             eventOwner,
             value: instance.titleFontSize > 0 ? instance.titleFontSize : 12,
             editable: editable && titleFontSizeSet.selected,
@@ -1910,9 +2048,18 @@ export function buildInlineComponentInstancePanel(options: {
         disposers.push(fontSizeBinding.dispose);
         const icon = configureInlineTextInput(panel, "icon", instance.icon, editable, eventOwner, onCommit);
         const selectedIcon = configureInlineTextInput(panel, "selectedIcon", instance.selectedIcon, editable, eventOwner, onCommit);
-        const soundSet = configureInlineToggle(panel, "soundSet", Boolean(instance.sound), editable, eventOwner, onCommit);
-        soundSet.title = "";
         const sound = configureInlineTextInput(panel, "sound", instance.sound, editable, eventOwner, onCommit);
+        const syncSoundEnabled = (active: boolean): void => {
+            sound.touchable = active;
+            sound.grayed = !active;
+            sound.input.editable = active;
+        };
+        const soundSet = configureInlineToggle(panel, "soundSet", Boolean(instance.sound), editable, eventOwner, () => {
+            syncSoundEnabled(editable && soundSet.selected);
+            onCommit();
+        });
+        soundSet.title = "";
+        syncSoundEnabled(editable && soundSet.selected);
         const volume = configureInlineNumeric(
             panel,
             "volume",
@@ -2025,11 +2172,20 @@ export function buildInlineComponentInstancePanel(options: {
                 onCommit: () => onCommit(),
             }));
         }
+        const titleFontSizeHost = panel.getChild("titleFontSize");
+        const syncTitleFontSizeEnabled = (active: boolean): void => {
+            if (!titleFontSizeHost) return;
+            titleFontSizeHost.touchable = active;
+            titleFontSizeHost.grayed = !active;
+            const inner = titleFontSizeHost.asCom?.getChild("title") as EditorNumericInput | null;
+            if (inner && "editable" in inner) inner.editable = active;
+        };
         const titleFontSizeSet = configureInlineToggle(panel, "titleFontSizeSet", instance.titleFontSize > 0, editable, eventOwner, () => {
+            syncTitleFontSizeEnabled(editable && titleFontSizeSet.selected);
             onCommit();
         });
         titleFontSizeSet.title = "";
-        const fontSizeBinding = bindFontSizeInput(panel.getChild("titleFontSize"), {
+        const fontSizeBinding = bindFontSizeInput(titleFontSizeHost, {
             eventOwner,
             value: instance.titleFontSize > 0 ? instance.titleFontSize : 12,
             editable: editable && titleFontSizeSet.selected,

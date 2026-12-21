@@ -7,7 +7,7 @@
 > [!WARNING]
 > **这是一个实验性项目，不是 FairyGUI 官方产品，也尚未承诺生产级稳定性。** 当前仓库用于探索 OpenFairyGUI 在真实浏览器编辑器中的工程读写、事务、发布和模块化边界。请在导入或绑定本地目录前保留独立备份，不要把浏览器工作区作为工程的唯一副本。
 
-FairyGUI Editor Online 使用 [OpenFairyGUI](https://github.com/OpenFairyGUI/OpenFairyGUI) 读取和修改 `.fairy` 工程，以冻结的 LayaAir 3.3.10 与 FairyGUI Web 运行时提供 Authoring Canvas 和已发布 runtime 预览。项目采用 local-first 设计：工程默认保存在浏览器工作区，只有用户明确授权后才会写回本地目录。
+FairyGUI Editor Online 使用 [OpenFairyGUI](https://github.com/OpenFairyGUI/OpenFairyGUI) 读取和修改 `.fairy` 工程，以冻结的 LayaAir 3.4.4 与 FairyGUI Web 运行时提供 Authoring Canvas 和已发布 runtime 预览。项目采用 local-first 设计：工程默认保存在浏览器工作区，只有用户明确授权后才会写回本地目录。
 
 ## 在线体验
 
@@ -86,7 +86,7 @@ flowchart LR
 | 开发语言 | TypeScript 5.9，严格模式 | 编辑器、命令、存储和浏览器交互 |
 | 构建工具 | Vite 8 | 开发服务器、TypeScript 编译和 Web 构建 |
 | 编辑模型 | OpenFairyGUI 0.2.4 | `.fairy` 工程读写、UAM、transaction、save 和 browser publish |
-| 渲染引擎 | LayaAir 3.3.10 Web runtime | Stage、渲染和输入事件；版本冻结，不依赖 LayaAir IDE |
+| 渲染引擎 | LayaAir 3.4.4 Web runtime | Stage、渲染和输入事件；版本冻结，不依赖 LayaAir IDE |
 | UI runtime | FairyGUI-Layabox | 编辑器界面、Authoring Canvas 和 runtime component |
 | ZIP | fflate 0.8.3 | 浏览器内 ZIP 导入与导出 |
 | 浏览器能力 | OPFS、IndexedDB、File System Access API、Web Workers、Web Locks | 本地存储、目录写回、插件隔离和并发保护 |

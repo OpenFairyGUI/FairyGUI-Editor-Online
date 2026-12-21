@@ -4,7 +4,14 @@ import {
     type ResourceHealthEntry,
     type ResourceHealthIssue,
 } from "../runtime/ResourceHealthAudit";
-import { addDialogBackground, bindModalDialogLifecycle, createInspectorButton } from "../ui/EditorFormControls";
+import {
+    addDialogBackground,
+    bindModalDialogLifecycle,
+    createDialogButton,
+    createInspectorButton,
+    setOverflowButtonTitle,
+    setOverflowText,
+} from "../ui/EditorFormControls";
 
 const ISSUE_KIND_LABELS: Record<ResourceHealthIssue["kind"], string> = {
     duplicate: "重复资源",
@@ -36,28 +43,41 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
     dialog.modal = true;
     dialog.name = "desktopResourceHealthDialog";
     const content = fgui.UIPackage.createObject("Builder", "FindDuplicateResourceDialog").asCom;
+    content.setSize(640, 638);
     addDialogBackground(content);
     dialog.contentPane = content;
     content.getChild("frame").asLabel.title = "资源健康";
     const issueList = content.getChild("list1").asList;
     const entryList = content.getChild("list2").asList;
+    content.getChild("n6")?.setXY(258, 70);
+    content.getChild("n6")?.setSize(370, 367);
+    entryList.setXY(258, 71);
+    entryList.setSize(369, 365);
     issueList.selectionMode = fgui.ListSelectionMode.Single;
     entryList.selectionMode = fgui.ListSelectionMode.Multiple;
     const repair = content.getChild("merge").asButton;
     const locate = content.getChild("setMergeTarget").asButton;
     const result = content.getChild("result").asTextField;
-    content.getChild("start").asButton.title = "重新扫描";
+    const startButton = content.getChild("start").asButton;
+    startButton.title = "重新扫描";
+    startButton.setXY(536, 31);
+    content.getChild("close")?.setXY(536, 595);
+    content.getChild("progress")?.setSize(630, 6);
     content.getController("step").selectedIndex = 0;
-    result.setSize(360, result.height);
+    result.setSize(506, result.height);
+    locate.setXY(258, 477);
+    locate.setSize(370, 25);
     locate.title = "在资源库中定位";
     locate.enabled = false;
+    repair.setXY(258, 510);
+    repair.setSize(370, 25);
     repair.title = "仅查看，暂无安全修复";
     repair.enabled = false;
     for (const name of ["selectAll", "selectReverse", "selectNone"]) content.getChild(name).visible = false;
-    const selectAll = createInspectorButton(content, "resourceHealthSelectAll", "全选", 262, 445, 70);
-    const selectReverse = createInspectorButton(content, "resourceHealthSelectReverse", "反选", 338, 445, 70);
-    const selectNone = createInspectorButton(content, "resourceHealthSelectNone", "清除", 414, 445, 70);
-    const locateDuplicate = createInspectorButton(content, "resourceHealthLocateDuplicate", "在资源库中定位", 262, 551, 228);
+    const selectAll = createInspectorButton(content, "resourceHealthSelectAll", "全选", 258, 445, 118);
+    const selectReverse = createInspectorButton(content, "resourceHealthSelectReverse", "反选", 384, 445, 118);
+    const selectNone = createInspectorButton(content, "resourceHealthSelectNone", "清除", 510, 445, 118);
+    const locateDuplicate = createDialogButton(content, "resourceHealthLocateDuplicate", "在资源库中定位", 258, 543, 370, 25);
     locateDuplicate.visible = false;
     locateDuplicate.enabled = false;
     let activeIssue: ResourceHealthIssue | null = null;
@@ -74,7 +94,19 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
         dialog.dispose();
         if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
     };
+    const syncEntryCheckboxes = (): void => {
+        const selectedIndices = new Set(entryList.getSelection([]));
+        for (let index = 0; index < entryList.numChildren; index += 1) {
+            const row = entryList.getChildAt(index).asCom;
+            const cb = row.getChild("cb")?.asButton;
+            if (cb) {
+                cb.selected = selectedIndices.has(index);
+                cb.touchable = false;
+            }
+        }
+    };
     const refreshActions = (): void => {
+        syncEntryCheckboxes();
         const selected = entryList.getSelection([]);
         const isDuplicateMerge = activeIssue?.kind === "duplicate" && activeIssue.repair === "merge";
         const keeper = resolveKeeper();
@@ -112,9 +144,49 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
             const item = entryList.addItemFromPool().asButton;
             const isKeeper = Boolean(keeper && entryKey(entry) === entryKey(keeper));
             const branchTag = entry.branch ? ` [${entry.branch}]` : "";
-            item.title = `${isKeeper ? "[保留] " : ""}${entry.name} · ${entry.packageName}${entry.path}${branchTag} · ${entry.resourceKind} · ${entry.incomingReferences} 个引用`;
+            const label = `${isKeeper ? "[保留] " : ""}${entry.name} · ${entry.packageName}${entry.path}${branchTag} · ${entry.resourceKind} · ${entry.incomingReferences} 个引用`;
+            const rowWidth = Math.max(200, entryList.width - 18);
+            item.setSize(rowWidth, item.height);
+            item.title = label;
+            const titleObj = item.asCom.getChild("title") as (fgui.GObject & { getTextField?: () => fgui.GTextField }) | null;
+            if (titleObj) {
+                const maxTitleWidth = Math.max(80, rowWidth - titleObj.x - 28);
+                titleObj.touchable = false;
+                titleObj.setSize(maxTitleWidth, titleObj.height);
+                const titleCom = titleObj.asCom;
+                const editCtrl = titleCom?.getController("c1");
+                if (editCtrl) editCtrl.selectedIndex = 0;
+                const editInput = titleCom?.getChild("input")?.asTextInput;
+                if (editInput) {
+                    editInput.editable = false;
+                    editInput.touchable = false;
+                    editInput.visible = false;
+                    editInput.text = "";
+                }
+                const innerField = typeof titleObj.getTextField === "function" ? titleObj.getTextField() : titleObj.asTextField;
+                if (innerField) {
+                    if (typeof fgui.AutoSizeType?.None === "number") {
+                        innerField.autoSize = fgui.AutoSizeType.None;
+                    }
+                    innerField.setSize(maxTitleWidth, innerField.height);
+                    setOverflowText(innerField, label);
+                    innerField.ensureSizeCorrect?.();
+                }
+            }
+            const cb = item.asCom.getChild("cb")?.asButton;
+            if (cb) {
+                cb.title = "";
+                const cbTitle = cb.getChild("title");
+                if (cbTitle) {
+                    cbTitle.text = "";
+                    cbTitle.visible = false;
+                }
+                cb.setSize(16, 19);
+                cb.x = rowWidth - 20;
+                cb.touchable = false;
+            }
             item.data = entry;
-            item.tooltips = item.title;
+            item.tooltips = label;
             if (preserveSelection && prevSelectedKeys.has(entryKey(entry))) {
                 entryList.addSelection(index, false);
             }
@@ -150,7 +222,9 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
             if (currentScan !== scanId || context.getActiveDialog() !== dialog) return;
             for (const issue of report.issues) {
                 const item = issueList.addItemFromPool().asButton;
-                item.title = `${ISSUE_KIND_LABELS[issue.kind]}（${issue.entries.length}） · ${issue.entries[0]?.name || issue.label}`;
+                const issueTitle = `${ISSUE_KIND_LABELS[issue.kind]}（${issue.entries.length}） · ${issue.entries[0]?.name || issue.label}`;
+                item.setSize(Math.max(160, issueList.width - 18), item.height);
+                setOverflowButtonTitle(item, issueTitle);
                 item.data = issue;
                 item.tooltips = ISSUE_DETAILS[issue.kind];
             }

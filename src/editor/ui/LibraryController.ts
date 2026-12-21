@@ -18,6 +18,8 @@ interface LibraryControllerOptions {
     getSnapshot: () => EditorProjectSnapshot | null;
     getSelectedPackageId: () => string;
     getWorkingProject: () => unknown;
+    getPackageGroupsSource?: () => unknown;
+    getResourceSourceBytes?: (packageId: string, resourceId: string) => Uint8Array | null;
     editPackageGroups: () => void;
     applySelection: (data: LibraryItemData, preserveResourceSelection: boolean) => void;
     clearSelection: () => void;
@@ -36,6 +38,8 @@ export type LibraryInspectorSelection =
     | { kind: "resource"; packageId: string; resourceId: string }
     | ({ kind: "folder" } & LibraryResourceFolderSelector)
     | null;
+
+const MAX_THUMBNAIL_CACHE_ENTRIES = 128;
 
 const RESOURCE_ICONS: Record<string, string> = {
     Component: "icon_component",
@@ -92,7 +96,24 @@ export class LibraryController {
     private restoredExpandedKeys: Set<string> | null = null;
     private selectedResourceSelectors: EditorResourceSelector[] = [];
     private inspectorSelection: LibraryInspectorSelection = null;
+    private treeBuildSnapshot: EditorProjectSnapshot | null = null;
+    private treeBuildKey = "";
+    private readonly treeNodesByResourceKey = new Map<string, fgui.GTreeNode>();
+    private listBuildSnapshot: EditorProjectSnapshot | null = null;
+    private listBuildKey = "";
+    private listThumbnailTargets: Array<{
+        item: fgui.GButton;
+        rowIndex: number;
+        packageId: string;
+        resource: ProjectSnapshotResource;
+    }> = [];
+    private workingResourceIndexProject: unknown = null;
+    private readonly workingResourceIndex = new Map<string, Map<string, Uint8Array>>();
+    private cachedPackageGroupsSnapshot: EditorProjectSnapshot | null = null;
+    private cachedPackageGroups: ReturnType<typeof readPackageGroups> = [];
     private readonly thumbnailCache = new Map<string, { bytes: Uint8Array; url: string }>();
+    private readonly inflightThumbnailLoads = new Map<string, Promise<unknown>>();
+    private readonly deferredRevokeUrls = new Set<string>();
     private readonly favoritesEmptyState = new fgui.GTextField();
 
     constructor(
@@ -113,6 +134,10 @@ export class LibraryController {
         this.favoritesEmptyState.setSize(Math.max(1, this.favoritesView.width - 32), 44);
         this.favoritesEmptyState.addRelation(this.favoritesView, fgui.RelationType.Width);
         this.favoritesView.addChild(this.favoritesEmptyState);
+        const list = this.libraryView?.getChild("listView")?.asList;
+        if (list && typeof list.on === "function") {
+            list.on(fgui.Events.SCROLL, this, this.onListViewScroll);
+        }
     }
 
     get packageId(): string { return this.currentPackageId; }
@@ -122,12 +147,17 @@ export class LibraryController {
     }
 
     dispose(): void {
-        this.clearThumbnailCache();
+        const list = this.libraryView?.getChild("listView")?.asList;
+        if (list && typeof list.off === "function") {
+            list.off(fgui.Events.SCROLL, this, this.onListViewScroll);
+        }
+        this.clearThumbnailCache(true);
+        this.invalidateStructureCaches();
         this.favoritesEmptyState.removeFromParent();
         this.favoritesEmptyState.dispose();
     }
 
-    clearThumbnailCache(): void {
+    clearThumbnailCache(immediate = false): void {
         const list = this.libraryView?.getChild("listView")?.asList;
         if (list) {
             for (let index = 0; index < list.numChildren; index += 1) {
@@ -137,11 +167,21 @@ export class LibraryController {
                 }
             }
         }
-        if (!this.thumbnailCache) return;
-        for (const entry of this.thumbnailCache.values()) {
-            this.revokeThumbnailUrl(entry.url);
+        this.workingResourceIndexProject = null;
+        this.workingResourceIndex?.clear();
+        if (this.thumbnailCache) {
+            for (const entry of this.thumbnailCache.values()) {
+                this.revokeThumbnailUrl(entry.url, immediate);
+            }
+            this.thumbnailCache.clear();
         }
-        this.thumbnailCache.clear();
+        if (immediate && this.deferredRevokeUrls) {
+            for (const url of this.deferredRevokeUrls) {
+                this.finalizeRevokeThumbnailUrl(url);
+            }
+            this.deferredRevokeUrls.clear();
+            this.inflightThumbnailLoads?.clear();
+        }
     }
 
     setPackageId(packageId: string): void {
@@ -157,7 +197,11 @@ export class LibraryController {
     }
 
     setActiveBranch(branch: string): void {
-        this.activeBranch = branch;
+        if (this.activeBranch !== branch) {
+            this.activeBranch = branch;
+            this.treeBuildKey = "";
+            this.listBuildKey = "";
+        }
     }
 
     setIconSizeStep(step: number): void {
@@ -168,6 +212,7 @@ export class LibraryController {
     getLocalPackageIds(): string[] { return this.localPackageIds.slice(); }
     setLocalPackageIds(ids: string[]): void {
         this.localPackageIds = [...new Set(ids)];
+        this.treeBuildKey = "";
         this.options.onViewStateChanged();
     }
 
@@ -187,6 +232,7 @@ export class LibraryController {
         this.restoredExpandedKeys = Array.isArray(state.expandedKeys)
             ? new Set(state.expandedKeys.filter((key): key is string => typeof key === "string"))
             : null;
+        this.invalidateStructureCaches();
     }
 
     getInspectorSelection(): LibraryInspectorSelection {
@@ -214,6 +260,7 @@ export class LibraryController {
     }
 
     populateFallback(): void {
+        this.invalidateStructureCaches();
         const tree = this.libraryView.getChild("treeView").asTree;
         this.treeInteraction.resetTree(tree);
         this.treeInteraction.configureLibraryTree(tree);
@@ -233,7 +280,7 @@ export class LibraryController {
         tree.rootNode.addChild(builderNode);
 
         const list = this.libraryView.getChild("listView").asList;
-        list.removeChildrenToPool();
+        this.clearListViewItems(list);
         for (const resource of ["MainView", "LibraryView", "DocumentView", "HierarchyView", "InspectorView", "PreviewView"]) {
             const item = list.addItemFromPool().asButton;
             item.title = resource;
@@ -245,6 +292,11 @@ export class LibraryController {
     populate(scrollSelectionIntoView = false): void {
         const snapshot = this.options.getSnapshot();
         if (!snapshot) return;
+        if (this.treeBuildSnapshot !== snapshot) {
+            this.workingResourceIndexProject = null;
+            this.workingResourceIndex?.clear();
+            this.cachedPackageGroupsSnapshot = null;
+        }
         if (!snapshot.packages.some((pkg) => pkg.id === this.currentPackageId)) {
             const selectedPackageId = this.options.getSelectedPackageId();
             this.currentPackageId = snapshot.packages.some((pkg) => pkg.id === selectedPackageId)
@@ -252,7 +304,14 @@ export class LibraryController {
                 : snapshot.packages[0]?.id || "";
         }
 
-        const groups = readPackageGroups(this.options.getWorkingProject());
+        if (this.cachedPackageGroupsSnapshot !== snapshot) {
+            const groupsSource = typeof this.options.getPackageGroupsSource === "function"
+                ? this.options.getPackageGroupsSource()
+                : this.options.getWorkingProject();
+            this.cachedPackageGroups = readPackageGroups(groupsSource);
+            this.cachedPackageGroupsSnapshot = snapshot;
+        }
+        const groups = this.cachedPackageGroups;
         const packageSelector = this.libraryView.getChild("group").asComboBox;
         packageSelector.items = ["所有包", "我的工作区(本地)", ...groups.map((group) => group.name), "编辑分组…"];
         packageSelector.values = ["all", "local", ...groups.map((_, index) => `group:${index}`), "edit"];
@@ -264,10 +323,7 @@ export class LibraryController {
         this.options.setDebugAttribute("data-fairy-editor-library-filter", this.currentFilter);
 
         const tree = this.libraryView.getChild("treeView").asTree;
-        this.treeInteraction.resetTree(tree);
-        this.treeInteraction.configureLibraryTree(tree);
         const selectedKeys = this.getSelectedKeys();
-        const selectedTreeNodes: fgui.GTreeNode[] = [];
         const groupIndex = this.currentFilter.startsWith("group:") ? Number(this.currentFilter.slice(6)) : -1;
         const visiblePackageIds = this.currentFilter === "local"
             ? new Set(this.localPackageIds.length > 0 ? this.localPackageIds : snapshot.packages.map((pkg) => pkg.id))
@@ -280,84 +336,119 @@ export class LibraryController {
         if (!visiblePackages.some((pkg) => pkg.id === this.currentPackageId)) {
             this.currentPackageId = visiblePackages[0]?.id || "";
         }
-        for (const pkg of visiblePackages) {
-            const packageNode = this.createTreeNode(
-                true,
-                `${pkg.name} (${pkg.resources.length})`,
-                "icon_package",
-                "icon_package_open",
-            );
-            packageNode.data = { kind: "package", packageId: pkg.id } as LibraryItemData;
-            packageNode.expanded = this.isExpanded(packageNode.data as LibraryItemData, pkg.id === this.currentPackageId);
 
-            const folderPathKey = (path: string): string => {
-                const segments = path.split("/").filter(Boolean);
-                return segments.length ? `/${segments.join("/")}/` : "/";
-            };
-            const parentFolderPathKey = (path: string): string => {
-                const segments = path.split("/").filter(Boolean);
-                segments.pop();
-                return segments.length ? `/${segments.join("/")}/` : "/";
-            };
-            const appendedResourceIds = new Set<string>();
-            const appendResourceNode = (parent: fgui.GTreeNode, resource: ProjectSnapshotResource): void => {
-                const component = resource.type === "Component"
-                    ? pkg.components.find((candidate) => candidate.id === resource.id)
-                    : null;
-                const node = this.createTreeLeaf(resource.name || resource.id, this.resourceIcon(resource));
-                node.data = component
-                    ? { kind: "component", packageId: pkg.id, componentId: component.id } as LibraryItemData
-                    : { kind: "resource", packageId: pkg.id, resourceId: resource.id } as LibraryItemData;
-                if (selectedKeys.has(`${pkg.id}/${resource.id}`)) selectedTreeNodes.push(node);
-                appendedResourceIds.add(resource.id);
-                parent.addChild(node);
-            };
-            const appendFolderNode = (parent: fgui.GTreeNode, folder: ProjectSnapshotResourceFolder): void => {
-                const node = this.createTreeNode(
+        const nextTreeBuildKey = `${this.currentFilter}\0${this.activeBranch}\0${visiblePackages.map((pkg) => pkg.id).join(",")}`;
+        const needsTreeRebuild = this.treeBuildSnapshot !== snapshot
+            || this.treeBuildKey !== nextTreeBuildKey
+            || tree.rootNode.numChildren === 0;
+        if (needsTreeRebuild) {
+            this.treeInteraction.resetTree(tree);
+            this.treeInteraction.configureLibraryTree(tree);
+            this.treeNodesByResourceKey?.clear();
+            const selectedTreeNodes: fgui.GTreeNode[] = [];
+            for (const pkg of visiblePackages) {
+                const packageNode = this.createTreeNode(
                     true,
-                    `${folder.path.split("/").filter(Boolean).pop() || folder.path}${folder.favorite ? " ★" : ""}`,
+                    `${pkg.name} (${pkg.resources.length})`,
+                    "icon_package",
+                    "icon_package_open",
                 );
-                node.data = {
-                    kind: "folder",
-                    packageId: pkg.id,
-                    branch: folder.branch,
-                    path: folder.path,
-                } as LibraryItemData;
-                node.expanded = this.isExpanded(node.data as LibraryItemData, pkg.id === this.currentPackageId);
-                const folderKey = folderPathKey(folder.path);
-                for (const child of (pkg.folders || []).filter((candidate) => (
-                    (!candidate.branch || candidate.branch === this.activeBranch)
-                    && candidate.branch === folder.branch
-                    && parentFolderPathKey(candidate.path) === folderKey
-                ))) appendFolderNode(node, child);
-                for (const resource of pkg.resources.filter((candidate) => (
-                    (!candidate.branch || candidate.branch === this.activeBranch)
-                    && candidate.branch === folder.branch
-                    && folderPathKey(candidate.path) === folderKey
-                ))) appendResourceNode(node, resource);
-                parent.addChild(node);
-            }
-            for (const folder of (pkg.folders || []).filter((candidate) => (
-                (!candidate.branch || candidate.branch === this.activeBranch)
-                && parentFolderPathKey(candidate.path) === "/"
-            ))) {
-                appendFolderNode(packageNode, folder);
-            }
-            for (const resource of pkg.resources.filter((candidate) => (
-                !candidate.branch || candidate.branch === this.activeBranch
-            ))) {
-                if (!appendedResourceIds.has(resource.id)) appendResourceNode(packageNode, resource);
-            }
-            tree.rootNode.addChild(packageNode);
-        }
-        for (const node of selectedTreeNodes) tree.selectNode(node, scrollSelectionIntoView);
+                packageNode.data = { kind: "package", packageId: pkg.id } as LibraryItemData;
+                packageNode.expanded = this.isExpanded(packageNode.data as LibraryItemData, pkg.id === this.currentPackageId);
 
+                const componentIds = new Set(pkg.components.map((candidate) => candidate.id));
+                const foldersByParent = new Map<string, ProjectSnapshotResourceFolder[]>();
+                const rootFolders: ProjectSnapshotResourceFolder[] = [];
+                for (const folder of pkg.folders || []) {
+                    if (folder.branch && folder.branch !== this.activeBranch) continue;
+                    const parentKey = getParentLibraryFolderKey(folder.path);
+                    if (parentKey === "/") {
+                        rootFolders.push(folder);
+                    } else {
+                        const bucketKey = `${folder.branch}\0${parentKey}`;
+                        const bucket = foldersByParent.get(bucketKey);
+                        if (bucket) bucket.push(folder);
+                        else foldersByParent.set(bucketKey, [folder]);
+                    }
+                }
+                const activeResources: ProjectSnapshotResource[] = [];
+                const resourcesByFolder = new Map<string, ProjectSnapshotResource[]>();
+                for (const resource of pkg.resources) {
+                    if (resource.branch && resource.branch !== this.activeBranch) continue;
+                    activeResources.push(resource);
+                    const bucketKey = `${resource.branch}\0${normalizeLibraryFolderKey(resource.path)}`;
+                    const bucket = resourcesByFolder.get(bucketKey);
+                    if (bucket) bucket.push(resource);
+                    else resourcesByFolder.set(bucketKey, [resource]);
+                }
+
+                const appendedResourceIds = new Set<string>();
+                const appendResourceNode = (parent: fgui.GTreeNode, resource: ProjectSnapshotResource): void => {
+                    const isComponent = resource.type === "Component" && componentIds.has(resource.id);
+                    const node = this.createTreeLeaf(resource.name || resource.id, this.resourceIcon(resource));
+                    node.data = isComponent
+                        ? { kind: "component", packageId: pkg.id, componentId: resource.id } as LibraryItemData
+                        : { kind: "resource", packageId: pkg.id, resourceId: resource.id } as LibraryItemData;
+                    const resourceKey = `${pkg.id}/${resource.id}`;
+                    this.treeNodesByResourceKey?.set(resourceKey, node);
+                    if (selectedKeys.has(resourceKey)) selectedTreeNodes.push(node);
+                    appendedResourceIds.add(resource.id);
+                    parent.addChild(node);
+                };
+                const appendFolderNode = (parent: fgui.GTreeNode, folder: ProjectSnapshotResourceFolder): void => {
+                    const node = this.createTreeNode(
+                        true,
+                        `${folder.path.split("/").filter(Boolean).pop() || folder.path}${folder.favorite ? " ★" : ""}`,
+                    );
+                    node.data = {
+                        kind: "folder",
+                        packageId: pkg.id,
+                        branch: folder.branch,
+                        path: folder.path,
+                    } as LibraryItemData;
+                    node.expanded = this.isExpanded(node.data as LibraryItemData, pkg.id === this.currentPackageId);
+                    const folderKey = normalizeLibraryFolderKey(folder.path);
+                    const bucketKey = `${folder.branch}\0${folderKey}`;
+                    for (const child of foldersByParent.get(bucketKey) || []) {
+                        appendFolderNode(node, child);
+                    }
+                    for (const resource of resourcesByFolder.get(bucketKey) || []) {
+                        appendResourceNode(node, resource);
+                    }
+                    parent.addChild(node);
+                };
+                for (const folder of rootFolders) {
+                    appendFolderNode(packageNode, folder);
+                }
+                for (const resource of activeResources) {
+                    if (!appendedResourceIds.has(resource.id)) appendResourceNode(packageNode, resource);
+                }
+                tree.rootNode.addChild(packageNode);
+            }
+            for (const node of selectedTreeNodes) tree.selectNode(node, scrollSelectionIntoView);
+            this.treeBuildSnapshot = snapshot;
+            this.treeBuildKey = nextTreeBuildKey;
+        } else if (selectedKeys.size > 0) {
+            this.syncExistingTreeSelection(tree, selectedKeys, scrollSelectionIntoView);
+        }
+
+        this.populateList(snapshot, visiblePackages, selectedKeys, scrollSelectionIntoView);
+    }
+
+    private populateList(
+        snapshot: EditorProjectSnapshot,
+        visiblePackages: ProjectSnapshotPackage[],
+        selectedKeys: Set<string>,
+        scrollSelectionIntoView: boolean,
+    ): void {
         const selectedPackage = visiblePackages.find((pkg) => pkg.id === this.currentPackageId);
         const list = this.libraryView.getChild("listView").asList;
-        list.removeChildrenToPool();
-        this.treeInteraction.resetLibrarySelection(list);
         if (!selectedPackage) {
-            this.pruneThumbnailCache(new Set());
+            this.clearListViewItems(list);
+            this.listBuildSnapshot = null;
+            this.listBuildKey = "";
+            this.options.setDebugAttribute("data-fairy-editor-library-folder", "");
+            this.options.setDebugAttribute("data-fairy-editor-library-thumbnails", "0");
             return;
         }
 
@@ -373,25 +464,60 @@ export class LibraryController {
         }
         this.options.setDebugAttribute("data-fairy-editor-library-folder", this.currentFolderPath || "");
 
+        if (!this.isTwoColumnMode()) {
+            if (list.numChildren > 0 || (this.listThumbnailTargets && this.listThumbnailTargets.length > 0)) {
+                this.clearListViewItems(list);
+                this.clearThumbnailCache(false);
+            }
+            this.listBuildSnapshot = null;
+            this.listBuildKey = "";
+            this.options.setDebugAttribute("data-fairy-editor-library-thumbnails", "0");
+            return;
+        }
+
+        const nextListBuildKey = `${selectedPackage.id}\0${this.activeBranch}\0${this.currentFolderPath ?? ""}`;
+        if (this.listBuildSnapshot === snapshot && this.listBuildKey === nextListBuildKey) {
+            this.relayoutTwoColumnList();
+            if (selectedKeys.size > 0 && scrollSelectionIntoView) {
+                list.clearSelection();
+                for (let index = 0; index < list.numChildren; index += 1) {
+                    const data = list.getChildAt(index)?.data as LibraryItemData | null;
+                    const key = data?.kind === "component"
+                        ? `${data.packageId}/${data.componentId}`
+                        : data?.kind === "resource"
+                            ? `${data.packageId}/${data.resourceId}`
+                            : "";
+                    if (key && selectedKeys.has(key)) list.addSelection(index, scrollSelectionIntoView);
+                }
+                this.updateVisibleThumbnails();
+            }
+            return;
+        }
+
+        this.clearListViewItems(list);
+
         const selectedIndexes: number[] = [];
         const { folders: visibleFolders, resources: visibleResources } = filterLibraryListEntries(
             selectedPackage,
             this.activeBranch,
             this.currentFolderPath,
         );
+        const componentIds = new Set(selectedPackage.components.map((candidate) => candidate.id));
         const iconSizes = [20, 28, 36, 48, 64, 88];
-        const iconSize = iconSizes[this.iconSizeStep];
+        const iconSize = iconSizes[this.iconSizeStep] || 20;
+        const rowHeight = Math.max(24, iconSize + 6);
+        const rowWidth = Math.max(96, list.width - 14);
         const configureIconSize = (item: fgui.GButton): void => {
-            const rowHeight = Math.max(24, iconSize + 6);
-            const rowWidth = Math.max(96, list.width - 14);
             item.setSize(rowWidth, rowHeight);
             const icon = item.getChild("icon");
             if (icon) {
                 icon.setXY(2, Math.floor((rowHeight - iconSize) / 2));
                 icon.setSize(iconSize, iconSize);
                 if (icon.asLoader) {
-                    icon.asLoader.fill = fgui.LoaderFillType.Scale;
-                    icon.asLoader.shrinkOnly = true;
+                    if (icon.asLoader.fill !== fgui.LoaderFillType.Scale) {
+                        icon.asLoader.fill = fgui.LoaderFillType.Scale;
+                    }
+                    if (!icon.asLoader.shrinkOnly) icon.asLoader.shrinkOnly = true;
                 }
             }
             const title = item.getChild("title");
@@ -439,28 +565,32 @@ export class LibraryController {
         }
 
         const itemOffset = list.numChildren;
-        const activeThumbnailKeys = new Set<string>();
-        let thumbnailCount = 0;
         for (const [index, resource] of visibleResources.entries()) {
-            const component = resource.type === "Component"
-                ? selectedPackage.components.find((candidate) => candidate.id === resource.id)
-                : null;
+            const isComponent = resource.type === "Component" && componentIds.has(resource.id);
             const item = list.addItemFromPool().asButton;
             item.title = resource.name || resource.id;
-            const thumbnailUrl = this.resolveImageThumbnailUrl(selectedPackage.id, resource, activeThumbnailKeys);
-            if (thumbnailUrl) thumbnailCount += 1;
-            item.icon = thumbnailUrl || this.iconUrl(this.resourceIcon(resource));
+            item.icon = this.iconUrl(this.resourceIcon(resource));
             configureIconSize(item);
             item.selected = false;
-            if (selectedKeys.has(`${selectedPackage.id}/${resource.id}`)) selectedIndexes.push(itemOffset + index);
-            item.data = component
-                ? { kind: "component", packageId: selectedPackage.id, componentId: component.id } as LibraryItemData
+            const rowIndex = itemOffset + index;
+            if (resource.type === "ImageResource") {
+                this.listThumbnailTargets.push({
+                    item,
+                    rowIndex,
+                    packageId: selectedPackage.id,
+                    resource,
+                });
+            }
+            if (selectedKeys.has(`${selectedPackage.id}/${resource.id}`)) selectedIndexes.push(rowIndex);
+            item.data = isComponent
+                ? { kind: "component", packageId: selectedPackage.id, componentId: resource.id } as LibraryItemData
                 : { kind: "resource", packageId: selectedPackage.id, resourceId: resource.id } as LibraryItemData;
             this.treeInteraction.configureLibraryCell(item, item.data as LibraryItemData);
         }
-        this.pruneThumbnailCache(activeThumbnailKeys);
-        this.options.setDebugAttribute("data-fairy-editor-library-thumbnails", String(thumbnailCount));
+        this.listBuildSnapshot = snapshot;
+        this.listBuildKey = nextListBuildKey;
         for (const index of selectedIndexes) list.addSelection(index, scrollSelectionIntoView);
+        this.updateVisibleThumbnails();
     }
 
     populateFavorites(): void {
@@ -505,23 +635,34 @@ export class LibraryController {
             );
             packageNode.expanded = true;
             packageNode.data = { kind: "package", packageId: pkg.id } as LibraryItemData;
+            const componentIds = new Set(pkg.components.map((candidate) => candidate.id));
+            const foldersByParent = new Map<string, ProjectSnapshotResourceFolder[]>();
+            for (const folder of pkg.folders || []) {
+                const bucketKey = `${folder.branch}\0${parentFolderPathKey(folder.path)}`;
+                const bucket = foldersByParent.get(bucketKey);
+                if (bucket) bucket.push(folder);
+                else foldersByParent.set(bucketKey, [folder]);
+            }
+            const resourcesByFolder = new Map<string, ProjectSnapshotResource[]>();
+            for (const resource of pkg.resources) {
+                const bucketKey = `${resource.branch}\0${folderPathKey(resource.path)}`;
+                const bucket = resourcesByFolder.get(bucketKey);
+                if (bucket) bucket.push(resource);
+                else resourcesByFolder.set(bucketKey, [resource]);
+            }
             const appendResourceNode = (parent: fgui.GTreeNode, resource: ProjectSnapshotResource): void => {
-                const component = resource.type === "Component"
-                    ? pkg.components.find((candidate) => candidate.id === resource.id)
-                    : null;
+                const isComponent = resource.type === "Component" && componentIds.has(resource.id);
                 const node = this.createTreeLeaf(resource.name || resource.id, this.resourceIcon(resource));
-                node.data = component
-                    ? { kind: "component", packageId: pkg.id, componentId: component.id } as LibraryItemData
+                node.data = isComponent
+                    ? { kind: "component", packageId: pkg.id, componentId: resource.id } as LibraryItemData
                     : { kind: "resource", packageId: pkg.id, resourceId: resource.id } as LibraryItemData;
                 if (selectedKeys.has(`${pkg.id}/${resource.id}`)) selectedTreeNodes.push(node);
                 parent.addChild(node);
             };
             const appendFolderContents = (parent: fgui.GTreeNode, folder: ProjectSnapshotResourceFolder): void => {
                 const folderKey = folderPathKey(folder.path);
-                for (const childFolder of (pkg.folders || []).filter((candidate) => (
-                    candidate.branch === folder.branch
-                    && parentFolderPathKey(candidate.path) === folderKey
-                ))) {
+                const bucketKey = `${folder.branch}\0${folderKey}`;
+                for (const childFolder of foldersByParent.get(bucketKey) || []) {
                     const node = this.createTreeNode(
                         true,
                         childFolder.path.split("/").filter(Boolean).pop() || childFolder.path,
@@ -535,9 +676,9 @@ export class LibraryController {
                     appendFolderContents(node, childFolder);
                     parent.addChild(node);
                 }
-                for (const resource of pkg.resources.filter((candidate) => (
-                    candidate.branch === folder.branch && folderPathKey(candidate.path) === folderKey
-                ))) appendResourceNode(parent, resource);
+                for (const resource of resourcesByFolder.get(bucketKey) || []) {
+                    appendResourceNode(parent, resource);
+                }
             };
             for (const folder of folders) {
                 const node = this.createTreeNode(true, folder.path);
@@ -563,7 +704,7 @@ export class LibraryController {
         const list = this.libraryView.getChild("listView").asList;
         if (!list.visible) return;
         const iconSizes = [20, 28, 36, 48, 64, 88];
-        const iconSize = iconSizes[this.iconSizeStep] || 28;
+        const iconSize = iconSizes[this.iconSizeStep] || 20;
         const rowHeight = Math.max(24, iconSize + 6);
         const rowWidth = Math.max(96, list.width - 14);
         for (let index = 0; index < list.numChildren; index += 1) {
@@ -585,6 +726,7 @@ export class LibraryController {
                 sign.setXY(Math.max(2, iconSize - 6), Math.max(2, Math.floor((rowHeight + iconSize) / 2) - 8));
             }
         }
+        this.updateVisibleThumbnails();
     }
 
     getSelectedResourceSelectors(leftPanelMode: string): EditorResourceSelector[] {
@@ -737,49 +879,234 @@ export class LibraryController {
         return `${data.kind}:${data.packageId}:${data.kind === "component" ? data.componentId : data.resourceId}`;
     }
 
+    private invalidateStructureCaches(): void {
+        this.treeBuildSnapshot = null;
+        this.treeBuildKey = "";
+        this.treeNodesByResourceKey?.clear();
+        this.listBuildSnapshot = null;
+        this.listBuildKey = "";
+        this.listThumbnailTargets = [];
+        this.cachedPackageGroupsSnapshot = null;
+    }
+
+    private isTwoColumnMode(): boolean {
+        return Boolean(this.libraryView?.getChild("btnTwoColumn")?.asButton?.selected);
+    }
+
+    private clearListViewItems(list: fgui.GList): void {
+        for (let index = 0; index < list.numChildren; index += 1) {
+            const child = list.getChildAt(index);
+            if (child instanceof fgui.GButton && child.icon?.startsWith("blob:")) {
+                child.icon = "";
+            }
+        }
+        list.removeChildrenToPool();
+        this.treeInteraction.resetLibrarySelection(list);
+        this.listThumbnailTargets = [];
+    }
+
+    private syncExistingTreeSelection(
+        tree: fgui.GTree,
+        selectedKeys: Set<string>,
+        scrollSelectionIntoView: boolean,
+    ): void {
+        if (!this.treeNodesByResourceKey || selectedKeys.size === 0) return;
+        const currentSelected = new Set<string>();
+        for (const index of tree.getSelection()) {
+            const data = tree.getChildAt(index)?.treeNode?.data as LibraryItemData | null;
+            if (data?.kind === "component") currentSelected.add(`${data.packageId}/${data.componentId}`);
+            else if (data?.kind === "resource") currentSelected.add(`${data.packageId}/${data.resourceId}`);
+        }
+        const matches = !scrollSelectionIntoView
+            && currentSelected.size === selectedKeys.size
+            && [...selectedKeys].every((key) => currentSelected.has(key));
+        if (matches) return;
+        tree.clearSelection();
+        let selectedAny = false;
+        for (const key of selectedKeys) {
+            const node = this.treeNodesByResourceKey.get(key);
+            if (!node) continue;
+            tree.selectNode(node, scrollSelectionIntoView);
+            selectedAny = true;
+        }
+        if (selectedAny) {
+            this.restoredExpandedKeys = new Set(this.collectExpandedKeys());
+        }
+    }
+
+    private onListViewScroll(): void {
+        this.updateVisibleThumbnails();
+    }
+
+    private updateVisibleThumbnails(): void {
+        if (!this.isTwoColumnMode() || !this.listThumbnailTargets || this.listThumbnailTargets.length === 0) {
+            this.options.setDebugAttribute("data-fairy-editor-library-thumbnails", "0");
+            return;
+        }
+        const list = this.libraryView?.getChild("listView")?.asList;
+        if (!list) return;
+        const iconSizes = [20, 28, 36, 48, 64, 88];
+        const iconSize = iconSizes[this.iconSizeStep] || 20;
+        const rowHeight = Math.max(24, iconSize + 6);
+        const stride = rowHeight + (list.lineGap || 0);
+        const scrollY = list.scrollPane ? list.scrollPane.posY : 0;
+        const viewHeight = Math.max(120, list.scrollPane?.viewHeight || list.height || 300);
+        const buffer = Math.max(rowHeight * 4, 160);
+        const minY = scrollY - buffer;
+        const maxY = scrollY + viewHeight + buffer;
+        let thumbnailCount = 0;
+        for (const target of this.listThumbnailTargets) {
+            const rowTop = target.rowIndex * stride;
+            const rowBottom = rowTop + rowHeight;
+            if (rowBottom < minY || rowTop > maxY) {
+                if (target.item.icon?.startsWith("blob:")) thumbnailCount += 1;
+                continue;
+            }
+            const thumbnailUrl = this.resolveImageThumbnailUrl(target.packageId, target.resource);
+            if (!thumbnailUrl) continue;
+            thumbnailCount += 1;
+            if (target.item.icon !== thumbnailUrl) {
+                target.item.icon = thumbnailUrl;
+                this.trackThumbnailLoad(thumbnailUrl);
+            }
+        }
+        this.options.setDebugAttribute("data-fairy-editor-library-thumbnails", String(thumbnailCount));
+    }
+
+    private findLiveResourceBytes(packageId: string, resourceId: string): Uint8Array | null {
+        if (typeof this.options.getResourceSourceBytes === "function") {
+            const direct = this.options.getResourceSourceBytes(packageId, resourceId);
+            return direct instanceof Uint8Array && direct.byteLength > 0 ? direct : null;
+        }
+        const workingProject = this.options.getWorkingProject();
+        if (!workingProject || typeof workingProject !== "object") return null;
+        if (this.workingResourceIndex && this.workingResourceIndexProject !== workingProject) {
+            this.workingResourceIndexProject = workingProject;
+            this.workingResourceIndex.clear();
+            const packages = (workingProject as {
+                packages?: Array<{ id?: string; resources?: Array<{ id?: string; sourceBytes?: unknown }> }>;
+            }).packages;
+            if (Array.isArray(packages)) {
+                for (const pkg of packages) {
+                    if (!pkg?.id || !Array.isArray(pkg.resources)) continue;
+                    const map = new Map<string, Uint8Array>();
+                    for (const res of pkg.resources) {
+                        if (res?.id && res.sourceBytes instanceof Uint8Array && res.sourceBytes.byteLength > 0) {
+                            map.set(res.id, res.sourceBytes);
+                        }
+                    }
+                    this.workingResourceIndex.set(pkg.id, map);
+                }
+            }
+        }
+        const indexed = this.workingResourceIndex?.get(packageId)?.get(resourceId);
+        if (indexed) return indexed;
+        const liveResource = findResource(workingProject, { packageId, resourceId });
+        return liveResource?.sourceBytes instanceof Uint8Array && liveResource.sourceBytes.byteLength > 0
+            ? liveResource.sourceBytes
+            : null;
+    }
+
     private resolveImageThumbnailUrl(
         packageId: string,
         resource: ProjectSnapshotResource,
-        activeKeys: Set<string>,
     ): string {
         if (
             resource.type !== "ImageResource"
             || typeof URL === "undefined"
             || typeof URL.createObjectURL !== "function"
+            || !this.thumbnailCache
         ) {
             return "";
         }
-        const liveResource = findResource(this.options.getWorkingProject(), {
-            packageId,
-            resourceId: resource.id,
-        });
-        const bytes = liveResource?.sourceBytes;
-        if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return "";
+        const bytes = this.findLiveResourceBytes(packageId, resource.id);
+        if (!bytes) return "";
         const mimeType = detectImageMimeType(bytes, resource.fileName || "");
         if (!mimeType) return "";
         const key = `${packageId}/${resource.id}`;
-        activeKeys.add(key);
         const existing = this.thumbnailCache.get(key);
-        if (existing && existing.bytes === bytes) return existing.url;
-        if (existing) {
-            this.revokeThumbnailUrl(existing.url);
+        if (existing && (existing.bytes === bytes || uint8ArraysEqual(existing.bytes, bytes))) {
+            existing.bytes = bytes;
+            // Refresh LRU order.
             this.thumbnailCache.delete(key);
+            this.thumbnailCache.set(key, existing);
+            return existing.url;
         }
+        if (existing) {
+            this.thumbnailCache.delete(key);
+            this.revokeThumbnailUrl(existing.url);
+        }
+        this.evictOldestThumbnailIfNeeded();
         const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
         this.thumbnailCache.set(key, { bytes, url });
         return url;
     }
 
-    private pruneThumbnailCache(activeKeys: Set<string>): void {
-        if (!this.thumbnailCache) return;
-        for (const [key, entry] of this.thumbnailCache) {
-            if (activeKeys.has(key)) continue;
-            this.revokeThumbnailUrl(entry.url);
-            this.thumbnailCache.delete(key);
+    private evictOldestThumbnailIfNeeded(): void {
+        if (!this.thumbnailCache || this.thumbnailCache.size < MAX_THUMBNAIL_CACHE_ENTRIES) return;
+        const oldest = this.thumbnailCache.entries().next().value;
+        if (!oldest) return;
+        const [oldestKey, oldestEntry] = oldest;
+        this.thumbnailCache.delete(oldestKey);
+        this.revokeThumbnailUrl(oldestEntry.url);
+    }
+
+    private trackThumbnailLoad(url: string): void {
+        if (!url || !this.inflightThumbnailLoads || this.inflightThumbnailLoads.has(url)) return;
+        if (
+            typeof fgui === "undefined"
+            || typeof fgui.AssetProxy?.inst?.load !== "function"
+            || typeof Laya === "undefined"
+            || !Laya.Loader?.IMAGE
+        ) {
+            return;
+        }
+        if (Laya.loader?.getRes?.(url, Laya.Loader.IMAGE)) return;
+        const loadPromise = Promise.resolve(fgui.AssetProxy.inst.load(url, Laya.Loader.IMAGE))
+            .catch(() => null)
+            .finally(() => {
+                this.inflightThumbnailLoads?.delete(url);
+                if (this.deferredRevokeUrls?.delete(url)) {
+                    this.finalizeRevokeThumbnailUrl(url);
+                }
+            });
+        this.inflightThumbnailLoads.set(url, loadPromise);
+    }
+
+    private layaNeedsImageBitmap(): boolean {
+        try {
+            return Boolean((Laya as unknown as { LayaGL?: { textureContext?: { needBitmap?: boolean } } }).LayaGL?.textureContext?.needBitmap);
+        } catch {
+            return false;
         }
     }
 
-    private revokeThumbnailUrl(url: string): void {
+    private revokeThumbnailUrl(url: string, immediate = false): void {
+        const list = this.libraryView?.getChild("listView")?.asList;
+        if (list) {
+            const fallbackIcon = this.iconUrl("icon_image");
+            for (let index = 0; index < list.numChildren; index += 1) {
+                const child = list.getChildAt(index);
+                if (child instanceof fgui.GButton && child.icon === url) {
+                    child.icon = fallbackIcon;
+                }
+            }
+        }
+        if (!immediate && this.inflightThumbnailLoads?.has(url)) {
+            this.deferredRevokeUrls?.add(url);
+            try {
+                if (!this.layaNeedsImageBitmap() && typeof Laya !== "undefined" && typeof Laya.loader?.cancelLoadByUrl === "function") {
+                    Laya.loader.cancelLoadByUrl(url);
+                }
+            } catch {
+                // ignore cancellation errors when headless
+            }
+            return;
+        }
+        this.finalizeRevokeThumbnailUrl(url);
+    }
+
+    private finalizeRevokeThumbnailUrl(url: string): void {
         try {
             if (typeof Laya !== "undefined" && Laya.loader?.clearRes) {
                 Laya.loader.clearRes(url);
@@ -799,4 +1126,13 @@ export class LibraryController {
     private iconUrl(name: string): string {
         return fgui.UIPackage.getItemURL("Builder", name);
     }
+}
+
+function uint8ArraysEqual(left: Uint8Array, right: Uint8Array): boolean {
+    if (left === right) return true;
+    if (left.byteLength !== right.byteLength) return false;
+    for (let index = 0; index < left.byteLength; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
 }

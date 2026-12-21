@@ -83,7 +83,9 @@ export function readComponentProperties(component: UamComponentLike): ComponentE
         footerRes: String(properties?.footerRes || ""),
         bgColor: String(properties?.bgColor || ""),
         bgColorEnabled: Boolean(properties?.bgColorEnabled),
-        designImageAlpha: Number(properties?.designImageAlpha || 0),
+        designImageAlpha: properties?.designImageAlpha === undefined || properties?.designImageAlpha === null
+            ? 50
+            : Number(properties.designImageAlpha),
         designImageLayer: Number(properties?.designImageLayer || 0),
         designImageOffset: {
             x: Number(properties?.designImageOffset?.x || 0),
@@ -1413,6 +1415,9 @@ export function prepareSetComponentProperties(
         || !Number.isInteger(properties.overflow)
         || properties.overflow < 0
         || properties.overflow > 2
+        || !Number.isInteger(properties.designImageAlpha)
+        || properties.designImageAlpha < 0
+        || properties.designImageAlpha > 100
         || properties.customProperties.some((property) => (
             !property.target
             || (property.propertyId !== 0 && property.propertyId !== 1)

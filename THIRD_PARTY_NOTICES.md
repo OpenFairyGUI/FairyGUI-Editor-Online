@@ -28,7 +28,7 @@ project's `LICENSE` file, and `TRADEMARKS.md` with the build.
 ### LayaAir
 
 - Upstream: https://github.com/layabox/LayaAir
-- Version in the frozen Web runtime: 3.3.10
+- Version in the frozen Web runtime: 3.4.4
 - License: MIT
 - Copyright: Copyright (c) 2022 layabox
 - Included paths: `assets/laya/`, `engine/types/`

@@ -3,9 +3,12 @@ import {
     readCommonDisplayProperties,
     readGroupProperties,
 } from "../commands/DisplayListReaders";
-import type {
-    DisplayNodeCommonEditableProperties,
-    GroupEditableProperties,
+import {
+    DISPLAY_NODE_BLEND_MODES,
+    DISPLAY_NODE_BLEND_MODE_LABELS,
+    normalizeDisplayNodeBlendMode,
+    type DisplayNodeCommonEditableProperties,
+    type GroupEditableProperties,
 } from "../model/EditorCommand";
 import {
     addDialogBackground,
@@ -19,7 +22,7 @@ import {
 import type { EditorNumericInput } from "../ui/EditorUiExtensions";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
-const BLEND_MODES = ["normal", "none", "add", "multiply", "screen", "erase"] as const;
+const BLEND_MODES = DISPLAY_NODE_BLEND_MODES;
 
 export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext): void {
     const { selector, selectedNode } = options;
@@ -61,7 +64,7 @@ export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext
     addInspectorLine(content, "commonBlendLabel", "混合模式", 20, 216, 70, "#bdbdbd");
     const blendMode = createTimelineComboBox(
         content, "commonBlendMode", 94, 212, 190,
-        ["正常", "无", "叠加", "正片叠底", "滤色", "擦除"],
+        [...DISPLAY_NODE_BLEND_MODE_LABELS],
         [...BLEND_MODES], Math.max(0, BLEND_MODES.indexOf(current.blendMode)),
     );
     addInspectorLine(content, "commonFilterLabel", "滤镜", 20, 244, 70, "#bdbdbd");
@@ -80,7 +83,7 @@ export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext
         : [0, 0, 0, 0];
     const filterInputs = (["brightness", "contrast", "saturation", "hue"] as const).map((name, index) => {
         const input = filterPanel.getChild(name) as EditorNumericInput;
-        input.configure();
+        input.configure({ min: -1, max: 1, step: 0.01 });
         input.text = String(initialFilterValues[index]);
         return input;
     });
@@ -140,9 +143,7 @@ export function showCommonDisplayPropertiesEditor(options: PropertyEditorContext
             minSize: { width: Number(minSize.x.text.trim()), height: Number(minSize.y.text.trim()) },
             maxSize: { width: Number(maxSize.x.text.trim()), height: Number(maxSize.y.text.trim()) },
             tooltips: tooltips.text,
-            blendMode: BLEND_MODES.includes(blendMode.value as typeof BLEND_MODES[number])
-                ? blendMode.value as typeof BLEND_MODES[number]
-                : "normal",
+            blendMode: normalizeDisplayNodeBlendMode(blendMode.value),
             filter: filter.value === "color" ? "color" : "",
             filterData: filter.value === "color" ? filterValues.join(",") : "",
         };

@@ -1,5 +1,4 @@
 import {
-    createInspectorButton,
     disposePopupMenu,
     setActionEnabled,
 } from "./EditorFormControls";
@@ -7,6 +6,21 @@ import {
     groupTimelineTracks,
     type TimelineTrack,
 } from "../runtime/AuthoringTransitionPreview";
+
+const TIMELINE_ACTION_ICONS = {
+    add: "ui://2pshu6oie4cx7iue7",
+    edit: "ui://nk9ejx23olcx8n",
+    remove: "ui://2pshu6oipsdnu6r",
+    properties: "ui://2pshu6oix5ao5k",
+    play: "ui://2pshu6oig1zau6f",
+    stop: "ui://2pshu6oiqilr7iuf5",
+    record: "ui://nk9ejx23j5yv93",
+} as const;
+
+const TIMELINE_ACTION_BUTTON_WIDTH = 22;
+const TIMELINE_ACTION_BUTTON_HEIGHT = 20;
+const TIMELINE_RECORD_ACTIVE_COLOR = "#ff5a5a";
+const TIMELINE_RECORD_IDLE_COLOR = "#ffffff";
 
 const TIMELINE_NODE_TYPE_ICONS: Record<string, string> = {
     GImage: "icon_image",
@@ -139,7 +153,6 @@ export class TimelinePanelController {
         if (frameLabel) frameLabel.text = "帧:";
         const timeLabel = this.view.getChild("n26");
         if (timeLabel) timeLabel.text = "时间:";
-        this.configureRecordToggle();
     }
 
     private ensureOpaqueBackground(): void {
@@ -208,6 +221,10 @@ export class TimelinePanelController {
             if (!button) continue;
             button.offClick(this, handler);
             this.view.removeChild(button, true);
+        }
+        for (const dividerName of ["timelineActionDivider", "timelineHeaderDivider"] as const) {
+            const divider = this.view.getChild(dividerName);
+            if (divider) this.view.removeChild(divider, true);
         }
         for (const name of ["nameList", "list", "timeTitles"] as const) {
             const list = this.view.getChild(name).asList;
@@ -444,42 +461,135 @@ export class TimelinePanelController {
     }
 
     private configureActionBar(): void {
-        const actions = [
-            { name: "timelineAddAction", title: "+ 动作", tooltip: "添加时间轴动作", x: 2, width: 46, handler: this.callbacks.onAdd },
-            { name: "timelineEditAction", title: "编辑", tooltip: "编辑选中动作", x: 50, width: 30, handler: this.callbacks.onEdit },
-            { name: "timelineRemoveAction", title: "删除", tooltip: "删除选中动作", x: 82, width: 30, handler: this.callbacks.onRemove },
-            { name: "timelineTransitionProps", title: "属性", tooltip: "编辑过渡属性", x: 114, width: 30, handler: this.callbacks.onEditTransitionProperties },
-            { name: "timelinePlayAction", title: "▶", tooltip: "播放 / 停止动效预览", x: 146, width: 22, handler: this.onPlayToggleClick },
+        const actions: Array<{
+            name: string;
+            component: "FlatIconButton" | "ToggleIconButton" | "FlatIconButton_Check";
+            icon: string;
+            selectedIcon?: string;
+            iconSize: number;
+            tooltip: string;
+            x: number;
+            handler: (event?: Laya.Event) => void;
+            toggle?: boolean;
+        }> = [
+            {
+                name: "timelineAddAction",
+                component: "FlatIconButton",
+                icon: TIMELINE_ACTION_ICONS.add,
+                iconSize: 16,
+                tooltip: "添加时间轴动作",
+                x: 4,
+                handler: this.callbacks.onAdd,
+            },
+            {
+                name: "timelineEditAction",
+                component: "FlatIconButton",
+                icon: TIMELINE_ACTION_ICONS.edit,
+                iconSize: 16,
+                tooltip: "编辑选中动作 (Enter)",
+                x: 28,
+                handler: this.callbacks.onEdit,
+            },
+            {
+                name: "timelineRemoveAction",
+                component: "FlatIconButton",
+                icon: TIMELINE_ACTION_ICONS.remove,
+                iconSize: 16,
+                tooltip: "删除选中动作 (Delete)",
+                x: 52,
+                handler: this.callbacks.onRemove,
+            },
+            {
+                name: "timelineTransitionProps",
+                component: "FlatIconButton",
+                icon: TIMELINE_ACTION_ICONS.properties,
+                iconSize: 16,
+                tooltip: "编辑动效属性…",
+                x: 76,
+                handler: this.callbacks.onEditTransitionProperties,
+            },
+            {
+                name: "timelinePlayAction",
+                component: "ToggleIconButton",
+                icon: TIMELINE_ACTION_ICONS.play,
+                selectedIcon: TIMELINE_ACTION_ICONS.stop,
+                iconSize: 16,
+                tooltip: "播放动效预览 (Space)",
+                x: 118,
+                handler: this.onPlayToggleClick,
+                toggle: true,
+            },
+            {
+                name: "timelineRecordAction",
+                component: "FlatIconButton_Check",
+                icon: TIMELINE_ACTION_ICONS.record,
+                iconSize: 10,
+                tooltip: "开启关键帧录制：画布拖拽/缩放/旋转时在当前帧自动录制关键帧",
+                x: 144,
+                handler: this.onRecordToggleClick,
+                toggle: true,
+            },
         ];
         for (const action of actions) {
-            const button = createInspectorButton(
-                this.view,
+            const button = this.createTimelineIconButton(
+                action.component,
                 action.name,
-                action.title,
                 action.x,
-                1,
-                action.width,
+                action.icon,
+                action.iconSize,
+                action.selectedIcon,
+                action.toggle,
             );
-            button.setSize(button.width, 20);
             button.tooltips = action.tooltip;
             button.onClick(this, action.handler);
         }
+        this.addHeaderDivider("timelineActionDivider", 108);
+        this.addHeaderDivider("timelineHeaderDivider", 170);
+        this.updatePlayButtonLabel();
+        this.updateRecordButtonLabel();
     }
 
-    private configureRecordToggle(): void {
-        const recordButton = createInspectorButton(
-            this.view,
-            "timelineRecordAction",
-            "● 录制",
-            280,
-            Math.max(0, this.view.height - 19),
-            64,
-        );
-        recordButton.setSize(64, 18);
-        recordButton.addRelation(this.view, fgui.RelationType.Bottom_Bottom);
-        recordButton.tooltips = "开启后，在画布拖拽/缩放/旋转元件会自动在当前帧录制关键帧";
-        recordButton.onClick(this, this.onRecordToggleClick);
-        this.updateRecordButtonLabel();
+    private createTimelineIconButton(
+        component: "FlatIconButton" | "ToggleIconButton" | "FlatIconButton_Check",
+        name: string,
+        x: number,
+        icon: string,
+        iconSize: number,
+        selectedIcon?: string,
+        toggle = false,
+    ): fgui.GButton {
+        const button = fgui.UIPackage.createObject("Basic", component).asButton;
+        button.name = name;
+        button.setXY(x, 1);
+        button.setSize(TIMELINE_ACTION_BUTTON_WIDTH, TIMELINE_ACTION_BUTTON_HEIGHT);
+        if (toggle) button.changeStateOnClick = false;
+        button.icon = icon;
+        if (selectedIcon) button.selectedIcon = selectedIcon;
+        const iconLoader = button.getChild("icon")?.asLoader;
+        if (iconLoader) {
+            iconLoader.relations?.clearAll?.();
+            iconLoader.align = "center";
+            iconLoader.verticalAlign = "middle";
+            iconLoader.fill = fgui.LoaderFillType.Scale;
+            iconLoader.shrinkOnly = true;
+            iconLoader.setSize(iconSize, iconSize);
+            iconLoader.setXY(
+                Math.round((TIMELINE_ACTION_BUTTON_WIDTH - iconSize) / 2),
+                Math.round((TIMELINE_ACTION_BUTTON_HEIGHT - iconSize) / 2),
+            );
+        }
+        this.view.addChild(button);
+        return button;
+    }
+
+    private addHeaderDivider(name: string, x: number): void {
+        const divider = new fgui.GGraph();
+        divider.name = name;
+        divider.touchable = false;
+        divider.setXY(x, 0);
+        divider.setSize(1, 22);
+        divider.drawRect(0, "#292828", "#292828");
+        this.view.addChild(divider);
     }
 
     private onRecordToggleClick(event?: Laya.Event): void {
@@ -496,9 +606,14 @@ export class TimelinePanelController {
     private updateRecordButtonLabel(): void {
         const button = this.view.getChild("timelineRecordAction")?.asButton;
         if (!button) return;
-        button.title = this.recording ? "● 录制中" : "● 录制";
-        button.titleColor = this.recording ? "#ff6b6b" : "#bdbdbd";
         button.selected = this.recording;
+        button.tooltips = this.recording
+            ? "关键帧录制中：画布拖拽/缩放/旋转将在当前帧自动写入关键帧（点击关闭）"
+            : "开启关键帧录制：画布拖拽/缩放/旋转时在当前帧自动录制关键帧";
+        const iconLoader = button.getChild("icon")?.asLoader;
+        if (iconLoader) {
+            iconLoader.color = this.recording ? TIMELINE_RECORD_ACTIVE_COLOR : TIMELINE_RECORD_IDLE_COLOR;
+        }
     }
 
     private onPlayToggleClick(): void {
@@ -508,8 +623,8 @@ export class TimelinePanelController {
     private updatePlayButtonLabel(): void {
         const button = this.view.getChild("timelinePlayAction")?.asButton;
         if (button) {
-            button.title = this.playing ? "■" : "▶";
-            button.tooltips = this.playing ? "停止动效预览" : "播放动效预览";
+            button.selected = this.playing;
+            button.tooltips = this.playing ? "停止动效预览 (Space)" : "播放动效预览 (Space)";
         }
     }
 
@@ -751,7 +866,11 @@ export class TimelinePanelController {
 
     private setActionState(name: string, enabled: boolean): void {
         const button = this.view.getChild(name)?.asButton;
-        if (button) setActionEnabled(button, enabled);
+        if (!button) return;
+        setActionEnabled(button, enabled);
+        const grayedController = button.getController("grayed");
+        if (grayedController) grayedController.selectedIndex = enabled ? 0 : 1;
+        button.alpha = enabled ? 1 : 0.45;
     }
 
     private fitEditingBar(editingBar: fgui.GLabel, value: string): void {

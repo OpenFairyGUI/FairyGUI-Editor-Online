@@ -579,6 +579,154 @@ assert.equal(blockedAfterMissingSnapshot.ok, false);
 assert.equal(blockedAfterMissingSnapshot.error?.code, "snapshot_sync_missing");
 assert.equal(missingSnapshotApplyCount, 1, "A missing live snapshot must block further transactions until reconnect.");
 
+// Per-document dirty tracking must isolate modified tabs from unmodified tabs across undo/redo/save/branching.
+const multiDocSnapshot = createSnapshot();
+multiDocSnapshot.packages[0].components.push(
+    {
+        ...structuredClone(multiDocSnapshot.packages[0].components[0]),
+        id: "componentB",
+        name: "ComponentB",
+        children: [{
+            ...structuredClone(multiDocSnapshot.packages[0].components[0].children[0]),
+            id: "nodeB",
+            name: "NodeB",
+        }],
+    },
+    {
+        ...structuredClone(multiDocSnapshot.packages[0].components[0]),
+        id: "componentC",
+        name: "ComponentC",
+        children: [{
+            ...structuredClone(multiDocSnapshot.packages[0].components[0].children[0]),
+            id: "nodeC",
+            name: "NodeC",
+        }],
+    },
+);
+multiDocSnapshot.totals.components = 3;
+multiDocSnapshot.totals.displayObjects = 3;
+const perDocAdapter = new EditorCommandAdapter();
+perDocAdapter.reset(multiDocSnapshot);
+assert.deepEqual([...perDocAdapter.getDirtyDocumentIds()], [], "Freshly opened project must have no dirty document tabs.");
+
+const editA = perDocAdapter.applySetDisplayNodeProps({
+    kind: "setDisplayNodeProps",
+    selector: { packageId: "package", componentResourceId: "component", displayNodeId: "node" },
+    props: { position: { x: 12, y: 0 } },
+});
+assert.equal(editA.ok, true);
+assert.deepEqual([...perDocAdapter.getDirtyDocumentIds()], ["package/component"], "Editing Component A must only mark Component A dirty.");
+
+const editB = perDocAdapter.applySetDisplayNodeProps({
+    kind: "setDisplayNodeProps",
+    selector: { packageId: "package", componentResourceId: "componentB", displayNodeId: "nodeB" },
+    props: { position: { x: 24, y: 0 } },
+});
+assert.equal(editB.ok, true);
+assert.deepEqual(
+    [...perDocAdapter.getDirtyDocumentIds()].sort(),
+    ["package/component", "package/componentB"],
+    "Editing Component A and Component B must mark both dirty without infecting Component C.",
+);
+
+assert.equal(perDocAdapter.undoLast().ok, true);
+assert.deepEqual(
+    [...perDocAdapter.getDirtyDocumentIds()],
+    ["package/component"],
+    "Undoing Component B must leave only Component A dirty.",
+);
+
+assert.equal(perDocAdapter.redoLast().ok, true);
+perDocAdapter.markSaved();
+assert.deepEqual([...perDocAdapter.getDirtyDocumentIds()], [], "Saving must clear all dirty document tabs.");
+
+assert.equal(perDocAdapter.undoLast().ok, true);
+assert.deepEqual(
+    [...perDocAdapter.getDirtyDocumentIds()],
+    ["package/componentB"],
+    "Undoing past save must mark only the undone component dirty, not earlier saved components.",
+);
+
+const editC = perDocAdapter.applySetDisplayNodeProps({
+    kind: "setDisplayNodeProps",
+    selector: { packageId: "package", componentResourceId: "componentC", displayNodeId: "nodeC" },
+    props: { position: { x: 36, y: 0 } },
+});
+assert.equal(editC.ok, true);
+assert.deepEqual(
+    [...perDocAdapter.getDirtyDocumentIds()].sort(),
+    ["package/componentB", "package/componentC"],
+    "Branching after undoing past save must preserve the diverged component dirty while keeping untouched saved components clean.",
+);
+
+assert.equal(perDocAdapter.undoLast().ok, true);
+assert.deepEqual(
+    [...perDocAdapter.getDirtyDocumentIds()],
+    ["package/componentB"],
+    "Undoing the branched edit must clear Component C while retaining Component B's divergence from save.",
+);
+
+let highRiskRevision = 0;
+const highRiskAdapter = new EditorCommandAdapter();
+const highRiskSnapshot = structuredClone(multiDocSnapshot);
+highRiskAdapter.reset(highRiskSnapshot);
+highRiskAdapter.setLiveSessionRuntime({
+    getState() {
+        return {
+            status: "connected",
+            revision: highRiskRevision,
+            dirty: highRiskRevision > 0,
+            projectSource: "browser_workspace",
+            workspaceRestoreStatus: "restored",
+            boundary: "test",
+        };
+    },
+    async applyTransaction() {
+        highRiskRevision += 1;
+        return { ok: true, revision: highRiskRevision, dirty: true, diagnostics: [], raw: null };
+    },
+    getProjectSnapshot() {
+        return highRiskSnapshot;
+    },
+});
+const projectSettingsTx = await highRiskAdapter.applyHighRiskTransactionWithRuntime({
+    summary: "update project settings",
+    operation: { opId: "settings-1", kind: "updateProjectSettings", settings: {} },
+    inverseOperation: { opId: "settings-1-undo", kind: "updateProjectSettings", settings: {} },
+});
+assert.equal(projectSettingsTx.ok, true);
+assert.equal(highRiskAdapter.getSessionState().dirty, true);
+assert.deepEqual(
+    [...highRiskAdapter.getDirtyDocumentIds()],
+    [],
+    "Project-level settings edits must not falsely mark any component tab dirty.",
+);
+const retargetTx = await highRiskAdapter.applyHighRiskTransactionWithRuntime({
+    summary: "retarget references",
+    operation: {
+        opId: "retarget-1",
+        kind: "retargetResourceReferences",
+        from: { packageId: "package", resourceId: "img1" },
+        to: { packageId: "package", resourceId: "img2" },
+    },
+    inverseOperation: {
+        opId: "retarget-1-undo",
+        kind: "retargetResourceReferences",
+        from: { packageId: "package", resourceId: "img2" },
+        to: { packageId: "package", resourceId: "img1" },
+        paths: [
+            "packages.package.resources.componentB.component.displayList.nodeB.resource",
+            "packages.package.resources.font1.metadata.textureId",
+        ],
+    },
+});
+assert.equal(retargetTx.ok, true);
+assert.deepEqual(
+    [...highRiskAdapter.getDirtyDocumentIds()],
+    ["package/componentB"],
+    "Retargeting references must mark only the affected component tabs dirty via inverse reference paths.",
+);
+
 console.log(JSON.stringify({
     ok: true,
     verified: [
@@ -596,5 +744,6 @@ console.log(JSON.stringify({
         "save marks the captured checkpoint rather than later commands",
         "revision mismatch blocks product-local fallback",
         "missing live snapshot blocks further transactions until reconnect",
+        "per-document dirty tracking isolates modified tabs across undo/redo/save/branching and high-risk ops",
     ],
 }, null, 2));

@@ -19,6 +19,7 @@ import {
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    disposeGObject,
     disposePopupMenu,
     setActionEnabled,
     setOverflowButtonTitle,
@@ -165,7 +166,7 @@ function showControllerActionEditor(
         .map((transition) => String(transition.name || ""))
         .filter(Boolean);
 
-    options.getAuxDialog()?.dispose();
+    disposeGObject(options.getAuxDialog());
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "controllerActionEditorDialog";
@@ -550,7 +551,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         : "default";
     model.homePage = String(model.homePage || "");
 
-    options.getControllerDialog()?.dispose();
+    disposeGObject(options.getControllerDialog());
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopControllerEditDialog";
@@ -635,9 +636,9 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         content,
         "desktopControllerEditorBoundary",
         "页面与动作修改将作为单条控制器更新事务原子提交。",
-        410,
+        398,
         62,
-        392,
+        419,
         "#8ccf7e",
     );
     hint.singleLine = true;
@@ -666,17 +667,19 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
             const nameHost = row.getChild("name").asCom;
             const remarkHost = row.getChild("remark")?.asCom || null;
             const separator = row.getChild("n14");
-            const availableWidth = Math.max(120, row.width - 47);
+            const headerSeparatorLocalX = 195;
+            const availableWidth = Math.max(120, row.width - 47 - 16);
             if (remarkHost) {
-                const nameWidth = Math.max(72, Math.floor(availableWidth * 0.52));
-                const remarkWidth = Math.max(48, availableWidth - nameWidth - 4);
+                const nameWidth = Math.max(72, headerSeparatorLocalX - nameHost.x - 1);
+                const remarkX = headerSeparatorLocalX + 3;
+                const remarkWidth = Math.max(48, row.width - remarkX - 18);
                 nameHost.setSize(nameWidth, 20);
                 if (separator) {
                     separator.visible = true;
-                    separator.x = nameHost.x + nameWidth + 1;
+                    separator.x = headerSeparatorLocalX;
                 }
                 remarkHost.visible = true;
-                remarkHost.x = nameHost.x + nameWidth + 4;
+                remarkHost.x = remarkX;
                 remarkHost.setSize(remarkWidth, 20);
                 remarkHost.getController("c1").selectedIndex = 1;
                 const remarkInput = remarkHost.getChild("input").asTextInput;
@@ -813,7 +816,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         onDispose: () => {
             disposePopupMenu(specificHomePageMenu);
             specificHomePageMenu = null;
-            options.getAuxDialog()?.dispose();
+            disposeGObject(options.getAuxDialog());
         },
     });
     const editAction = (actionIndex: number | null): void => {

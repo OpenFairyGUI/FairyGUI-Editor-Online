@@ -14,6 +14,10 @@ import type {
     TextInputEditableProperties,
 } from "../model/EditorCommand";
 import {
+    fairyGuiColorToRgbHex,
+    replaceFairyGuiColorRgb,
+} from "../runtime/FairyGuiColor";
+import {
     addDialogBackground,
     bindColorInputWithPreset,
     bindFontSizePresetButton,
@@ -643,8 +647,8 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
     fillColorControl.enabled = true;
     lineColorControl.tooltips = "点击选择边框颜色，或编辑右侧十六进制色值。";
     fillColorControl.tooltips = "点击选择填充颜色，或编辑右侧十六进制色值。";
-    lineColorSwatch.fillColor = currentProperties.lineColor.slice(0, 7);
-    fillColorSwatch.fillColor = currentProperties.fillColor.slice(0, 7);
+    lineColorSwatch.fillColor = fairyGuiColorToRgbHex(currentProperties.lineColor, "#000000");
+    fillColorSwatch.fillColor = fairyGuiColorToRgbHex(currentProperties.fillColor, "#ffffff");
     let points = currentProperties.points ? [...currentProperties.points] : [];
     let distances = currentProperties.distances ? [...currentProperties.distances] : [];
     let pointIndex = 0;
@@ -736,20 +740,20 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
         input.on(Laya.Event.INPUT, options.eventOwner, () => {
             const value = input.text.trim();
             if (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value)) {
-                swatch.fillColor = value.slice(0, 7);
+                swatch.fillColor = fairyGuiColorToRgbHex(value, "#000000");
             }
         });
         button.onClick(options.eventOwner, () => {
             disposeGraphColorPicker?.();
             const raw = input.text.trim();
-            const alphaSuffix = /^#[0-9a-f]{8}$/i.test(raw) ? raw.slice(7) : "";
-            const initialHex = /^#[0-9a-f]{6}/i.test(raw) ? raw.slice(0, 7) : "#000000";
+            const initialHex = fairyGuiColorToRgbHex(raw, "#000000");
             const dispose = openBrowserColorPicker({
                 initialColor: initialHex,
                 ariaLabel,
+                anchor: button,
                 onInput: (nextColor) => {
                     swatch.fillColor = nextColor;
-                    input.text = `${nextColor}${alphaSuffix}`;
+                    input.text = replaceFairyGuiColorRgb(raw, nextColor);
                 },
                 onClose: () => {
                     if (disposeGraphColorPicker === dispose) disposeGraphColorPicker = null;

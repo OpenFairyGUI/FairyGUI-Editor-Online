@@ -57,6 +57,12 @@ export class EditorAuthoringDialogs {
                 const { pkg, component } = this.getLibraryActionSelection();
                 return pkg && component ? { packageId: pkg.id, componentResourceId: component.id } : null;
             },
+            getActiveDocumentComponent: () => this.document.getSelectedComponent(),
+            getActiveDocumentComponentSelector: () => {
+                const pkg = this.document.getSelectedPackage();
+                const component = this.document.getSelectedComponent();
+                return pkg && component ? { packageId: pkg.id, componentResourceId: component.id } : null;
+            },
             getSelectedControllerName: () => this.events?.getSelectedControllerName() || "",
             setSelectedControllerName: (name) => this.events?.setSelectedControllerName(name),
             getSelectedTransitionName: () => this.events?.getSelectedTransitionName() || "",

@@ -12,7 +12,11 @@ import {
     reconcileDesktopDocumentTabs,
     type DesktopDocumentTab,
 } from "../runtime/DesktopDocumentTabs";
-import { disposePopupMenu, setOverflowButtonTitle } from "./EditorFormControls";
+import {
+    disposePopupMenu,
+    measureButtonTextWidth,
+    setOverflowButtonTitle,
+} from "./EditorFormControls";
 
 export type DocumentNodeSelection = { nodeIds: string[]; primaryNodeId: string };
 export type PersistedDocumentGroupPath = DesktopDocumentTab & { groupIds: string[] };
@@ -36,7 +40,7 @@ export class DocumentWorkspaceController {
     private tabContextMenu: fgui.PopupMenu | null = null;
     private lastRenderSnapshot: EditorProjectSnapshot | null = null;
     private lastRenderActive: DesktopDocumentTab | null = null;
-    private lastRenderDirty = false;
+    private lastRenderDirtyDocuments: ReadonlySet<string> = new Set();
     private draggingTabId: string | null = null;
     private dragStartStageX = 0;
     private dragMoved = false;
@@ -62,6 +66,7 @@ export class DocumentWorkspaceController {
         this.openTabs = [];
         this.nodeSelections.clear();
         this.groupPaths.clear();
+        this.lastRenderDirtyDocuments = new Set();
         this.tabs.removeChildrenToPool();
         this.tabs.selectedIndex = -1;
         this.groupPathList.removeChildrenToPool();
@@ -69,6 +74,7 @@ export class DocumentWorkspaceController {
         this.context.setDebugAttribute("data-fairy-editor-document-tabs", "");
         this.context.setDebugAttribute("data-fairy-editor-document-tab-count", "0");
         this.context.setDebugAttribute("data-fairy-editor-active-document", "");
+        this.context.setDebugAttribute("data-fairy-editor-dirty-document-tabs", "");
         this.context.setDebugAttribute("data-fairy-editor-group-path", "root");
     }
 
@@ -81,10 +87,14 @@ export class DocumentWorkspaceController {
         this.clear();
     }
 
-    render(snapshot: EditorProjectSnapshot, activeDocument: DesktopDocumentTab | null, dirty = false): void {
+    render(
+        snapshot: EditorProjectSnapshot,
+        activeDocument: DesktopDocumentTab | null,
+        dirtyDocuments: ReadonlySet<string> = new Set(),
+    ): void {
         this.lastRenderSnapshot = snapshot;
         this.lastRenderActive = activeDocument ? { ...activeDocument } : null;
-        this.lastRenderDirty = dirty;
+        this.lastRenderDirtyDocuments = new Set(dirtyDocuments);
         const availableDocuments = this.getAvailableDocuments(snapshot);
         this.openTabs = reconcileDesktopDocumentTabs(
             this.openTabs,
@@ -93,37 +103,71 @@ export class DocumentWorkspaceController {
         ).tabs;
         this.tabs.removeChildrenToPool();
         const componentIcon = fgui.UIPackage.getItemURL("Builder", "icon_component");
+        const dirtyOpenTabIds: string[] = [];
         for (const documentTab of this.openTabs) {
             const pkg = snapshot.packages.find((candidate) => candidate.id === documentTab.packageId);
             const component = pkg?.components.find((candidate) => candidate.id === documentTab.componentId);
             if (!pkg || !component) continue;
             const tab = this.tabs.addItemFromPool().asButton;
+            tab.relations?.clearAll?.();
             tab.name = `desktopDocumentTab-${component.id}`;
             const tabLabel = `${pkg.name}/${component.name}`;
-            setOverflowButtonTitle(tab, tabLabel);
             tab.icon = componentIcon;
             tab.data = documentTab;
-            tab.setSize(Math.min(220, Math.max(110, tabLabel.length * 7 + 52)), 28);
-            const isActive = getDesktopDocumentTabId(documentTab) === (
+            const closeButton = tab.asCom.getChild("closeButton");
+            const titleField = tab.getChild("title")?.asTextField || null;
+            const titleX = titleField ? Math.max(24, titleField.x) : 26;
+            const closeWidth = closeButton ? Math.max(16, closeButton.width) : 20;
+            const rightPadding = closeWidth + 10;
+            tab.title = tabLabel;
+            tab.tooltips = tabLabel;
+            const textWidth = titleField
+                ? measureButtonTextWidth(titleField, tabLabel)
+                : tabLabel.length * 8;
+            const tabWidth = Math.min(248, Math.max(96, titleX + textWidth + rightPadding));
+            tab.setSize(tabWidth, 28);
+            if (titleField) {
+                titleField.autoSize = fgui.AutoSizeType.None;
+                titleField.singleLine = true;
+                titleField.setSize(Math.max(24, tabWidth - titleX - rightPadding + 4), Math.max(18, titleField.height));
+                titleField.displayObject.overflow = Laya.Text.ELLIPSIS;
+                titleField.ensureSizeCorrect?.();
+            } else {
+                setOverflowButtonTitle(tab, tabLabel);
+            }
+            if (closeButton) {
+                closeButton.x = Math.max(titleX + 18, tabWidth - closeWidth - 4);
+                closeButton.tooltips = `关闭 ${tabLabel}`;
+                closeButton.offClick(this, this.onTabClose);
+                closeButton.onClick(this, this.onTabClose, [documentTab]);
+            }
+            const tabId = getDesktopDocumentTabId(documentTab);
+            const isActive = tabId === (
                 activeDocument ? getDesktopDocumentTabId(activeDocument) : ""
             );
+            const isModified = dirtyDocuments.has(tabId);
+            if (isModified) dirtyOpenTabIds.push(tabId);
             tab.selected = isActive;
-            tab.asCom.getController("modified").selectedIndex = dirty && isActive ? 1 : 0;
-            const closeButton = tab.asCom.getChild("closeButton");
-            closeButton.tooltips = `关闭 ${tabLabel}`;
-            closeButton.offClick(this, this.onTabClose);
-            closeButton.onClick(this, this.onTabClose, [documentTab]);
+            const modifiedController = tab.asCom.getController("modified");
+            if (modifiedController) modifiedController.selectedIndex = isModified ? 1 : 0;
+            // FileTabButton.xml overrides closeButton's initial modified controller to 1 while tab.modified starts at 0.
+            // Explicitly sync closeButton so clean active/hovered or pooled tabs never stay stuck on dot3.png.
+            const closeModifiedController = closeButton?.asCom?.getController("modified") || null;
+            if (closeModifiedController) closeModifiedController.selectedIndex = isModified ? 1 : 0;
             tab.off(Laya.Event.MOUSE_DOWN, this, this.onTabMouseDown);
             tab.on(Laya.Event.MOUSE_DOWN, this, this.onTabMouseDown, [documentTab]);
             tab.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTabRightMouseDown);
             tab.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTabRightMouseDown, [documentTab, tab]);
         }
+        this.tabs.setBoundsChangedFlag();
+        this.tabs.ensureBoundsCorrect();
         this.tabs.selectedIndex = this.openTabs.findIndex((tab) => (
             activeDocument && getDesktopDocumentTabId(tab) === getDesktopDocumentTabId(activeDocument)
         ));
         this.context.setDebugAttribute("data-fairy-editor-document-tabs", this.openTabs.map(getDesktopDocumentTabId).join("|"));
         this.context.setDebugAttribute("data-fairy-editor-document-tab-count", String(this.openTabs.length));
         this.context.setDebugAttribute("data-fairy-editor-active-document", activeDocument ? getDesktopDocumentTabId(activeDocument) : "");
+        this.context.setDebugAttribute("data-fairy-editor-dirty-document-tabs", dirtyOpenTabIds.join("|"));
         const activeComponent = activeDocument
             ? snapshot.packages.find((pkg) => pkg.id === activeDocument.packageId)?.components
                 .find((component) => component.id === activeDocument.componentId) || null
@@ -307,7 +351,7 @@ export class DocumentWorkspaceController {
             const [moved] = this.openTabs.splice(fromIndex, 1);
             this.openTabs.splice(targetIndex, 0, moved);
             if (this.lastRenderSnapshot) {
-                this.render(this.lastRenderSnapshot, this.lastRenderActive, this.lastRenderDirty);
+                this.render(this.lastRenderSnapshot, this.lastRenderActive, this.lastRenderDirtyDocuments);
             }
         }
     }

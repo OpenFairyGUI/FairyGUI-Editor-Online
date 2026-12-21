@@ -309,6 +309,8 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     private workspaceRestoreStatus: BrowserWorkspaceRestoreStatus = "unavailable";
     private workspaceRestoreMessage = "";
     private workingProject: unknown | null = null;
+    private resourceBytesIndexProject: unknown = null;
+    private readonly resourceBytesIndex = new Map<string, Map<string, Uint8Array>>();
     private currentProjectSnapshot: EditorProjectSnapshot | null = null;
     private lastSaveTarget: BrowserSaveTarget | null = null;
     private componentExtensions: BrowserPluginComponentExtensionDefinition[] = [];
@@ -356,6 +358,47 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
 
     getWorkingProject(): unknown | null {
         return this.workingProject ? cloneJson(this.workingProject) : null;
+    }
+
+    getPackageGroupsProjectSettings(): unknown | null {
+        if (!this.workingProject || typeof this.workingProject !== "object") return null;
+        const packageGroups = (this.workingProject as { settings?: { packageGroups?: unknown } }).settings?.packageGroups;
+        return {
+            settings: {
+                packageGroups: packageGroups === undefined ? undefined : cloneJson(packageGroups),
+            },
+        };
+    }
+
+    getResourceSourceBytes(selector: EditorResourceSelector): Uint8Array | null {
+        const project = this.workingProject;
+        if (!project || typeof project !== "object") {
+            if (this.resourceBytesIndexProject !== null) {
+                this.resourceBytesIndexProject = null;
+                this.resourceBytesIndex.clear();
+            }
+            return null;
+        }
+        if (this.resourceBytesIndexProject !== project) {
+            this.resourceBytesIndexProject = project;
+            this.resourceBytesIndex.clear();
+            const packages = (project as {
+                packages?: Array<{ id?: string; resources?: Array<{ id?: string; sourceBytes?: unknown }> }>;
+            }).packages;
+            if (Array.isArray(packages)) {
+                for (const pkg of packages) {
+                    if (!pkg?.id || !Array.isArray(pkg.resources)) continue;
+                    const byId = new Map<string, Uint8Array>();
+                    for (const resource of pkg.resources) {
+                        if (resource?.id && resource.sourceBytes instanceof Uint8Array && resource.sourceBytes.byteLength > 0) {
+                            byId.set(resource.id, resource.sourceBytes);
+                        }
+                    }
+                    this.resourceBytesIndex.set(pkg.id, byId);
+                }
+            }
+        }
+        return this.resourceBytesIndex.get(selector.packageId)?.get(selector.resourceId) || null;
     }
 
     getComponentExtensions(): BrowserPluginComponentExtensionDefinition[] {
@@ -637,6 +680,8 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         this.workspaceRestoreStatus = "unavailable";
         this.workspaceRestoreMessage = "";
         this.workingProject = null;
+        this.resourceBytesIndexProject = null;
+        this.resourceBytesIndex.clear();
         this.currentProjectSnapshot = null;
         this.lastSaveTarget = null;
     }
@@ -780,6 +825,8 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         this.workspaceRestoreStatus = "unavailable";
         this.workspaceRestoreMessage = "";
         this.workingProject = null;
+        this.resourceBytesIndexProject = null;
+        this.resourceBytesIndex.clear();
         this.currentProjectSnapshot = null;
         this.lastSaveTarget = null;
 

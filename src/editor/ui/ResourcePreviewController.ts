@@ -81,7 +81,8 @@ export class ResourcePreviewController {
         this.optionButton.visible = false;
         this.host.visible = false;
 
-        const liveResource = findResource(this.getWorkingProject(), { packageId, resourceId: resource.id });
+        const workingProject = this.getWorkingProject();
+        const liveResource = findResource(workingProject, { packageId, resourceId: resource.id });
         const bytes = liveResource?.sourceBytes;
         const dimensions = liveResource?.dimensions;
         const size = this.formatSize(
@@ -99,7 +100,7 @@ export class ResourcePreviewController {
                     (liveResource?.metadata as { textureId?: unknown } | null | undefined)?.textureId || "",
                 );
                 const texture = textureId
-                    ? findResource(this.getWorkingProject(), { packageId, resourceId: textureId })
+                    ? findResource(workingProject, { packageId, resourceId: textureId })
                     : null;
                 if (!(texture?.sourceBytes instanceof Uint8Array)) throw new Error("位图字体贴图不可用");
                 this.showImage(texture.sourceBytes, texture.fileName || "");

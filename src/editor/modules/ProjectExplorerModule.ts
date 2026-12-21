@@ -6,7 +6,9 @@ import {
 } from "../commands/HighRiskAuthoringTransactions";
 import type { ShellEventListener, ShellEventTarget } from "../EditorShellConfig";
 import type {
+    EditorProjectSnapshot,
     ProjectSnapshotComponent,
+    ProjectSnapshotPackage,
     ProjectSnapshotResource,
 } from "../model/ProjectSnapshot";
 import {
@@ -115,6 +117,12 @@ export class EditorProjectExplorer {
     private readonly hierarchyShowAllInvisibles = new Set<string>();
     private libraryLinked = false;
     private searchResults: DesktopProjectSearchResult[] = [];
+    private indexedSnapshot: EditorProjectSnapshot | null = null;
+    private readonly snapshotPackageIndex = new Map<string, {
+        pkg: ProjectSnapshotPackage;
+        resourcesById: Map<string, ProjectSnapshotResource>;
+        componentsById: Map<string, ProjectSnapshotComponent>;
+    }>();
 
     constructor(
         private readonly chrome: EditorShellChrome,
@@ -145,12 +153,12 @@ export class EditorProjectExplorer {
                 getSelectedComponent: () => document.getSelectedComponent(),
                 getLibraryTree: () => chrome.panels.library.getChild("treeView").asTree,
                 findResourceType: (packageId, resourceId) => this.findResource(packageId, resourceId)?.type || "",
-                isComponentExported: (packageId, componentId) => (
-                    this.findResource(packageId, componentId)?.exported
-                    ?? session.snapshot?.packages.find((pkg) => pkg.id === packageId)
-                        ?.components.find((component) => component.id === componentId)?.exported
-                    ?? false
-                ),
+                isComponentExported: (packageId, componentId) => {
+                    const entry = this.getSnapshotPackageIndex(packageId);
+                    return entry?.resourcesById.get(componentId)?.exported
+                        ?? entry?.componentsById.get(componentId)?.exported
+                        ?? false;
+                },
                 showLibraryContextMenu: (cell, data) => this.events?.showLibraryContextMenu(cell, data),
                 showHierarchyContextMenu: (cell, data) => this.events?.showHierarchyContextMenu(cell, data),
                 openLibraryItem: (data) => this.events?.openLibraryItem(data),
@@ -181,6 +189,11 @@ export class EditorProjectExplorer {
                 getSnapshot: () => session.snapshot,
                 getSelectedPackageId: () => document.packageId,
                 getWorkingProject: () => session.liveSessionBridge.getWorkingProject(),
+                getPackageGroupsSource: () => session.liveSessionBridge.getPackageGroupsProjectSettings(),
+                getResourceSourceBytes: (packageId, resourceId) => session.liveSessionBridge.getResourceSourceBytes({
+                    packageId,
+                    resourceId,
+                }),
                 editPackageGroups: () => this.events?.editPackageGroups(),
                 applySelection: (data, preserve) => this.events?.applyLibrarySelection(data, preserve),
                 clearSelection: () => {
@@ -527,6 +540,7 @@ export class EditorProjectExplorer {
     private onLibraryTwoColumnChanged(): void {
         this.events?.resourceViewStateChanged();
         this.chrome.requestLayout();
+        this.populateLibrary();
         this.chrome.setStatus(`资源库${this.chrome.panels.library.getChild("btnTwoColumn").asButton.selected ? "双列" : "单列"}视图已保存。`);
     }
 
@@ -1034,11 +1048,39 @@ export class EditorProjectExplorer {
     }
 
     findResource(packageId: string, resourceId: string): ProjectSnapshotResource | null {
-        return this.session.snapshot?.packages.find((pkg) => pkg.id === packageId)
-            ?.resources.find((resource) => resource.id === resourceId) || null;
+        return this.getSnapshotPackageIndex(packageId)?.resourcesById.get(resourceId) || null;
+    }
+
+    private getSnapshotPackageIndex(packageId: string): {
+        pkg: ProjectSnapshotPackage;
+        resourcesById: Map<string, ProjectSnapshotResource>;
+        componentsById: Map<string, ProjectSnapshotComponent>;
+    } | null {
+        const snapshot = this.session.snapshot;
+        if (!snapshot) {
+            if (this.indexedSnapshot !== null) {
+                this.indexedSnapshot = null;
+                this.snapshotPackageIndex.clear();
+            }
+            return null;
+        }
+        if (this.indexedSnapshot !== snapshot) {
+            this.indexedSnapshot = snapshot;
+            this.snapshotPackageIndex.clear();
+            for (const pkg of snapshot.packages) {
+                const resourcesById = new Map<string, ProjectSnapshotResource>();
+                for (const resource of pkg.resources) resourcesById.set(resource.id, resource);
+                const componentsById = new Map<string, ProjectSnapshotComponent>();
+                for (const component of pkg.components) componentsById.set(component.id, component);
+                this.snapshotPackageIndex.set(pkg.id, { pkg, resourcesById, componentsById });
+            }
+        }
+        return this.snapshotPackageIndex.get(packageId) || null;
     }
 
     dispose(): void {
+        this.indexedSnapshot = null;
+        this.snapshotPackageIndex.clear();
         this.events = null;
         this.displayListActions = null;
         this.unbindSnapshotReset?.();
