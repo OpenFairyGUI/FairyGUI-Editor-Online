@@ -92,6 +92,9 @@ export interface ProjectSnapshotComponent {
     transitionCount: number;
     bgColor?: string;
     bgColorEnabled?: boolean;
+    overflow?: number;
+    mask?: string;
+    reversedMask?: boolean;
     customProperties: ComponentCustomPropertyDefinition[];
     children: ProjectSnapshotDisplayNode[];
 }
@@ -118,6 +121,7 @@ export interface ProjectSnapshotDisplayNode {
     scale: { x: number; y: number };
     skew: { x: number; y: number };
     src: string;
+    srcPackageId?: string;
     visible: boolean;
     touchable: boolean;
     grayed: boolean;

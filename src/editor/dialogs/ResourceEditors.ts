@@ -1,19 +1,24 @@
-import { findResource } from "../commands/AuthoringTransactionSupport";
+import { findPackage, findResource } from "../commands/AuthoringTransactionSupport";
 import {
+    FONT_RESOURCE_RENDER_MODES,
     MAX_BROWSER_IMAGE_SOURCE_BYTES,
     MAX_BROWSER_IMAGE_SOURCE_PIXELS,
     detectImageSourceFormat,
     findOpaqueBounds,
+    getPackageMaxAtlasIndex,
     imageSourceFormatFromFileName,
+    isExternalFontResource,
     parseMovieClipJta,
     parseMovieClipSpriteSheetDescriptor,
     prepareReplaceImageSource,
     prepareReplaceAssetBytes,
     prepareReplaceMovieClipResource,
     prepareReplaceMovieClipSpriteSheetResource,
+    prepareSetFontResourceProps,
     prepareSetImageResourceProps,
     prepareUpdateMovieClipResource,
     probeImageSourceDimensions,
+    readFontResourceProps,
     readImageResourceProps,
     type HighRiskTransactionPreparation,
     type MovieClipFrameInput,
@@ -31,7 +36,12 @@ import {
     MAX_MOVIECLIP_TOTAL_SOURCE_BYTES,
     probeMovieClipPngDimensions,
 } from "../commands/MovieClipTransactions";
-import type { ImageResourceEditableProps } from "../model/EditorCommand";
+import type {
+    EditorCommandOperation,
+    EditorHighRiskTransaction,
+    FontResourceRenderMode,
+    ImageResourceEditableProps,
+} from "../model/EditorCommand";
 import type { ProjectSnapshotPackage, ProjectSnapshotResource } from "../model/ProjectSnapshot";
 import { pickBrowserFile, pickBrowserFiles } from "../services/BrowserProjectImport";
 import { createStoredZipBlob } from "../services/BrowserProjectStorage";
@@ -757,8 +767,17 @@ export function showFontEditor(options: ResourceEditorContext): void {
         || !selectedPackage
         || resource.type !== "FontResource"
         || liveResource?.kind !== "font"
-        || !(liveResource.sourceBytes instanceof Uint8Array)
     ) {
+        options.setStatus("Font editor unavailable: choose a font resource.");
+        return;
+    }
+
+    if (isExternalFontResource(liveResource)) {
+        showExternalFontEditor(options, resource, selectedPackage, liveResource);
+        return;
+    }
+
+    if (!(liveResource.sourceBytes instanceof Uint8Array)) {
         options.setStatus("Font editor unavailable: choose a hydrated bitmap font resource.");
         return;
     }
@@ -814,15 +833,38 @@ export function showFontEditor(options: ResourceEditorContext): void {
     colored.selected = font.colored;
     content.getChild("deleteChar").visible = !font.ttf;
 
-    const textureId = String(
-        (liveResource.metadata as { textureId?: unknown } | null | undefined)?.textureId || "",
+    let currentTextureId = readFontResourceProps(liveResource).textureId;
+    const findTextureResource = (id: string) => (
+        id ? findResource(options.getWorkingProject(), { packageId: selectedPackage.id, resourceId: id }) : null
     );
-    const texture = textureId
-        ? findResource(options.getWorkingProject(), { packageId: selectedPackage.id, resourceId: textureId })
-        : null;
-    content.getChild("atlas").visible = Boolean(textureId);
-    content.getChild("fontTexture").text = textureId ? `ui://${selectedPackage.id}${textureId}` : "";
-    content.getChild("fontTexture").enabled = false;
+    const atlasGroup = content.getChild("atlas");
+    if (atlasGroup) atlasGroup.visible = true;
+    const fontTextureField = content.getChild("fontTexture");
+    fontTextureField.enabled = false;
+    fontTextureField.tooltips = "当前绑定的同包位图纹理（其图集归属决定该位图字体的打包图集）";
+    const syncFontTextureDisplay = (id: string): void => {
+        fontTextureField.text = id ? `ui://${selectedPackage.id}${id}` : "（未绑定）";
+    };
+    syncFontTextureDisplay(currentTextureId);
+    const packageImages = selectedPackage.resources.filter((candidate) => candidate.type === "ImageResource");
+    const textureOptionItems = ["（未绑定）", ...packageImages.map((candidate) => candidate.name || candidate.id)];
+    const textureOptionValues = ["", ...packageImages.map((candidate) => candidate.id)];
+    if (currentTextureId && !textureOptionValues.includes(currentTextureId)) {
+        textureOptionItems.push(`当前：${currentTextureId}`);
+        textureOptionValues.push(currentTextureId);
+    }
+    addInspectorLine(content, "fontTexturePickerLabel", "切换纹理", 332, 446, 80, "#bdbdbd");
+    const fontTextureSelect = createTimelineComboBox(
+        content,
+        "fontTextureSelect",
+        417,
+        444,
+        223,
+        textureOptionItems,
+        textureOptionValues,
+        Math.max(0, textureOptionValues.indexOf(currentTextureId)),
+    );
+    fontTextureSelect.tooltips = "通过 setFontResourceProps 修改位图字体绑定的同包图片资源";
     const preview = new fgui.GLoader();
     const previewHost = content.getChild("imageContainer").asCom;
     if (!font.ttf) previewHost.setSize(previewHost.width, Math.min(previewHost.height, 274));
@@ -933,7 +975,12 @@ export function showFontEditor(options: ResourceEditorContext): void {
             ? `${candidate.dimensions.width}x${candidate.dimensions.height}`
             : "";
     };
-    showPreview(texture);
+    showPreview(findTextureResource(currentTextureId));
+    fontTextureSelect.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => {
+        const pickedId = fontTextureSelect.value || "";
+        syncFontTextureDisplay(pickedId);
+        showPreview(findTextureResource(pickedId));
+    });
     list.on(fgui.Events.CLICK_ITEM, options.eventOwner, (item: fgui.GObject) => {
         if (font.ttf) return;
         const character = item.data as BitmapFontChar;
@@ -1001,23 +1048,64 @@ export function showFontEditor(options: ResourceEditorContext): void {
                 lineEnding: source.includes("\r\n") ? "\r\n" : "\n",
             });
         }
-        if (nextSource === source) {
+        const selectedTextureId = fontTextureSelect.value || "";
+        const sourceChanged = nextSource !== source;
+        const textureChanged = selectedTextureId !== currentTextureId;
+        if (!sourceChanged && !textureChanged) {
             options.setStatus("Font properties are unchanged.");
             if (close) dialog.dispose();
             return;
         }
         busy = true;
         try {
-            const applied = await options.applyPreparation(prepareReplaceAssetBytes(
-                options.getWorkingProject(),
-                { packageId: selectedPackage.id, resourceId: resource.id },
-                {
-                    fileName: resource.fileName || `${resource.name || resource.id}.fnt`,
-                    sourceBytes: new TextEncoder().encode(nextSource),
-                },
-            ));
+            const selector = { packageId: selectedPackage.id, resourceId: resource.id };
+            const workingProject = options.getWorkingProject();
+            const preparations: HighRiskTransactionPreparation[] = [];
+            if (sourceChanged) {
+                preparations.push(prepareReplaceAssetBytes(
+                    workingProject,
+                    selector,
+                    {
+                        fileName: resource.fileName || `${resource.name || resource.id}.fnt`,
+                        sourceBytes: new TextEncoder().encode(nextSource),
+                    },
+                ));
+            }
+            if (textureChanged) {
+                preparations.push(prepareSetFontResourceProps(
+                    workingProject,
+                    selector,
+                    { textureId: selectedTextureId },
+                ));
+            }
+            const failed = preparations.find((item) => item.ok === false);
+            let combined: HighRiskTransactionPreparation;
+            if (failed) {
+                combined = failed;
+            } else if (preparations.length === 1) {
+                combined = preparations[0];
+            } else {
+                const transactions = preparations
+                    .filter((item): item is Extract<HighRiskTransactionPreparation, { ok: true }> => item.ok)
+                    .map((item) => item.transaction);
+                const operations: EditorCommandOperation[] = transactions.flatMap((tx) => tx.operations || [tx.operation]);
+                const inverseOperations: EditorCommandOperation[] = transactions.slice().reverse()
+                    .flatMap((tx) => tx.inverseOperations || [tx.inverseOperation]);
+                combined = {
+                    ok: true,
+                    transaction: {
+                        summary: `Update bitmap font ${resource.name || resource.id} and texture binding`,
+                        operation: operations[0] as EditorHighRiskTransaction["operation"],
+                        inverseOperation: inverseOperations[0],
+                        operations,
+                        inverseOperations,
+                    },
+                };
+            }
+            const applied = await options.applyPreparation(combined);
             if (lifecycle.isDisposed() || !applied) return;
             source = nextSource;
+            currentTextureId = selectedTextureId;
             options.setStatus(`Updated bitmap font ${resource.name || resource.id}.`);
             if (close) lifecycle.close();
         } finally {
@@ -1045,6 +1133,107 @@ export function showFontEditor(options: ResourceEditorContext): void {
     options.setActiveDialog(dialog);
     options.setDebugAttribute("data-fairy-editor-font-editor", `${resource.id}:${font.chars.length}:${font.ttf ? "ttf" : "images"}`);
     options.setStatus(`Editing bitmap font ${resource.name || resource.id}.`);
+}
+
+function showExternalFontEditor(
+    options: ResourceEditorContext,
+    resource: ProjectSnapshotResource,
+    selectedPackage: ProjectSnapshotPackage,
+    liveResource: NonNullable<ReturnType<typeof findResource>>,
+): void {
+    const current = readFontResourceProps(liveResource);
+    options.getActiveDialog()?.dispose();
+    const dialog = new fgui.Window();
+    dialog.modal = true;
+    dialog.name = "desktopExternalFontEditDialog";
+    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+    content.setSize(400, 210);
+    addDialogBackground(content);
+    dialog.contentPane = content;
+    content.getChild("frame").asLabel.title = `${resource.name || resource.id} · 外部字体属性`;
+    content.getChild("n1").visible = false;
+    content.getChild("n2").visible = false;
+    content.getChild("n3").visible = false;
+
+    const renderModeLabels = ["默认", "Smooth", "Smooth Hinted", "Raster Hinted", "SDFAA"];
+    addInspectorLine(content, "extFontRenderModeLbl", "渲染模式", 18, 46, 86, "#bdbdbd");
+    const renderModeCombo = createTimelineComboBox(
+        content,
+        "extFontRenderMode",
+        112,
+        44,
+        262,
+        renderModeLabels,
+        [...FONT_RESOURCE_RENDER_MODES],
+        Math.max(0, FONT_RESOURCE_RENDER_MODES.indexOf(current.renderMode)),
+    );
+    addInspectorLine(content, "extFontSampleSizeLbl", "采样字号", 18, 84, 86, "#bdbdbd");
+    const sampleSizeInput = createInspectorTextInput(
+        content,
+        "extFontSampleSize",
+        112,
+        82,
+        120,
+        String(current.samplePointSize),
+        true,
+    );
+    sampleSizeInput.promptText = "0 表示默认";
+    const hintLine = addInspectorLine(
+        content,
+        "extFontHint",
+        "外部 TTF/TTC/OTF 字体通过 setFontResourceProps 持久化，0 表示清除采样覆盖。",
+        18,
+        118,
+        358,
+        "#9ea7b3",
+    );
+    const saveButton = createInspectorButton(content, "extFontSave", "保存", 214, 166, 76);
+    const cancelButton = createInspectorButton(content, "extFontCancel", "取消", 298, 166, 76);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+    });
+    let busy = false;
+    saveButton.onClick(options.eventOwner, () => void (async () => {
+        if (busy) return;
+        const parsedSize = Number(sampleSizeInput.text.trim() || "0");
+        if (!Number.isInteger(parsedSize) || parsedSize < 0) {
+            hintLine.text = "采样字号必须为非负整数。";
+            return;
+        }
+        const preparation = prepareSetFontResourceProps(
+            options.getWorkingProject(),
+            { packageId: selectedPackage.id, resourceId: resource.id },
+            {
+                renderMode: (renderModeCombo.value || "") as FontResourceRenderMode,
+                samplePointSize: parsedSize,
+            },
+        );
+        if (preparation.ok === false && preparation.code === "font_properties_unchanged") {
+            options.setStatus("外部字体属性未发生变化。");
+            lifecycle.close();
+            return;
+        }
+        busy = true;
+        try {
+            const applied = await options.applyPreparation(preparation);
+            if (lifecycle.isDisposed() || !applied) return;
+            options.setStatus(`已更新外部字体 ${resource.name || resource.id}。`);
+            lifecycle.close();
+        } finally {
+            busy = false;
+        }
+    })());
+    cancelButton.onClick(options.eventOwner, () => lifecycle.close());
+    options.setActiveDialog(dialog);
+    dialog.show();
+    dialog.centerOn(fgui.GRoot.inst, true);
+    options.setDebugAttribute(
+        "data-fairy-editor-font-editor",
+        `${resource.id}:external:${current.renderMode || "default"}:${current.samplePointSize}`,
+    );
+    options.setStatus(`正在编辑外部字体 ${resource.name || resource.id}。`);
 }
 
 export function showMovieClipEditor(options: ResourceEditorContext): void {
@@ -1086,7 +1275,7 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
     addDialogBackground(content);
     dialog.contentPane = content;
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${resource.name || resource.id} - MovieClip`;
+    if (frame) frame.asLabel.title = `${resource.name || resource.id} · 动画属性`;
 
     const fps = content.getChild("fps").asComboBox;
     const fpsValues = [...new Set([movieClip.fps, 24, 30, 60])].sort((a, b) => a - b).map(String);
@@ -1113,13 +1302,35 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
         || item.rectWidth !== movieClip.boundsWidth
         || item.rectHeight !== movieClip.boundsHeight
     ).length;
-    atlas.items = [`${croppedCount}/${movieClip.frames.length} frames`];
-    atlas.values = atlas.items;
-    atlas.selectedIndex = 0;
-    atlas.enabled = false;
-    content.getChild("n19").text = "Alpha crop";
+    const livePackage = findPackage(options.getWorkingProject(), selectedPackage.id);
+    const maxAtlasIndex = getPackageMaxAtlasIndex(livePackage);
+    const currentTextureSetMode = String(liveResource.movieClip?.textureSetMode || "");
+    const atlasValues = [
+        "",
+        "alone",
+        "alone_npot",
+        "alone_mof",
+        ...Array.from({ length: maxAtlasIndex + 1 }, (_, index) => String(index)),
+    ];
+    atlas.items = [
+        "默认",
+        "单独打包",
+        "单独打包 (NPOT)",
+        "单独打包 (4 的倍数)",
+        ...Array.from({ length: maxAtlasIndex + 1 }, (_, index) => `图集页 ${index}`),
+    ];
+    atlas.values = [...atlasValues];
+    if (currentTextureSetMode && !atlasValues.includes(currentTextureSetMode)) {
+        atlas.items = [...atlas.items, `当前：${currentTextureSetMode}`];
+        atlas.values = [...atlas.values, currentTextureSetMode];
+    }
+    atlas.selectedIndex = Math.max(0, atlas.values.indexOf(currentTextureSetMode));
+    atlas.enabled = true;
+    atlas.tooltips = `设置动画的纹理集归属（当前透明裁切：${croppedCount}/${movieClip.frames.length} 帧）`;
+    content.getChild("n19").text = "纹理集";
     content.getChild("btnExport").visible = true;
-    content.getChild("n88").visible = true;
+    const dropHint = content.getChild("n88");
+    if (dropHint) dropHint.visible = false;
 
     const previewHost = content.getChild("container").asCom;
     const preview = new fgui.GLoader();
@@ -1133,6 +1344,9 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
             : ""
     );
     const currentFrame = content.getChild("currentFrame").asLabel;
+    currentFrame.touchable = false;
+    const currentFrameText = currentFrame.getChild("title") as fgui.GTextInput | null;
+    if (currentFrameText && "editable" in currentFrameText) currentFrameText.editable = false;
     const play = content.getChild("play").asButton;
     const frameDelays = movieClip.frames.map((item) => item.delay);
     let frameIndex = 0;
@@ -1149,7 +1363,7 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
     const commitFrameDelay = (): boolean => {
         const value = readInteger(frameDelay);
         if (!Number.isInteger(value) || value < 0 || value > 32767) {
-            options.setStatus("MovieClip frame delay must be an integer from 0 to 32767.");
+            options.setStatus("动画帧延迟必须是 0 到 32767 之间的整数。");
             return false;
         }
         frameDelays[frameIndex] = value;
@@ -1245,6 +1459,7 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
             repeatDelay: readInteger(repeatDelay),
             swing: swing.selected,
             smoothing: smoothing.selected,
+            textureSetMode: atlas.value || "",
             frameDelays: [...frameDelays],
         };
     };
@@ -1446,11 +1661,15 @@ export function showMovieClipEditor(options: ResourceEditorContext): void {
                 repeatDelay: readInteger(repeatDelay),
                 swing: swing.selected,
                 smoothing: smoothing.selected,
+                textureSetMode: atlas.value || "",
                 frameDelays,
             },
         );
-        if (preparation.ok === false && preparation.code === "movieclip_timing_unchanged") {
-            options.setStatus("MovieClip timing is unchanged.");
+        if (
+            preparation.ok === false
+            && (preparation.code === "movieclip_timing_unchanged" || preparation.code === "movieclip_properties_unchanged")
+        ) {
+            options.setStatus("动画属性未发生变化。");
             dialog.dispose();
             return;
         }

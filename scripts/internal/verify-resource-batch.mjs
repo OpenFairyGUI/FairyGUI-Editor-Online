@@ -9,7 +9,7 @@ import { resolveAuthoringProjectPath, resolveOpenFairyGuiModuleRoot } from "../p
 const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const packageVersion = JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version;
-assert.equal(packageVersion, "0.10.0", "Resource batch verification requires OpenFairyGUI 0.10.0.");
+assert.equal(packageVersion, "0.11.0", "Resource batch verification requires OpenFairyGUI 0.11.0.");
 const editorUiSource = [
     readFileSync("src/editor/EditorShell.ts", "utf8"),
     readFileSync("src/editor/modules/ProjectExplorerModule.ts", "utf8"),
@@ -378,6 +378,225 @@ assert.equal(unavailablePreparation.code, "unavailable_resource_source_bytes");
 assert.equal("transaction" in unavailablePreparation, false);
 assert.deepEqual(unavailable.project, unavailableBefore);
 
+// #80: queryResourceReferences, duplicate merge with exact positional Undo + excludedResourceIds collision, and fail-closed guards
+const mergeStorage = new MemoryBrowserStorage();
+mergeStorage.importDirectory(path.dirname(projectPath));
+const mergeFs = backend.createBackendStorageFileSystem(mergeStorage);
+const readMergeProject = async () => core.liftDocumentToUamProject(
+    await new projectIo.ProjectReader(mergeFs).read(path.basename(projectPath), {
+        includeBinaryData: true,
+        hydrateResourceBytes: true,
+    }),
+);
+const mergeProject = await readMergeProject();
+const mergePkg = mergeProject.packages.find((pkg) => pkg.id === packageTemplate.id);
+assert(mergePkg, "Expected package template in merge fixture.");
+const sampleImage = mergePkg.resources.find((resource) => (
+    resource.kind === "image"
+    && resource.sourceBytes instanceof Uint8Array
+    && !resource.branch
+));
+const sampleComponent = mergePkg.resources.find((resource) => resource.kind === "component" && resource.component);
+assert(sampleImage && sampleComponent, "Expected hydrated image and component for #80 verification.");
+const keeperImg = cloneResource(sampleImage, {
+    id: "p3_keeper_img",
+    name: "p3_keeper_img",
+    fileName: "p3_keeper_img.png",
+    path: "/p3-merge/",
+});
+delete keeperImg.sourcePath;
+const dupImg = cloneResource(sampleImage, {
+    id: "p3_dup_img",
+    name: "p3_dup_img",
+    fileName: "p3_dup_img.png",
+    path: "/p3-merge/",
+});
+delete dupImg.sourcePath;
+const holderComp = cloneResource(sampleComponent, {
+    id: "p3_holder_comp",
+    name: "P3HolderComp",
+    fileName: "P3HolderComp.xml",
+    path: "/p3-merge/",
+});
+delete holderComp.sourcePath;
+holderComp.component.controllers = [];
+holderComp.component.transitions = [];
+holderComp.component.displayList = [
+    {
+        kind: "image",
+        id: "n_keep_pre",
+        name: "n_keep_pre",
+        resource: { packageId: "", resourceId: keeperImg.id },
+        position: { x: 0, y: 0 },
+        size: { width: 16, height: 16 },
+        visible: true,
+        touchable: true,
+        grayed: false,
+        alpha: 1,
+        rotation: 0,
+        relations: [],
+        gears: [],
+    },
+    {
+        kind: "image",
+        id: "n_dup_ref",
+        name: "n_dup_ref",
+        resource: { packageId: "", resourceId: dupImg.id },
+        position: { x: 24, y: 0 },
+        size: { width: 16, height: 16 },
+        visible: true,
+        touchable: true,
+        grayed: false,
+        alpha: 1,
+        rotation: 0,
+        relations: [],
+        gears: [],
+    },
+    {
+        kind: "loader",
+        id: "n_dup_loader",
+        name: "n_dup_loader",
+        url: `ui://${mergePkg.id}${dupImg.id}`,
+        position: { x: 48, y: 0 },
+        size: { width: 16, height: 16 },
+        visible: true,
+        touchable: true,
+        grayed: false,
+        alpha: 1,
+        rotation: 0,
+        relations: [],
+        gears: [],
+    },
+];
+mergePkg.resources.push(keeperImg, dupImg, holderComp);
+mergePkg.publish = {
+    ...(mergePkg.publish || {}),
+    excludedResourceIds: [
+        ...(Array.isArray(mergePkg.publish?.excludedResourceIds) ? mergePkg.publish.excludedResourceIds : []),
+        keeperImg.id,
+        dupImg.id,
+    ],
+};
+const mergeRuntime = new backend.BackendRuntime();
+const mergeOpened = mergeRuntime.openProjectSession({
+    project: structuredClone(mergeProject),
+    storage: {
+        fileSystem: mergeFs,
+        fairyPath: path.basename(projectPath),
+        canonicalProjectPath: "opfs://p3-merge-verify",
+        canonicalPathKey: "opfs://p3-merge-verify",
+    },
+});
+assert.equal(mergeOpened.ok, true, JSON.stringify(mergeOpened));
+const queriedDupRefs = mergeRuntime.queryResourceReferences({
+    sessionId: mergeOpened.data.sessionId,
+    selector: { packageId: mergePkg.id, resourceId: dupImg.id },
+    limit: 500,
+});
+assert.equal(queriedDupRefs.ok, true, JSON.stringify(queriedDupRefs));
+assert.equal(queriedDupRefs.data.totalMatched, 3, "Expected image node + loader url + excludedResourceIds refs.");
+
+// Subset retarget via prepareRetargetResourceReferences (only the loader url path)
+const loaderRef = queriedDupRefs.data.references.find((ref) => ref.ownerNodeId === "n_dup_loader");
+assert(loaderRef, "Expected canonical path for n_dup_loader.");
+const subsetPrep = transactions.prepareRetargetResourceReferences(
+    mergeProject,
+    { packageId: mergePkg.id, resourceId: dupImg.id },
+    { packageId: mergePkg.id, resourceId: keeperImg.id },
+    queriedDupRefs.data,
+    { paths: [loaderRef.path] },
+);
+assert.equal(subsetPrep.ok, true, JSON.stringify(subsetPrep));
+const subsetApplied = uam.applyUamTransaction(mergeProject, transactionOperations(subsetPrep.transaction));
+const subsetComp = findResource(subsetApplied, mergePkg.id, holderComp.id).component;
+assert.equal(subsetComp.displayList.find((n) => n.id === "n_dup_loader").url, `ui://${mergePkg.id}${keeperImg.id}`);
+assert.equal(subsetComp.displayList.find((n) => n.id === "n_dup_ref").resource.resourceId, dupImg.id);
+const subsetUndone = uam.applyUamTransaction(subsetApplied, transactionInverseOperations(subsetPrep.transaction));
+assert.equal(
+    findResource(subsetUndone, mergePkg.id, holderComp.id).component.displayList.find((n) => n.id === "n_dup_loader").url,
+    `ui://${mergePkg.id}${dupImg.id}`,
+);
+
+// Full atomic duplicate merge + Save/Reload + BrowserSaveTargetVerifier + exact positional Undo
+const mergePrep = transactions.prepareMergeDuplicateResources(
+    mergeProject,
+    { packageId: mergePkg.id, resourceId: keeperImg.id },
+    [{ packageId: mergePkg.id, resourceId: dupImg.id }],
+    (proj, sel) => uam.collectInboundResourceReferences(proj, sel),
+);
+assert.equal(mergePrep.ok, true, JSON.stringify(mergePrep));
+const mergeOps = transactionOperations(mergePrep.transaction);
+const mergeInvOps = transactionInverseOperations(mergePrep.transaction);
+const mergeProjected = uam.applyUamTransaction(mergeProject, mergeOps);
+const mergeSaveTarget = saveTargets.createTransactionSaveTarget(mergeProjected, mergeOps);
+assert(mergeSaveTarget, "Expected save target for duplicate merge batch.");
+const mergeApplied = await mergeRuntime.applyTransaction({
+    sessionId: mergeOpened.data.sessionId,
+    expectedRevision: mergeOpened.data.revision,
+    operations: mergeOps,
+});
+assert.equal(mergeApplied.ok, true, JSON.stringify(mergeApplied));
+const mergeSaved = await mergeRuntime.saveSession({
+    sessionId: mergeOpened.data.sessionId,
+    expectedRevision: mergeApplied.data.revision,
+});
+assert.equal(mergeSaved.ok, true, JSON.stringify(mergeSaved));
+const reloadedMerged = await readMergeProject();
+const mergeTargetCheck = saveTargets.verifySaveTarget(reloadedMerged, mergeSaveTarget);
+assert.equal(mergeTargetCheck.ok, true, mergeTargetCheck.message);
+assert.equal(findResource(reloadedMerged, mergePkg.id, dupImg.id), undefined);
+const mergedComp = findResource(reloadedMerged, mergePkg.id, holderComp.id).component;
+assert.equal(mergedComp.displayList.find((n) => n.id === "n_keep_pre").resource.resourceId, keeperImg.id);
+assert.equal(mergedComp.displayList.find((n) => n.id === "n_dup_ref").resource.resourceId, keeperImg.id);
+assert.equal(mergedComp.displayList.find((n) => n.id === "n_dup_loader").url, `ui://${mergePkg.id}${keeperImg.id}`);
+const mergedExcluded = findPackage(reloadedMerged, mergePkg.id).publish.excludedResourceIds;
+assert(mergedExcluded.includes(keeperImg.id) && !mergedExcluded.includes(dupImg.id));
+
+const mergeUndone = await mergeRuntime.applyTransaction({
+    sessionId: mergeOpened.data.sessionId,
+    expectedRevision: mergeSaved.data.revision,
+    operations: mergeInvOps,
+});
+assert.equal(mergeUndone.ok, true, JSON.stringify(mergeUndone));
+const mergeUndoSaved = await mergeRuntime.saveSession({
+    sessionId: mergeOpened.data.sessionId,
+    expectedRevision: mergeUndone.data.revision,
+});
+assert.equal(mergeUndoSaved.ok, true, JSON.stringify(mergeUndoSaved));
+const reloadedUndone = await readMergeProject();
+assert(findResource(reloadedUndone, mergePkg.id, dupImg.id), "Undo must restore merged duplicate resource.");
+const undoneComp = findResource(reloadedUndone, mergePkg.id, holderComp.id).component;
+assert.equal(undoneComp.displayList.find((n) => n.id === "n_keep_pre").resource.resourceId, keeperImg.id, "Pre-existing keeper ref must remain intact after Undo.");
+assert.equal(undoneComp.displayList.find((n) => n.id === "n_dup_ref").resource.resourceId, dupImg.id, "Original duplicate ref must be restored.");
+assert.equal(undoneComp.displayList.find((n) => n.id === "n_dup_loader").url, `ui://${mergePkg.id}${dupImg.id}`);
+const undoneExcluded = findPackage(reloadedUndone, mergePkg.id).publish.excludedResourceIds;
+assert(undoneExcluded.includes(keeperImg.id) && undoneExcluded.includes(dupImg.id), "Both keeper and duplicate must be preserved in excludedResourceIds after Undo.");
+
+// Fail-closed guard: .fnt bitmap font glyph img= reference must block merge
+const fntBlockedProject = structuredClone(mergeProject);
+const fntBlockedPkg = findPackage(fntBlockedProject, mergePkg.id);
+fntBlockedPkg.resources.push({
+    kind: "font",
+    id: "p3_glyph_font",
+    name: "p3_glyph_font.fnt",
+    fileName: "p3_glyph_font.fnt",
+    path: "/p3-merge/",
+    exported: false,
+    favorite: false,
+    branch: "",
+    branchItemIds: [],
+    metadata: {},
+    sourceBytes: new TextEncoder().encode(`info creator=UIBuilder size=16\ncommon xadvance=16\nchar id=48 img=${dupImg.id} xoffset=0 yoffset=0 xadvance=16\n`),
+});
+const fntBlockedPrep = transactions.prepareMergeDuplicateResources(
+    fntBlockedProject,
+    { packageId: mergePkg.id, resourceId: keeperImg.id },
+    [{ packageId: mergePkg.id, resourceId: dupImg.id }],
+    (proj, sel) => uam.collectInboundResourceReferences(proj, sel),
+);
+assert.equal(fntBlockedPrep.ok, false);
+assert.equal(fntBlockedPrep.code, "unsupported_reference_retarget");
+
 console.log(JSON.stringify({
     ok: true,
     packageVersion,
@@ -401,5 +620,12 @@ console.log(JSON.stringify({
     },
     externalReferenceGuard: blockedPreparation.code,
     unavailableBytesGuard: unavailablePreparation.code,
+    duplicateMergeAndRetarget: {
+        queriedReferences: queriedDupRefs.data.totalMatched,
+        subsetRetargetUndo: true,
+        duplicateMergeSaveReloadUndo: true,
+        excludedCollisionPreserved: true,
+        bitmapGlyphBlocked: fntBlockedPrep.code,
+    },
     sourceUnchanged: true,
 }, null, 2));

@@ -55,6 +55,7 @@ export type DocumentAuthoringEvents = {
     showCanvasContextMenu(): void;
     emptyDoubleClick(): void;
     showGraphPointContextMenu(nodeId: string, pointIndex: number, anchor: fgui.GObject): void;
+    canvasTransformCommitted?(event: { kind: "position" | "size" | "rotation"; nodeId: string; values: string[] }): void;
     refreshPreview(): void;
 };
 
@@ -508,16 +509,40 @@ export class EditorDocumentAuthoring {
         return this.commitSingle(nodeId, () => this.applyInlineText(nodeId, text));
     }
 
-    private commitPositions(positions: RuntimePreviewNodePosition[]): Promise<boolean> {
-        return this.commitSelection(positions, (value) => value.nodeId, () => this.applyPositions(positions, "canvas drag"));
+    private async commitPositions(positions: RuntimePreviewNodePosition[]): Promise<boolean> {
+        const applied = await this.commitSelection(positions, (value) => value.nodeId, () => this.applyPositions(positions, "canvas drag"));
+        if (applied && positions.length === 1) {
+            this.events?.canvasTransformCommitted?.({
+                kind: "position",
+                nodeId: positions[0].nodeId,
+                values: [String(Math.round(positions[0].x)), String(Math.round(positions[0].y))],
+            });
+        }
+        return applied;
     }
 
-    private commitTransforms(transforms: RuntimePreviewNodeTransform[]): Promise<boolean> {
-        return this.commitSelection(transforms, (value) => value.nodeId, () => this.applyTransforms(transforms));
+    private async commitTransforms(transforms: RuntimePreviewNodeTransform[]): Promise<boolean> {
+        const applied = await this.commitSelection(transforms, (value) => value.nodeId, () => this.applyTransforms(transforms));
+        if (applied && transforms.length === 1) {
+            this.events?.canvasTransformCommitted?.({
+                kind: "size",
+                nodeId: transforms[0].nodeId,
+                values: [String(Math.round(transforms[0].width)), String(Math.round(transforms[0].height))],
+            });
+        }
+        return applied;
     }
 
-    private commitRotations(rotations: RuntimePreviewNodeRotation[]): Promise<boolean> {
-        return this.commitSelection(rotations, (value) => value.nodeId, () => this.applyRotations(rotations));
+    private async commitRotations(rotations: RuntimePreviewNodeRotation[]): Promise<boolean> {
+        const applied = await this.commitSelection(rotations, (value) => value.nodeId, () => this.applyRotations(rotations));
+        if (applied && rotations.length === 1) {
+            this.events?.canvasTransformCommitted?.({
+                kind: "rotation",
+                nodeId: rotations[0].nodeId,
+                values: [String(Math.round(rotations[0].rotation * 100) / 100)],
+            });
+        }
+        return applied;
     }
 
     private commitPivot(pivot: RuntimePreviewNodePivot): Promise<boolean> {

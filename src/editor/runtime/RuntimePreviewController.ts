@@ -276,6 +276,7 @@ export class RuntimePreviewController {
     private selectedNodeIds = new Set<string>();
     private bindings: RuntimePreviewBinding[] = [];
     private readonly previewObjects = new Map<string, fgui.GObject>();
+    private readonly previewObjectSignatures = new Map<string, string>();
     private readonly authoringProxyIds = new Set<string>();
     private editorHiddenNodeIds = new Set<string>();
     private scopedNodeIds: Set<string> | null = null;
@@ -337,6 +338,9 @@ export class RuntimePreviewController {
     ) {
         this.owner = owner;
         this.viewport = viewport;
+        if (this.owner.scrollPane) {
+            this.owner.scrollPane.mouseWheelEnabled = false;
+        }
         this.placeholder = placeholder;
         this.onSelectNode = onSelectNode;
         this.onRuntimePackageLoad = onRuntimePackageLoad;
@@ -605,6 +609,13 @@ export class RuntimePreviewController {
 
         this.bindSelectableObjects(root);
         this.synchronizeAuthoringObjects(component);
+        if (this.zoom === 1 && this.panX === 0 && this.panY === 0) {
+            const fitScale = this.computeFitScale(root);
+            if (fitScale < 0.999) {
+                this.zoom = fitScale;
+                this.emitViewChange();
+            }
+        }
         this.layout();
         this.updateSelectionFrame();
     }
@@ -617,12 +628,9 @@ export class RuntimePreviewController {
 
         const viewportWidth = Math.max(1, this.viewport.width);
         const viewportHeight = Math.max(1, this.viewport.height);
-        const holderWidth = Math.max(1, viewportWidth - PREVIEW_PADDING * 2);
-        const holderHeight = Math.max(1, viewportHeight - PREVIEW_PADDING * 2);
         const contentWidth = Math.max(1, root.width);
         const contentHeight = Math.max(1, root.height);
-        const baseScale = Math.min(1, holderWidth / contentWidth, holderHeight / contentHeight);
-        const scale = baseScale * this.zoom;
+        const scale = this.zoom;
         const width = contentWidth * scale;
         const height = contentHeight * scale;
         const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
@@ -777,6 +785,26 @@ export class RuntimePreviewController {
         this.emitViewChange();
     }
 
+    fitToViewport(): void {
+        const root = this.previewRoot;
+        this.zoom = root ? this.computeFitScale(root) : 1;
+        this.panX = 0;
+        this.panY = 0;
+        this.layout();
+        this.emitViewChange();
+    }
+
+    private computeFitScale(root: fgui.GComponent): number {
+        const viewportWidth = Math.max(1, this.viewport.width);
+        const viewportHeight = Math.max(1, this.viewport.height);
+        const holderWidth = Math.max(1, viewportWidth - PREVIEW_PADDING * 2);
+        const holderHeight = Math.max(1, viewportHeight - PREVIEW_PADDING * 2);
+        const contentWidth = Math.max(1, root.width);
+        const contentHeight = Math.max(1, root.height);
+        const raw = Math.min(1, holderWidth / contentWidth, holderHeight / contentHeight);
+        return Math.min(1, Math.max(MIN_CANVAS_ZOOM, Math.round(raw * 100) / 100));
+    }
+
     setViewState(zoom: number, panX: number, panY: number): void {
         this.zoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, Number.isFinite(zoom) ? zoom : 1));
         this.panX = Number.isFinite(panX) ? Math.round(panX) : 0;
@@ -928,13 +956,18 @@ export class RuntimePreviewController {
             if (this.authoringProxyIds.has(nodeId)) {
                 if (object.parent === root) root.removeChild(object, true);
                 this.previewObjects.delete(nodeId);
+                this.previewObjectSignatures.delete(nodeId);
                 this.authoringProxyIds.delete(nodeId);
             } else {
                 object.visible = false;
             }
         }
         for (const child of component.children) {
+            const nextSignature = this.getNodeVisualSignature(child);
             let object = this.findPreviewObjectById(child.id);
+            if (object && !this.previewObjectSignatures.has(child.id)) {
+                this.previewObjectSignatures.set(child.id, nextSignature);
+            }
             if (object && !this.isPreviewObjectCompatible(object, child)) {
                 this.runtimePublishRequired = true;
                 if (this.authoringProxyIds.has(child.id)) {
@@ -944,12 +977,14 @@ export class RuntimePreviewController {
                     object.visible = false;
                 }
                 this.previewObjects.delete(child.id);
+                this.previewObjectSignatures.delete(child.id);
                 object = null;
             }
             if (!object) {
                 object = this.createAuthoringProxy(child);
                 root.addChild(object);
                 this.previewObjects.set(child.id, object);
+                this.previewObjectSignatures.set(child.id, nextSignature);
                 this.authoringProxyIds.add(child.id);
                 this.runtimePublishRequired = true;
             }
@@ -970,6 +1005,7 @@ export class RuntimePreviewController {
             if (this.editorHiddenNodeIds.has(child.id)) object.visible = false;
         }
         this.applyProjectedDisplayListOrder(component);
+        this.applyComponentContainerVisuals(root, component);
         this.selectedNodeIds = new Set(
             [...this.selectedNodeIds].filter((nodeId) => presentNodeIds.has(nodeId)),
         );
@@ -979,26 +1015,110 @@ export class RuntimePreviewController {
         this.updateSelectionFrame();
     }
 
+    private getNodeVisualSignature(state: ProjectSnapshotDisplayNode): string {
+        return `${state.type}|${state.srcPackageId || ""}|${state.src || ""}`;
+    }
+
+    private applyComponentContainerVisuals(root: fgui.GComponent, component: ProjectSnapshotComponent): void {
+        if (typeof Laya === "undefined") return;
+        try {
+            if (component.overflow === 1 || component.overflow === 2) {
+                root.displayObject.scrollRect = new Laya.Rectangle(
+                    0,
+                    0,
+                    Math.max(1, component.width || root.width),
+                    Math.max(1, component.height || root.height),
+                );
+            } else if (root.displayObject.scrollRect) {
+                (root.displayObject as { scrollRect: Laya.Rectangle | null }).scrollRect = null;
+            }
+            if (component.mask) {
+                const maskObj = this.findPreviewObjectById(component.mask);
+                if (maskObj?.displayObject) {
+                    root.mask = maskObj.displayObject;
+                    if ("reversedMask" in root) root.reversedMask = Boolean(component.reversedMask);
+                }
+            } else if (root.mask) {
+                (root as { mask: Laya.Sprite | null }).mask = null;
+            }
+        } catch {
+            // Keep preview usable if runtime clipping/masking API differs in minimal harnesses.
+        }
+    }
+
     private isPreviewObjectCompatible(object: fgui.GObject, state: ProjectSnapshotDisplayNode): boolean {
-        const isText = state.type === "GTextField" || state.type === "GRichTextField" || state.type === "GTextInput";
-        if (isText) return object instanceof fgui.GTextField;
+        const storedSignature = this.previewObjectSignatures.get(state.id);
+        if (storedSignature && storedSignature !== this.getNodeVisualSignature(state)) {
+            return false;
+        }
+        if (state.type === "GTextInput") return object instanceof fgui.GTextInput;
+        if (state.type === "GRichTextField") return object instanceof fgui.GRichTextField;
+        if (state.type === "GTextField") {
+            return object instanceof fgui.GTextField
+                && !(object instanceof fgui.GRichTextField)
+                && !(object instanceof fgui.GTextInput);
+        }
         if (state.type === "GGraph") return object instanceof fgui.GGraph;
+        if (state.type === "GLoader") return object instanceof fgui.GLoader;
+        if (state.type === "GList" || state.type === "GTree") return object instanceof fgui.GList;
         if (this.authoringProxyIds.has(state.id)) {
             if (object instanceof fgui.GTextField) return false;
             return true;
         }
         if (state.type === "GImage") return object instanceof fgui.GImage;
         if (state.type === "GMovieClip") return object instanceof fgui.GMovieClip;
-        if (state.type === "GLoader") return object instanceof fgui.GLoader;
-        if (state.type === "GList" || state.type === "GTree") return object instanceof fgui.GList;
         if (state.type === "GGroup") return object instanceof fgui.GGroup;
         if (state.type === "GComponent") return object instanceof fgui.GComponent;
         return true;
     }
 
+    private tryCreateRuntimeResourceObject(state: ProjectSnapshotDisplayNode): fgui.GObject | null {
+        if (!state.src || typeof fgui.UIPackage?.getItemByURL !== "function") return null;
+        if (state.type !== "GImage" && state.type !== "GMovieClip" && state.type !== "GComponent") {
+            return null;
+        }
+        const ownerPkgId = this.previewPackageName
+            ? fgui.UIPackage.getByName(this.previewPackageName)?.id || ""
+            : "";
+        const targetPkgId = state.srcPackageId || ownerPkgId;
+        if (!targetPkgId) return null;
+        const url = `ui://${targetPkgId}${state.src}`;
+        try {
+            if (!fgui.UIPackage.getItemByURL(url)) return null;
+            const created = fgui.UIPackage.createObjectFromURL(url);
+            if (!created) return null;
+            (created as unknown as { _id?: string })._id = state.id;
+            return created;
+        } catch {
+            return null;
+        }
+    }
+
     private createAuthoringProxy(state: ProjectSnapshotDisplayNode): fgui.GObject {
-        const isText = Boolean(state.text) || state.type.toLowerCase().includes("text");
-        const object = isText ? new fgui.GTextField() : new fgui.GGraph();
+        const realObject = this.tryCreateRuntimeResourceObject(state);
+        if (realObject) {
+            realObject.name = state.name || state.id;
+            return realObject;
+        }
+        let object: fgui.GObject;
+        if (state.type === "GTextInput" && typeof fgui.GTextInput === "function") {
+            object = new fgui.GTextInput();
+        } else if (state.type === "GRichTextField" && typeof fgui.GRichTextField === "function") {
+            object = new fgui.GRichTextField();
+        } else if (state.type === "GTextField" || Boolean(state.text) || state.type.toLowerCase().includes("text")) {
+            object = new fgui.GTextField();
+        } else if (state.type === "GLoader" && typeof fgui.GLoader === "function") {
+            object = new fgui.GLoader();
+        } else if (state.type === "GLoader3D" && typeof fgui.GLoader3D === "function") {
+            object = new fgui.GLoader3D();
+        } else if (state.type === "GTree" && typeof fgui.GTree === "function") {
+            object = new fgui.GTree();
+        } else if (state.type === "GList" && typeof fgui.GList === "function") {
+            object = new fgui.GList();
+        } else {
+            object = new fgui.GGraph();
+        }
+        (object as unknown as { _id?: string })._id = state.id;
         object.name = `authoring:${state.name || state.id}`;
         if (object instanceof fgui.GTextField) {
             object.align = "center";
@@ -1084,6 +1204,12 @@ export class RuntimePreviewController {
         if (object instanceof fgui.GMovieClip || object instanceof fgui.GLoader) {
             if (override.frame !== undefined) object.frame = override.frame;
             if (override.playing !== undefined) object.playing = override.playing;
+        }
+        if (override.filterData !== undefined && typeof Laya !== "undefined" && typeof Laya.ColorFilter === "function") {
+            const values = override.filterData.split(",").map((value) => Number(value.trim()));
+            if (values.length === 4 && values.every(Number.isFinite)) {
+                object.filters = [new Laya.ColorFilter().adjustColor(values[0], values[1], values[2], values[3])];
+            }
         }
     }
 
@@ -1232,6 +1358,25 @@ export class RuntimePreviewController {
                 object.indent = list.indent;
                 object.clickToExpand = list.clickToExpand;
             }
+            if (
+                this.authoringProxyIds.has(state.id)
+                && list.listItems.length > 0
+                && typeof fgui.UIPackage?.getItemByURL === "function"
+            ) {
+                try {
+                    object.removeChildrenToPool();
+                    for (const item of list.listItems) {
+                        const itemUrl = item.url || list.defaultItem || "";
+                        if (!itemUrl || !fgui.UIPackage.getItemByURL(itemUrl)) continue;
+                        const childObj = object.addItemFromPool(itemUrl);
+                        if (!childObj) continue;
+                        if (item.title !== undefined && item.title !== null) childObj.text = item.title;
+                        if (item.icon !== undefined && item.icon !== null) childObj.icon = item.icon;
+                    }
+                } catch {
+                    // Authoring proxy creation already marks publish-required; keep preview resilient.
+                }
+            }
         } else if (object instanceof fgui.GTextField) {
             if (snapshotState.font !== undefined) {
                 try {
@@ -1334,6 +1479,7 @@ export class RuntimePreviewController {
         }
         this.bindings = [];
         this.previewObjects.clear();
+        this.previewObjectSignatures.clear();
         this.authoringProxyIds.clear();
         this.publishedRuntimeNodeOrder = [];
         this.runtimePublishRequired = false;
@@ -1467,11 +1613,7 @@ export class RuntimePreviewController {
         this.onSelectNode(nodeIds, node.id);
         const effectiveNodeIds = [...this.selectedNodeIds];
         if (!this.onMoveNode || effectiveNodeIds.length === 0) return;
-        if (
-            this.previewTransitionOverridesComponentId === component.id
-            && this.previewTransitionOverrides
-            && effectiveNodeIds.some((id) => this.previewTransitionOverrides?.has(id))
-        ) {
+        if (this.hasActivePreviewOverride(component.id, effectiveNodeIds, "position")) {
             return;
         }
 
@@ -1548,13 +1690,10 @@ export class RuntimePreviewController {
 
             const viewportWidth = Math.max(1, this.viewport.width);
             const viewportHeight = Math.max(1, this.viewport.height);
-            const holderWidth = Math.max(1, viewportWidth - PREVIEW_PADDING * 2);
-            const holderHeight = Math.max(1, viewportHeight - PREVIEW_PADDING * 2);
             const contentWidth = Math.max(1, root.width);
             const contentHeight = Math.max(1, root.height);
-            const baseScale = Math.min(1, holderWidth / contentWidth, holderHeight / contentHeight);
-            const oldScale = baseScale * oldZoom;
-            const newScale = baseScale * nextZoom;
+            const oldScale = oldZoom;
+            const newScale = nextZoom;
             const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
             const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
             const cursorOwner = this.owner.globalToLocal(event.stageX, event.stageY);
@@ -1591,6 +1730,7 @@ export class RuntimePreviewController {
             || event.button !== 0
             || this.selectedNodeIds.size === 0
             || this.hasLockedSelection()
+            || (component && this.hasActivePreviewOverride(component.id, [...this.selectedNodeIds], "size"))
         ) {
             return;
         }
@@ -1659,6 +1799,7 @@ export class RuntimePreviewController {
             || event.button !== 0
             || this.selectedNodeIds.size === 0
             || this.hasLockedSelection()
+            || (this.projectedComponent && this.hasActivePreviewOverride(this.projectedComponent.id, [...this.selectedNodeIds], "rotation"))
         ) {
             return;
         }
@@ -2712,6 +2853,30 @@ export class RuntimePreviewController {
 
     private isNodeInInteractionScope(nodeId: string): boolean {
         return !this.scopedNodeIds || this.scopedNodeIds.has(nodeId);
+    }
+
+    private hasActivePreviewOverride(
+        componentId: string,
+        nodeIds: string[],
+        channel: "position" | "size" | "rotation",
+    ): boolean {
+        if (
+            this.previewTransitionOverridesComponentId === componentId
+            && this.previewTransitionOverrides
+            && nodeIds.some((id) => this.previewTransitionOverrides?.has(id))
+        ) {
+            return true;
+        }
+        if (this.previewGearOverridesComponentId === componentId && this.previewGearOverrides) {
+            return nodeIds.some((id) => {
+                const ov = this.previewGearOverrides?.get(id);
+                if (!ov) return false;
+                if (channel === "position") return ov.x !== undefined || ov.y !== undefined;
+                if (channel === "size") return ov.width !== undefined || ov.height !== undefined || ov.scaleX !== undefined || ov.scaleY !== undefined;
+                return ov.rotation !== undefined;
+            });
+        }
+        return false;
     }
 
     private getObjectVisualLocalRect(

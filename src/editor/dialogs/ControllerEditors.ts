@@ -172,7 +172,7 @@ function showControllerActionEditor(
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     content.setSize(640, 274);
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${actionIndex === null ? "Add" : "Edit"} controller action`;
+    if (frame) frame.asLabel.title = `${actionIndex === null ? "添加" : "编辑"}控制器动作`;
     const hint = content.getChild("n2").asTextField;
     hint.setXY(16, 34);
     hint.setSize(608, 18);
@@ -540,7 +540,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         ) as ControllerEditorModel | null
         : null;
     if (!selector || !model || !Array.isArray(model.pages) || model.pages.length === 0) {
-        options.setStatus("Controller editor unavailable: choose a controller with at least one page.");
+        options.setStatus("控制器编辑器不可用：请选择至少包含一个页面的控制器。");
         return;
     }
     model.alias = String(model.alias || "");
@@ -557,9 +557,11 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     const content = fgui.UIPackage.createObject("Builder", "ControllerEditDialog").asCom;
     dialog.contentPane = content;
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `Controller ${controllerName}`;
-    content.getChild("name").asComboBox.text = controllerName;
-    content.getChild("name").enabled = false;
+    if (frame) frame.asLabel.title = `控制器 · ${controllerName}`;
+    const nameField = content.getChild("name").asComboBox;
+    nameField.text = controllerName;
+    nameField.enabled = false;
+    nameField.tooltips = "当前版本暂不支持直接重命名控制器，请通过“复制当前控制器”新建名称";
     content.getChild("autoRadioGroupDepth").asButton.selected = model.autoRadioGroupDepth;
     const aliasInput = content.getChild("alias").asCom.getChild("title").asTextInput;
     aliasInput.editable = true;
@@ -576,10 +578,10 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         const child = content.getChild(childName);
         if (child) child.visible = true;
     }
-    content.getChild("n39").text = "Alias";
-    content.getChild("n115").text = "Home";
+    content.getChild("n39").text = "别名";
+    content.getChild("n115").text = "首页";
     const homePageType = content.getChild("homePageType").asComboBox;
-    homePageType.items = ["First page", "Specific page", "Match branch name", "Match variable name"];
+    homePageType.items = ["首页（第一页）", "指定页面", "匹配分支名称", "匹配变量名称"];
     homePageType.values = ["default", "specific", "branch", "variable"];
     homePageType.selectedIndex = Math.max(0, homePageType.values.indexOf(model.homePageType));
     const specificHomePage = content.getChild("homePage").asLabel;
@@ -590,7 +592,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     let specificHomePageMenu: fgui.PopupMenu | null = null;
     const renderSpecificHomePage = (): void => {
         const page = model.pages.find((candidate) => candidate.id === specificHomePageId);
-        specificHomePage.title = page?.name || page?.id || "Select page";
+        specificHomePage.title = page?.name || page?.id || "选择页面";
     };
     specificHomePage.onClick(options.eventOwner, () => {
         disposePopupMenu(specificHomePageMenu);
@@ -618,7 +620,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         const items = [...values];
         if (type === model.homePageType && model.homePage && !values.includes(model.homePage)) {
             values.push(model.homePage);
-            items.push(`Current: ${model.homePage}`);
+            items.push(`当前：${model.homePage}`);
         }
         variableHomePage.items = items;
         variableHomePage.values = values;
@@ -632,7 +634,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     const hint = addInspectorLine(
         content,
         "desktopControllerEditorBoundary",
-        "Pages and actions save as one updateController transaction.",
+        "页面与动作修改将作为单条控制器更新事务原子提交。",
         410,
         62,
         392,
@@ -742,7 +744,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     const editActionButton = createInspectorButton(
         content,
         "editControllerAction",
-        "Edit",
+        "编辑",
         552,
         94,
         52,
@@ -752,7 +754,7 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
         ? pageIds.map((pageId) => (
             model.pages.find((page) => page.id === pageId)?.name || pageId
         )).join(", ")
-        : "Any";
+        : "任意";
     const updateActionButtons = (): void => {
         const selected = selectedActionIndex >= 0 && selectedActionIndex < model.actions.length;
         setActionEnabled(editActionButton, selected);
@@ -926,5 +928,5 @@ export function showControllerEditor(options: ControllerEditorContext, controlle
     dialog.centerOn(fgui.GRoot.inst, true);
     options.setControllerDialog(dialog);
     options.setDebugAttribute("data-fairy-editor-controller-editor", controllerName);
-    options.setStatus(`Editing controller ${controllerName} pages and actions.`);
+    options.setStatus(`正在编辑控制器“${controllerName}”的页面与动作。`);
 }

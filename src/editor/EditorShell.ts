@@ -173,6 +173,7 @@ export class EditorShell {
     private readonly workspaceLifecycle: EditorWorkspaceLifecycle;
     private readonly unbindWorkspaceLifecycle: () => void;
     private actionMenu: fgui.PopupMenu | null = null;
+    private activeMenuAnchor: fgui.GObject | null = null;
     private readonly actionUnbinders: Array<() => void> = [];
     private editorPreferences: EditorPreferences = createDefaultEditorPreferences();
     private readonly desktopLayout: DesktopLayoutController;
@@ -188,6 +189,7 @@ export class EditorShell {
     private readonly editorMenus: EditorMenuController;
     private hierarchyKeyboardActive = false;
     private libraryKeyboardActive = false;
+    private transitionListKeyboardActive = false;
     private readonly treeInteraction: EditorProjectExplorer["treeInteraction"];
     private desktopSnapEnabled = false;
     private canvasSettings: RuntimePreviewCanvasSettings = {
@@ -203,6 +205,7 @@ export class EditorShell {
     private desktopObjectTool: PrimitiveDisplayNodeKind | null = null;
     private activeBranch = "";
     private activeLanguagePath = "";
+    private toolbarCompacted = false;
     private consoleEntries: DesktopConsoleEntry[] = [];
     private disposed = false;
 
@@ -282,6 +285,11 @@ export class EditorShell {
             showGraphPointContextMenu: (nodeId, pointIndex, anchor) => (
                 this.showGraphPointContextMenu(nodeId, pointIndex, anchor)
             ),
+            canvasTransformCommitted: (event) => {
+                if (this.controllerTimeline.isTimelineRecording()) {
+                    void this.controllerTimeline.recordCanvasKeyframe(event.kind, event.nodeId, event.values);
+                }
+            },
             refreshPreview: () => this.populatePreviewFromSnapshot(),
         });
         this.holder = chrome.holder;
@@ -355,6 +363,9 @@ export class EditorShell {
                     this.saveDesktopLayoutState();
                 }
                 this.inspectorPanelMode = "reference";
+            },
+            replaceResourceReferences: (from, to, options) => {
+                this.resourceAuthoring.replaceResourceReferences(from, to, options);
             },
             setTransientStatus: (message) => this.setTransientStatus(message),
         });
@@ -461,6 +472,7 @@ export class EditorShell {
                 leftDockVisible: this.leftDockVisible,
                 inspectorDockVisible: this.desktopLayout.inspectorDockVisible,
                 consoleVisible: this.consoleVisible,
+                hasLoadedProject: Boolean(this.projectSnapshot),
                 documentCount: this.documentAuthoring.count,
                 hasActiveDocument: Boolean(this.getActiveDocumentTab()),
                 hasReferencedComponent: Boolean(this.getReferencedComponentTab()),
@@ -555,6 +567,9 @@ export class EditorShell {
         Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
         Laya.stage.on(Laya.Event.KEY_DOWN, this, this.onStageKeyDown);
         Laya.stage.on(Laya.Event.KEY_UP, this, this.onStageKeyUp);
+        if (typeof window !== "undefined") {
+            window.addEventListener("resize", this.onBrowserWindowResize);
+        }
         this.setStatus("正在加载项目快照…");
     }
 
@@ -566,6 +581,9 @@ export class EditorShell {
         Laya.stage.off(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
         Laya.stage.off(Laya.Event.KEY_DOWN, this, this.onStageKeyDown);
         Laya.stage.off(Laya.Event.KEY_UP, this, this.onStageKeyUp);
+        if (typeof window !== "undefined") {
+            window.removeEventListener("resize", this.onBrowserWindowResize);
+        }
         this.unbindProjectSnapshot();
         this.unbindLiveProjectSnapshot();
         this.unbindDocumentAuthoring();
@@ -842,6 +860,7 @@ export class EditorShell {
             item.title = itemDef.title;
             item.data = itemDef.action;
             this.listenClick(item, this.onMenuItemClick, [item]);
+            this.listenEvent(item, Laya.Event.ROLL_OVER, this.onMenuItemHover, [item]);
         }
     }
 
@@ -898,6 +917,16 @@ export class EditorShell {
         if (publishDesc) publishDesc.visible = false;
         this.toolbar.getChild("tbPublishSettings").visible = false;
         this.toolbar.getChild("tbTest").visible = true;
+        if (!this.toolbarCompacted && publishDesc) {
+            this.toolbarCompacted = true;
+            for (const childName of [
+                "tbPublishSettings", "n81", "tbTest", "tbStopTest", "tbReload",
+                "n125", "tbCanvas", "viewScale", "n101", "tbBranch", "branches", "tbLang", "lang",
+            ]) {
+                const child = this.toolbar.getChild(childName);
+                if (child) child.x = Math.max(0, child.x - 30);
+            }
+        }
     }
 
     private populateFallbackDocument(): void {
@@ -925,7 +954,7 @@ export class EditorShell {
         if (invalidation === "refresh-runtime-preview") {
             this.populatePreviewFromSnapshot();
         } else {
-            this.panels.preview.getChild("desc").text = "Authoring model changed; publish/import a matching runtime package to refresh preview.";
+            this.panels.preview.getChild("desc").text = "模型已更改，发布或导入匹配的运行时包后即可刷新预览。";
         }
         this.projectExplorer.populateHierarchy();
         this.populateInspectorFromSnapshot();
@@ -1468,8 +1497,10 @@ export class EditorShell {
         const combo = this.toolbar.getChild("viewScale").asComboBox;
         const index = combo.values.indexOf(String(zoom));
         if (index >= 0) {
-            if (combo.selectedIndex !== index) combo.selectedIndex = index;
+            combo.selectedIndex = index;
+            combo.text = combo.items[index] || `${Math.round(zoom * 100)}%`;
         } else {
+            combo.selectedIndex = -1;
             combo.text = `${Math.round(zoom * 100)}%`;
         }
     }
@@ -1698,7 +1729,24 @@ export class EditorShell {
         this.actionUnbinders.push(() => { target.off(type, this, listener); });
     }
 
+    private readonly onBrowserWindowResize = (): void => {
+        if (this.disposed || typeof window === "undefined") return;
+        const width = Math.max(1, Math.round(window.innerWidth));
+        const height = Math.max(1, Math.round(window.innerHeight));
+        const ratio = Math.max(1, Number(Laya.Browser?.pixelRatio || window.devicePixelRatio || 1));
+        if (typeof Laya.stage?.setScreenSize === "function") {
+            Laya.stage.setScreenSize(Math.round(width * ratio), Math.round(height * ratio));
+        }
+        if (typeof fgui.GRoot?.inst?.setSize === "function" && Laya.stage.width > 0 && Laya.stage.height > 0) {
+            fgui.GRoot.inst.setSize(Laya.stage.width, Laya.stage.height);
+        }
+        this.layout();
+    };
+
     private onStageResize(): void {
+        if (typeof fgui.GRoot?.inst?.setSize === "function" && Laya.stage.width > 0 && Laya.stage.height > 0) {
+            fgui.GRoot.inst.setSize(Laya.stage.width, Laya.stage.height);
+        }
         this.layout();
     }
 
@@ -1717,6 +1765,9 @@ export class EditorShell {
         );
         const timelineKeyboardActive = Boolean(
             object && (object === this.timelineView || this.timelineView.isAncestorOf(object)),
+        );
+        this.transitionListKeyboardActive = Boolean(
+            object && (object === this.transitionListView || this.transitionListView.isAncestorOf(object)),
         );
         this.controllerTimeline.setKeyboardActive(timelineKeyboardActive);
         this.setDebugAttribute(
@@ -1740,6 +1791,12 @@ export class EditorShell {
         }
         if (fgui.GRoot.inst.focus instanceof fgui.GTextInput) return;
         if (fgui.GRoot.inst.hasModalWindow) return;
+        if (event.key === "F9" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+            event.preventDefault();
+            this.runEditorAction("publish");
+            return;
+        }
+        if (this.handleTransitionListKey(event)) return;
         if (this.handleLibraryKey(event)) return;
         if (this.handleHierarchyKey(event)) return;
 
@@ -1805,6 +1862,21 @@ export class EditorShell {
         return false;
     }
 
+    private handleTransitionListKey(event: Laya.Event): boolean {
+        if (!this.transitionListKeyboardActive || event.ctrlKey || event.metaKey || event.altKey) return false;
+        if (event.key === "F2") {
+            event.preventDefault();
+            void this.controllerTimeline.renameSelectedTransition();
+            return true;
+        }
+        if (event.key === "Delete") {
+            event.preventDefault();
+            this.controllerTimeline.removeSelectedTransition();
+            return true;
+        }
+        return false;
+    }
+
     private handleHierarchyKey(event: Laya.Event): boolean {
         if (!this.hierarchyKeyboardActive || event.ctrlKey || event.metaKey || event.altKey) return false;
         if (event.key === "F2") {
@@ -1817,12 +1889,12 @@ export class EditorShell {
             this.projectExplorer.clearHierarchySearch();
             return true;
         }
-        if (event.key === "Backspace") {
+        if (event.key === "Backspace" && this.projectExplorer.hierarchyQuery) {
             event.preventDefault();
             this.projectExplorer.setHierarchySearchQuery(this.projectExplorer.hierarchyQuery.slice(0, -1));
             return true;
         }
-        if (event.key.length !== 1) return false;
+        if (event.key.length !== 1 || event.key === " ") return false;
         event.preventDefault();
         this.projectExplorer.setHierarchySearchQuery(this.projectExplorer.hierarchyQuery + event.key.toLocaleLowerCase());
         return true;
@@ -1873,9 +1945,22 @@ export class EditorShell {
             this.setStatus(`测试视口缩放：${Math.round(this.publishedTest.getZoom() * 100)}%。`);
             return;
         }
+        if (this.controllerTimeline.isTimelineFocused() && !event.altKey && !event.shiftKey) {
+            if (key === "c") {
+                event.preventDefault();
+                this.controllerTimeline.copySelectedTimelineItem();
+                return;
+            }
+            if (key === "v") {
+                event.preventDefault();
+                void this.controllerTimeline.pasteTimelineItemAtPlayhead();
+                return;
+            }
+        }
         if (canvasFocused && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
             event.preventDefault();
-            if (key === "0" || key === "1") this.runtimePreview.resetView();
+            if (key === "0") this.runtimePreview.fitToViewport();
+            else if (key === "1") this.runtimePreview.resetView();
             else this.runtimePreview.adjustZoom(key === "-" ? 0.8 : 1.25);
             const view = this.runtimePreview.getViewState();
             this.setStatus(`画布缩放 ${Math.round(view.zoom * 100)}%（平移 ${view.panX},${view.panY}）。`);
@@ -1888,13 +1973,16 @@ export class EditorShell {
     private handleTimelineKey(event: Laya.Event): boolean {
         if (!this.controllerTimeline.isTimelineFocused()) return false;
         if (event.key === "Insert") void this.controllerTimeline.duplicateSelectedTimelineItem();
+        else if (event.key === " " || event.key === "Space") this.controllerTimeline.toggleTimelinePlayback();
+        else if (event.key === "Enter") this.controllerTimeline.showSelectedTimelineItemEditor();
+        else if (event.key === "Delete") void this.controllerTimeline.removeSelectedTimelineItem();
         else return false;
         event.preventDefault();
         return true;
     }
 
     private handleCanvasKey(event: Laya.Event): void {
-        if (event.altKey || !this.runtimePreview.hasCanvasFocus()) return;
+        if (event.altKey || (!this.runtimePreview.hasCanvasFocus() && !this.hierarchyKeyboardActive)) return;
         const nudge = getDesktopCanvasNudge(event.key, event.shiftKey);
         if (!nudge) return;
 
@@ -1959,9 +2047,19 @@ export class EditorShell {
         return true;
     }
 
+    private onMenuItemHover(item: fgui.GButton): void {
+        if (!this.actionMenu || !this.activeMenuAnchor || this.activeMenuAnchor === item) return;
+        if (!this.actionMenu.contentPane?.displayObject?.displayedInStage) return;
+        const action = item.data as ShellAction;
+        if (this.startScene.visible && (action === "menu:edit" || action === "menu:resource" || action === "menu:tools")) {
+            return;
+        }
+        this.onMenuItemClick(item);
+    }
+
     private onMenuItemClick(item: fgui.GButton): void {
         const action = item.data as ShellAction;
-        if (this.startScene.visible && (action === "menu:edit" || action === "menu:resource")) {
+        if (this.startScene.visible && (action === "menu:edit" || action === "menu:resource" || action === "menu:tools")) {
             this.menuBar.getChild("list").asList.selectedIndex = -1;
             this.setTransientStatus("请先在开始页打开或导入一个工作区。");
             return;
@@ -2022,13 +2120,22 @@ export class EditorShell {
             case "timelineDuplicate": void this.controllerTimeline.duplicateSelectedTimelineItem(); return;
             case "timelineEdit": this.controllerTimeline.showSelectedTimelineItemEditor(); return;
             case "timelineRemove": void this.controllerTimeline.removeSelectedTimelineItem(); return;
-            case "workspace": this.showEditorWorkspace(); this.setTransientStatus("已打开编辑工作区。"); return;
+            case "workspace":
+                if (!this.projectSnapshot) {
+                    this.setTransientStatus("当前尚未加载项目，请先在开始页创建或导入工作区。");
+                    return;
+                }
+                this.showEditorWorkspace();
+                this.setTransientStatus("已打开编辑工作区。");
+                return;
             case "startScene": this.showStartScene(); return;
             case "toggleHierarchy": this.projectExplorer.toggleHierarchyExpansion(); return;
             case "search": this.projectExplorer.showProjectSearch(); return;
             case "showLibrary": this.projectExplorer.showLibraryPanel(); return;
             case "showFavorites": this.projectExplorer.showFavoritesPanel(); return;
             case "showTransitions": this.controllerTimeline.showTransitionList(); return;
+            case "showReferences": this.projectExplorer.showProjectReferencesForCurrentSelection(); return;
+            case "resetLayout": this.resetDesktopLayout(); return;
             case "toggleLeftDock": this.toggleDesktopDock("left"); return;
             case "toggleInspectorDock": this.toggleDesktopDock("inspector"); return;
             case "toggleTimeline": this.toggleTimeline(); return;
@@ -2067,7 +2174,7 @@ export class EditorShell {
             return;
         }
 
-        this.setTransientStatus(`Start scene link ignored: ${link}.`);
+        this.setTransientStatus(`已忽略未识别的开始页链接：${link}。`);
     }
 
     private onStartSceneRecentWorkspaceClick(itemObject: fgui.GObject): void {
@@ -2147,6 +2254,7 @@ export class EditorShell {
     }
 
     private showActionMenu(menu: fgui.PopupMenu, anchor: fgui.GObject | null, name: string, status: string): void {
+        this.activeMenuAnchor = anchor;
         menu.contentPane.setSize(248, menu.contentPane.height);
         menu.contentPane.off(Laya.Event.UNDISPLAY, this, this.onActionMenuClosed);
         menu.contentPane.on(Laya.Event.UNDISPLAY, this, this.onActionMenuClosed);
@@ -2157,6 +2265,7 @@ export class EditorShell {
     }
 
     private onActionMenuClosed(): void {
+        this.activeMenuAnchor = null;
         this.menuBar.getChild("list").asList.selectedIndex = -1;
     }
 
@@ -2449,12 +2558,24 @@ export class EditorShell {
         this.setTransientStatus(`已显示资源属性：${resource.name || resource.id}。`);
     }
 
+    private syncMenuBarStartSceneState(): void {
+        const menuList = this.menuBar.getChild("list").asList;
+        const onStartScene = this.startScene.visible;
+        for (let index = 0; index < menuList.numChildren; index += 1) {
+            const item = menuList.getChildAt(index).asButton;
+            const action = item.data as ShellAction | undefined;
+            const workspaceOnly = action === "menu:edit" || action === "menu:resource" || action === "menu:tools";
+            item.grayed = onStartScene && workspaceOnly;
+        }
+    }
+
     private showStartScene(): void {
         this.populateStartSceneRecentWorkspaces();
         this.startScene.getChild("n4").visible = this.chrome.hasAction("workspace:importProject");
         this.startScene.getChild("n5").visible = this.chrome.hasAction("workspace:importProjectDirectory");
         this.mainView.getController("start").selectedIndex = 1;
         this.startScene.visible = true;
+        this.syncMenuBarStartSceneState();
         this.layout();
         this.setTransientStatus("已打开开始页。");
     }
@@ -2477,6 +2598,7 @@ export class EditorShell {
     private showEditorWorkspace(): void {
         this.mainView.getController("start").selectedIndex = 0;
         this.startScene.visible = false;
+        this.syncMenuBarStartSceneState();
         this.layout();
     }
 
@@ -2871,9 +2993,15 @@ export class EditorShell {
     private setTransientStatus(message: string): void {
         if (this.disposed) return;
         const session = this.commandAdapter.getSessionState();
-        const saveState = session.dirty ? "未保存" : "已保存";
-        this.statusLine.title = `[color=${session.dirty ? "#e4b85f" : "#8ccf7e"}]${saveState}[/color] ${message}`;
-        this.statusLine.tooltips = session.dirty ? "当前工作区有未保存的更改。" : "当前工作区已保存。";
+        const saving = this.chrome.isSaving();
+        const saveState = saving ? "保存中…" : session.dirty ? "未保存" : "已保存";
+        const badgeColor = saving ? "#57d6ff" : session.dirty ? "#e4b85f" : "#8ccf7e";
+        this.statusLine.title = `[color=${badgeColor}]${saveState}[/color] ${message}`;
+        this.statusLine.tooltips = saving
+            ? "正在保存浏览器工作区…"
+            : session.dirty
+                ? "当前工作区有未保存的更改。"
+                : "当前工作区已保存。";
         this.setDebugAttribute("data-fairy-editor-session-mode", session.adapterMode);
         this.setDebugAttribute("data-fairy-editor-dirty", String(session.dirty));
         this.setDebugAttribute("data-fairy-editor-status", message);
@@ -2931,14 +3059,14 @@ export class EditorShell {
                 || state.revision !== this.commandAdapter.getRevision()
             ) {
                 this.setStatus(
-                    "Project refresh blocked: reconnect the browser live session before refreshing.",
+                    "项目刷新已阻断：请先重新连接浏览器实时会话后再刷新。",
                     "error",
                 );
                 return;
             }
             this.applyLiveProjectSnapshot(snapshot);
             this.setStatus(
-                "Project refreshed.",
+                "项目快照已刷新。",
             );
         });
     }

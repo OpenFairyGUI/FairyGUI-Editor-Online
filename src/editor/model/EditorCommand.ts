@@ -532,6 +532,42 @@ export interface SetImageResourcePropsOperation {
     props: ImageResourceEditableProps;
 }
 
+export interface MovieClipResourcePropsUpdate {
+    textureSetMode?: string;
+    smoothing?: boolean;
+}
+
+export interface SetMovieClipResourcePropsOperation {
+    opId: string;
+    kind: "setMovieClipResourceProps";
+    selector: EditorResourceSelector;
+    props: MovieClipResourcePropsUpdate;
+}
+
+export type FontResourceRenderMode = "" | "smooth" | "smooth_hinted" | "raster_hinted" | "sdfaa";
+
+export interface FontResourcePropsUpdate {
+    textureId?: string;
+    renderMode?: FontResourceRenderMode;
+    samplePointSize?: number;
+}
+
+export interface SetFontResourcePropsOperation {
+    opId: string;
+    kind: "setFontResourceProps";
+    selector: EditorResourceSelector;
+    props: FontResourcePropsUpdate;
+}
+
+export interface RetargetResourceReferencesOperation {
+    opId: string;
+    kind: "retargetResourceReferences";
+    from: EditorResourceSelector;
+    to: EditorResourceSelector;
+    paths?: string[];
+    expectedReferenceCount?: number;
+}
+
 export interface ReplaceResourceBytesOperation {
     opId: string;
     kind: "replaceResourceBytes";
@@ -740,6 +776,9 @@ export type EditorCommandOperation =
     | RemoveResourceFolderOperation
     | AddResourceOperation
     | SetImageResourcePropsOperation
+    | SetMovieClipResourcePropsOperation
+    | SetFontResourcePropsOperation
+    | RetargetResourceReferencesOperation
     | ReplaceResourceBytesOperation
     | UpdateProjectSettingsOperation
     | UpdatePackageSettingsOperation

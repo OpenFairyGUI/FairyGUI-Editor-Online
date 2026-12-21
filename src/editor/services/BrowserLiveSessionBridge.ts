@@ -1,4 +1,10 @@
-import type { EditorCommandDiagnostic, EditorCommandOperation } from "../model/EditorCommand";
+import type {
+    EditorCommandDiagnostic,
+    EditorCommandOperation,
+    EditorResourceSelector,
+} from "../model/EditorCommand";
+import type { InboundResourceReferencesSnapshot } from "../commands/ResourceRetargetTransactions";
+import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import { cloneJson } from "../commands/AuthoringTransactionSupport";
 import type {
     BrowserSaveTarget,
@@ -37,12 +43,56 @@ const RUNTIME_UAM_BASELINE_FALLBACK_URL = "assets/resources/editor/runtime/uam-b
 const RUNTIME_BACKEND_BUNDLE_FALLBACK_URL = "assets/resources/editor/runtime/openfairygui-backend-browser.js";
 
 interface BrowserBackendModule {
-    BackendRuntime: new (options?: { fileSystem?: unknown }) => BrowserBackendRuntime;
+    BackendRuntime: new (options?: {
+        fileSystem?: unknown;
+        componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+    }) => BrowserBackendRuntime;
     createBackendStorageFileSystem?: (storage: BrowserProjectStorageAdapter) => unknown;
     ProjectReader?: new (fileSystem: unknown) => { read(projectPath: string, options?: { includeBinaryData?: boolean; hydrateResourceBytes?: boolean }): Promise<unknown> };
     liftDocumentToUamProject?: (doc: unknown) => unknown;
-    applyUamTransaction?: (project: unknown, operations: EditorCommandOperation[]) => unknown;
-    applyUamTransactionAsync?: (project: unknown, operations: EditorCommandOperation[]) => Promise<unknown>;
+    applyUamTransaction?: (
+        project: unknown,
+        operations: EditorCommandOperation[],
+        options?: { componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[] },
+    ) => unknown;
+    applyUamTransactionAsync?: (
+        project: unknown,
+        operations: EditorCommandOperation[],
+        options?: { componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[] },
+    ) => Promise<unknown>;
+    createComponentExtensionRegistry?: (
+        definitions: readonly BrowserPluginComponentExtensionDefinition[],
+    ) => unknown;
+    validateUamComponentExtensions?: (
+        project: unknown,
+        registry: unknown,
+    ) => Array<{
+        code: string;
+        path: string;
+        message: string;
+        extensionId?: string;
+        packageId?: string;
+        resourceId?: string;
+        nodeId?: string;
+    }>;
+    collectInboundResourceReferences?: (
+        project: unknown,
+        selector: EditorResourceSelector,
+    ) => InboundResourceReferencesSnapshot;
+    planResourceReferenceRetarget?: (
+        project: unknown,
+        input: {
+            from: EditorResourceSelector;
+            to: EditorResourceSelector;
+            paths?: readonly string[];
+        },
+    ) => {
+        from: EditorResourceSelector;
+        to: EditorResourceSelector;
+        references: InboundResourceReferencesSnapshot["references"];
+        missingPaths: string[];
+        uninspectedBitmapFonts: EditorResourceSelector[];
+    };
     publishBrowser?: (options: {
         document: unknown;
         sourceFileSystem: unknown;
@@ -51,6 +101,7 @@ interface BrowserBackendModule {
         output: string;
         packages?: string[];
         branch?: string;
+        componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
     }) => Promise<{
         success: boolean;
         files: Array<{ path: string; size: number }>;
@@ -103,6 +154,23 @@ interface BrowserBackendRuntime {
         ok: boolean;
         error?: BrowserBackendError;
     }>;
+    queryResourceReferences?(input: {
+        sessionId: string;
+        selector: EditorResourceSelector;
+        limit?: number;
+    }): {
+        ok: boolean;
+        data?: {
+            sessionId: string;
+            revision: number;
+            target: EditorResourceSelector;
+            totalMatched: number;
+            truncated: boolean;
+            references: InboundResourceReferencesSnapshot["references"];
+            uninspectedBitmapFonts: EditorResourceSelector[];
+        };
+        error?: BrowserBackendError;
+    };
 }
 
 interface BrowserBackendOpenProjectResult {
@@ -243,6 +311,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     private workingProject: unknown | null = null;
     private currentProjectSnapshot: EditorProjectSnapshot | null = null;
     private lastSaveTarget: BrowserSaveTarget | null = null;
+    private componentExtensions: BrowserPluginComponentExtensionDefinition[] = [];
     private lifecycleGeneration = 0;
     private acceptingOperations = true;
     private readonly inFlightOperations = new Set<Promise<void>>();
@@ -287,6 +356,77 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
 
     getWorkingProject(): unknown | null {
         return this.workingProject ? cloneJson(this.workingProject) : null;
+    }
+
+    getComponentExtensions(): BrowserPluginComponentExtensionDefinition[] {
+        return this.componentExtensions.map((ext) => ({ ...ext }));
+    }
+
+    setComponentExtensions(extensions: readonly BrowserPluginComponentExtensionDefinition[]): boolean {
+        const normalized = extensions.map((ext) => ({
+            id: ext.id,
+            displayName: ext.displayName,
+            baseExtensionType: ext.baseExtensionType,
+        }));
+        const changed = JSON.stringify(this.componentExtensions) !== JSON.stringify(normalized);
+        this.componentExtensions = normalized;
+        return changed;
+    }
+
+    private getComponentExtensionsOption(): {
+        componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+    } {
+        return this.componentExtensions.length > 0
+            ? { componentExtensions: this.getComponentExtensions() }
+            : {};
+    }
+
+    queryResourceReferences(
+        selector: EditorResourceSelector,
+        limit = 2000,
+    ): InboundResourceReferencesSnapshot | null {
+        if (this.runtime?.queryResourceReferences && this.sessionId) {
+            const result = this.runtime.queryResourceReferences({
+                sessionId: this.sessionId,
+                selector,
+                limit,
+            });
+            if (result.ok && result.data) {
+                return {
+                    target: cloneJson(result.data.target),
+                    references: cloneJson(result.data.references),
+                    uninspectedBitmapFonts: cloneJson(result.data.uninspectedBitmapFonts),
+                    totalMatched: result.data.totalMatched,
+                    truncated: result.data.truncated,
+                };
+            }
+        }
+        if (this.workingProject && this.backendModule?.collectInboundResourceReferences) {
+            const collected = this.backendModule.collectInboundResourceReferences(this.workingProject, selector);
+            return {
+                target: cloneJson(collected.target),
+                references: cloneJson(collected.references),
+                uninspectedBitmapFonts: cloneJson(collected.uninspectedBitmapFonts),
+                totalMatched: collected.references.length,
+                truncated: false,
+            };
+        }
+        return null;
+    }
+
+    collectInboundResourceReferences(
+        projectValue: unknown,
+        selector: EditorResourceSelector,
+    ): InboundResourceReferencesSnapshot | null {
+        if (!projectValue || !this.backendModule?.collectInboundResourceReferences) return null;
+        const collected = this.backendModule.collectInboundResourceReferences(projectValue, selector);
+        return {
+            target: cloneJson(collected.target),
+            references: cloneJson(collected.references),
+            uninspectedBitmapFonts: cloneJson(collected.uninspectedBitmapFonts),
+            totalMatched: collected.references.length,
+            truncated: false,
+        };
     }
 
     captureSessionIdentity(): BrowserLiveSessionIdentity | null {
@@ -376,6 +516,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                 return name ? [name] : [];
             }),
             branch: options.branch || undefined,
+            ...this.getComponentExtensionsOption(),
         });
         this.assertLifecycleCurrent(token, true);
         if (!result.success) {
@@ -666,8 +807,12 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             const sessionProject = await this.resolveSessionProject(baseline, backendModule, storageInput, token);
             this.assertLifecycleCurrent(token);
             const restoringWorkspace = Boolean(storageInput && this.getState().projectSource === "browser_workspace");
+            const runtimeOptions = {
+                ...(restoringWorkspace ? { fileSystem: storageInput?.fileSystem } : {}),
+                ...this.getComponentExtensionsOption(),
+            };
             const runtime = new backendModule.BackendRuntime(
-                restoringWorkspace ? { fileSystem: storageInput?.fileSystem } : undefined,
+                Object.keys(runtimeOptions).length > 0 ? runtimeOptions : undefined,
             );
             const opened = restoringWorkspace
                 ? await runtime.openSession({ projectPath: "." })
@@ -1013,9 +1158,19 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             try {
                 const workingProject = cloneJson(this.workingProject);
                 const projectedOperations = cloneJson(runtimeOperations);
+                const txOptions = this.getComponentExtensionsOption();
+                const hasTxOptions = Boolean(txOptions.componentExtensions?.length);
                 projectedProject = needsAsyncProjection
-                    ? await this.backendModule?.applyUamTransactionAsync?.(workingProject, projectedOperations) ?? null
-                    : this.backendModule?.applyUamTransaction?.(workingProject, projectedOperations) ?? null;
+                    ? await this.backendModule?.applyUamTransactionAsync?.(
+                        workingProject,
+                        projectedOperations,
+                        hasTxOptions ? txOptions : undefined,
+                    ) ?? null
+                    : this.backendModule?.applyUamTransaction?.(
+                        workingProject,
+                        projectedOperations,
+                        hasTxOptions ? txOptions : undefined,
+                    ) ?? null;
                 this.assertLifecycleCurrent(token, true);
 
                 if (inverseOperations?.length && projectedProject) {
@@ -1038,11 +1193,13 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                         await applyInverseAsync?.(
                             cloneJson(projectedProject),
                             projectedInverseOperations,
+                            hasTxOptions ? txOptions : undefined,
                         );
                     } else {
                         applyInverse?.(
                             cloneJson(projectedProject),
                             projectedInverseOperations,
+                            hasTxOptions ? txOptions : undefined,
                         );
                     }
                     this.assertLifecycleCurrent(token, true);

@@ -326,14 +326,21 @@ export class LibraryController {
                 node.expanded = this.isExpanded(node.data as LibraryItemData, pkg.id === this.currentPackageId);
                 const folderKey = folderPathKey(folder.path);
                 for (const child of (pkg.folders || []).filter((candidate) => (
-                    candidate.branch === folder.branch && parentFolderPathKey(candidate.path) === folderKey
+                    (!candidate.branch || candidate.branch === this.activeBranch)
+                    && candidate.branch === folder.branch
+                    && parentFolderPathKey(candidate.path) === folderKey
                 ))) appendFolderNode(node, child);
                 for (const resource of pkg.resources.filter((candidate) => (
-                    candidate.branch === folder.branch && folderPathKey(candidate.path) === folderKey
+                    (!candidate.branch || candidate.branch === this.activeBranch)
+                    && candidate.branch === folder.branch
+                    && folderPathKey(candidate.path) === folderKey
                 ))) appendResourceNode(node, resource);
                 parent.addChild(node);
             }
-            for (const folder of (pkg.folders || []).filter((candidate) => parentFolderPathKey(candidate.path) === "/")) {
+            for (const folder of (pkg.folders || []).filter((candidate) => (
+                (!candidate.branch || candidate.branch === this.activeBranch)
+                && parentFolderPathKey(candidate.path) === "/"
+            ))) {
                 appendFolderNode(packageNode, folder);
             }
             for (const resource of pkg.resources.filter((candidate) => (
@@ -473,15 +480,21 @@ export class LibraryController {
                 segments.pop();
                 return `/${segments.join("/")}${segments.length ? "/" : ""}`;
             };
-            const favoriteFolders = (pkg.folders || []).filter((folder) => folder.favorite);
+            const favoriteFolders = (pkg.folders || []).filter((folder) => (
+                folder.favorite && (!folder.branch || folder.branch === this.activeBranch)
+            ));
             const folders = favoriteFolders.filter((folder) => !favoriteFolders.some((ancestor) => (
                 ancestor.branch === folder.branch
                 && ancestor.path !== folder.path
                 && folderPathKey(folder.path).startsWith(folderPathKey(ancestor.path))
             )));
-            const resources = pkg.resources.filter((resource) => resource.favorite && !favoriteFolders.some((folder) => (
-                folder.branch === resource.branch && folderPathKey(resource.path).startsWith(folderPathKey(folder.path))
-            )));
+            const resources = pkg.resources.filter((resource) => (
+                resource.favorite
+                && (!resource.branch || resource.branch === this.activeBranch)
+                && !favoriteFolders.some((folder) => (
+                    folder.branch === resource.branch && folderPathKey(resource.path).startsWith(folderPathKey(folder.path))
+                ))
+            ));
             if (folders.length + resources.length === 0) continue;
             favoriteCount += folders.length + resources.length;
             const packageNode = this.createTreeNode(

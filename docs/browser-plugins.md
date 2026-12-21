@@ -9,7 +9,7 @@
 - `ui.menu`：在工具菜单注册命令。
 - `ui.panel`：返回只读结构化文本面板（支持 `lines` 以及可选的 `summary` / `sections` 分组键值对，支持滚动、多选复制与一键复制全部；面板以纯文本渲染，禁用 UBB 解析）。
 
-第一版写入能力仅允许修改当前单选对象有限范围内的 `position.x/y`。命令仍经过编辑器的校验、历史记录和保存流程；插件不能直接访问后端会话或工程文件。自定义组件扩展注册依赖 OpenFairyGUI `#81` 契约落地；浏览器端发布扩展遵循 `#82` 结案边界，通过宿主 Staging `outputFileSystem` 与沙箱组合实现，不向 `publishBrowser()` 注入同域回调。
+第一版写入能力仅允许修改当前单选对象有限范围内的 `position.x/y`。命令仍经过编辑器的校验、历史记录和保存流程；插件不能直接访问后端会话或工程文件。自定义组件扩展支持通过清单纯数据字段 `contributes.componentExtensions`（`{ id, displayName, baseExtensionType }`）声明，经 OpenFairyGUI `0.11.0` `#81` 契约统一透传至 `BackendRuntime`、`applyUamTransaction*`、`publishBrowser()` 及组件属性检查器，并拦截内置类型冲突与跨插件重名；浏览器端发布扩展遵循 `#82` 结案边界，通过宿主 Staging `outputFileSystem` 与沙箱组合实现，不向 `publishBrowser()` 注入同域回调。
 
 ## 沙箱与生命周期
 

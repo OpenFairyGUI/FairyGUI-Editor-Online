@@ -23,6 +23,7 @@ import {
 } from "./InspectorCommandPanel";
 import { buildSnapshotInspectorPresentation } from "./InspectorPresentation";
 import type { CommonDisplayNodePropsValues } from "../commands/DisplayNodePropsLogic";
+import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import { readProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 
 interface InspectorSnapshotOptions {
@@ -34,6 +35,7 @@ interface InspectorSnapshotOptions {
     selectedNodes: ProjectSnapshotDisplayNode[];
     commandSession: EditorCommandSessionState;
     componentCustomPropertiesEditable: boolean;
+    componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
     onCommitComponent?: (
         size: { width: number; height: number },
         properties: ComponentEditableProperties,
@@ -264,10 +266,22 @@ export class InspectorController {
                 props.textProperties = textProperties;
             }
         }
+        if (this.fields.textInputEditor && selectedNode.textInputProperties) {
+            const textInputProps = this.fields.textInputEditor.read(selectedNode.textInputProperties);
+            if (JSON.stringify(textInputProps) !== JSON.stringify(selectedNode.textInputProperties)) {
+                props.textInputProperties = textInputProps;
+            }
+        }
         if (this.fields.imageEditor && selectedNode.imageProperties) {
             const imageProps = this.fields.imageEditor.read(selectedNode.imageProperties);
             if (JSON.stringify(imageProps) !== JSON.stringify(selectedNode.imageProperties)) {
                 props.imageProperties = imageProps;
+            }
+        }
+        if (this.fields.movieClipEditor && selectedNode.movieClipProperties) {
+            const mcProps = this.fields.movieClipEditor.read(selectedNode.movieClipProperties);
+            if (JSON.stringify(mcProps) !== JSON.stringify(selectedNode.movieClipProperties)) {
+                props.movieClipProperties = mcProps;
             }
         }
         if (this.fields.graphEditor && selectedNode.graphProperties) {
@@ -282,10 +296,22 @@ export class InspectorController {
                 props.loaderProperties = loaderProps;
             }
         }
+        if (this.fields.loader3DEditor && selectedNode.loader3DProperties) {
+            const loader3DProps = this.fields.loader3DEditor.read(selectedNode.loader3DProperties);
+            if (loader3DProps && JSON.stringify(loader3DProps) !== JSON.stringify(selectedNode.loader3DProperties)) {
+                props.loader3DProperties = loader3DProps;
+            }
+        }
         if (this.fields.listEditor && selectedNode.listProperties) {
             const listProps = this.fields.listEditor.read(selectedNode.listProperties);
             if (listProps && JSON.stringify(listProps) !== JSON.stringify(selectedNode.listProperties)) {
                 props.listProperties = listProps;
+            }
+        }
+        if (this.fields.componentInstanceEditor && selectedNode.componentInstanceProperties) {
+            const instanceProps = this.fields.componentInstanceEditor.read(selectedNode.componentInstanceProperties);
+            if (instanceProps && JSON.stringify(instanceProps) !== JSON.stringify(selectedNode.componentInstanceProperties)) {
+                props.componentInstanceProperties = instanceProps;
             }
         }
         const pivotEditable = selectedNode.type !== "GGroup" && selectedNode.type !== "GLoader3D";
@@ -318,14 +344,26 @@ export class InspectorController {
             this.renderLines(["未选择资源"]);
             return;
         }
+        const typeLabels: Record<string, string> = {
+            ImageResource: "图片资源",
+            MovieClipResource: "动画资源",
+            FontResource: "字体资源",
+            SoundResource: "声音资源",
+            Component: "组件资源",
+            MiscResource: "其他资源",
+        };
         const lines = [
             resource.name || "未命名资源",
-            `${resource.type} · ${resource.path || "/"}`,
+            `${typeLabels[resource.type] || resource.type} · 路径 ${resource.path || "/"}`,
+            `导出状态：${resource.exported ? "已导出" : "未导出"}${resource.branch ? ` · 分支 ${resource.branch}` : ""}`,
         ];
         if (resource.width !== undefined || resource.height !== undefined) {
-            lines.push(`${resource.width ?? "-"} × ${resource.height ?? "-"}`);
+            lines.push(`尺寸：${resource.width ?? "-"} × ${resource.height ?? "-"}`);
         }
-        this.panel.renderSummary("资源", lines);
+        if (resource.fileName && resource.fileName !== resource.name) {
+            lines.push(`文件名：${resource.fileName}`);
+        }
+        this.panel.renderSummary("资源属性", lines);
         if (
             resource.type === "ImageResource"
             || resource.type === "MovieClipResource"
@@ -374,6 +412,7 @@ export class InspectorController {
                 workingProject,
                 selectedPackageId: selectedPackage.id,
                 quickPresets: readProjectQuickPresets(workingProject),
+                componentExtensions: options.componentExtensions,
                 onCommitComponent: options.onCommitComponent,
             });
         } else if (selectedPackage && selectedComponent && selectedNode && selectedNodes.length === 1) {

@@ -206,7 +206,25 @@ assert.equal(plan({
     selector: { packageId: "package", path: "/folder/" },
     atlas: "0",
 }).runtimeStatus, "publish-required");
-assert.equal(Object.keys(AUTHORING_PREVIEW_PROJECTION_MATRIX).length, 41);
+assert.equal(plan({
+    opId: "movieclip-props",
+    kind: "setMovieClipResourceProps",
+    selector: { packageId: "package", resourceId: "img1" },
+    props: { textureSetMode: "alone_npot", smoothing: false },
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "font-props",
+    kind: "setFontResourceProps",
+    selector: { packageId: "package", resourceId: "font1" },
+    props: { textureId: "img1" },
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "retarget-refs",
+    kind: "retargetResourceReferences",
+    from: { packageId: "package", resourceId: "img1" },
+    to: { packageId: "package", resourceId: "img2" },
+}).runtimeStatus, "publish-required");
+assert.equal(Object.keys(AUTHORING_PREVIEW_PROJECTION_MATRIX).length, 44);
 
 console.log(JSON.stringify({
     ok: true,

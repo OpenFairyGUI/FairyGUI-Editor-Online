@@ -4,7 +4,7 @@ import {
     type ResourceHealthEntry,
     type ResourceHealthIssue,
 } from "../runtime/ResourceHealthAudit";
-import { createInspectorButton } from "../ui/EditorFormControls";
+import { addDialogBackground, bindModalDialogLifecycle, createInspectorButton } from "../ui/EditorFormControls";
 
 const ISSUE_KIND_LABELS: Record<ResourceHealthIssue["kind"], string> = {
     duplicate: "重复资源",
@@ -13,7 +13,7 @@ const ISSUE_KIND_LABELS: Record<ResourceHealthIssue["kind"], string> = {
 };
 
 const ISSUE_DETAILS: Record<ResourceHealthIssue["kind"], string> = {
-    duplicate: "文件内容完全相同；在支持安全改写全部引用前仅提供查看。",
+    duplicate: "文件内容完全相同；设置保留资源并勾选要合并的重复项，将原子改写全部入向引用并移除重复项（支持完整撤销）。",
     unused: "未导出、非组件且没有入向引用；仅删除明确选择的资源。",
     conflict: "同一包、分支和路径下名称仅大小写不同；首个资源保留原名。",
 };
@@ -24,7 +24,7 @@ export interface ResourceHealthDialogContext {
     setActiveDialog(dialog: fgui.Window | null): void;
     countIncomingReferences(selector: EditorResourceSelector): number;
     locate(entry: ResourceHealthEntry): void;
-    repair(issue: ResourceHealthIssue, entries: ResourceHealthEntry[]): void;
+    repair(issue: ResourceHealthIssue, entries: ResourceHealthEntry[], keeper?: ResourceHealthEntry): void;
     setDebugAttribute(name: string, value: string): void;
     setStatus(message: string): void;
     eventOwner: object;
@@ -36,6 +36,7 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
     dialog.modal = true;
     dialog.name = "desktopResourceHealthDialog";
     const content = fgui.UIPackage.createObject("Builder", "FindDuplicateResourceDialog").asCom;
+    addDialogBackground(content);
     dialog.contentPane = content;
     content.getChild("frame").asLabel.title = "资源健康";
     const issueList = content.getChild("list1").asList;
@@ -56,8 +57,18 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
     const selectAll = createInspectorButton(content, "resourceHealthSelectAll", "全选", 262, 445, 70);
     const selectReverse = createInspectorButton(content, "resourceHealthSelectReverse", "反选", 338, 445, 70);
     const selectNone = createInspectorButton(content, "resourceHealthSelectNone", "清除", 414, 445, 70);
+    const locateDuplicate = createInspectorButton(content, "resourceHealthLocateDuplicate", "在资源库中定位", 262, 551, 228);
+    locateDuplicate.visible = false;
+    locateDuplicate.enabled = false;
     let activeIssue: ResourceHealthIssue | null = null;
+    let keeperKey = "";
     let scanId = 0;
+
+    const entryKey = (entry: ResourceHealthEntry): string => `${entry.packageId}\0${entry.resourceId}`;
+    const resolveKeeper = (): ResourceHealthEntry | null => {
+        if (!activeIssue || activeIssue.kind !== "duplicate") return null;
+        return activeIssue.entries.find((entry) => entryKey(entry) === keeperKey) || activeIssue.entries[0] || null;
+    };
 
     const close = (): void => {
         dialog.dispose();
@@ -65,7 +76,25 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
     };
     const refreshActions = (): void => {
         const selected = entryList.getSelection([]);
+        const isDuplicateMerge = activeIssue?.kind === "duplicate" && activeIssue.repair === "merge";
+        const keeper = resolveKeeper();
+        if (isDuplicateMerge && keeper) {
+            const selectedEntries = selected.map((index) => entryList.getChildAt(index).data as ResourceHealthEntry);
+            const mergeable = selectedEntries.filter((entry) => (
+                entryKey(entry) !== entryKey(keeper) && entry.branch === keeper.branch
+            ));
+            locate.title = "设为保留资源";
+            locate.enabled = selected.length === 1;
+            locateDuplicate.visible = true;
+            locateDuplicate.enabled = selected.length === 1;
+            repair.title = `合并选中重复项 (${mergeable.length})`;
+            repair.enabled = mergeable.length > 0;
+            return;
+        }
+        locate.title = "在资源库中定位";
         locate.enabled = selected.length === 1;
+        locateDuplicate.visible = false;
+        locateDuplicate.enabled = false;
         repair.enabled = Boolean(activeIssue?.repair && selected.length > 0);
         repair.title = activeIssue?.repair === "remove"
             ? "删除选中的未使用资源"
@@ -73,21 +102,36 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
                 ? "重命名选中的冲突资源"
                 : "仅查看，暂无安全修复";
     };
-    const renderIssue = (itemObject: fgui.GObject): void => {
-        activeIssue = itemObject.data as ResourceHealthIssue | null;
+    const renderEntryRows = (preserveSelection = false): void => {
+        const prevSelectedKeys = preserveSelection
+            ? new Set(entryList.getSelection([]).map((index) => entryKey(entryList.getChildAt(index).data as ResourceHealthEntry)))
+            : new Set<string>();
+        const keeper = resolveKeeper();
         entryList.removeChildrenToPool();
-        for (const entry of activeIssue?.entries || []) {
+        for (const [index, entry] of (activeIssue?.entries || []).entries()) {
             const item = entryList.addItemFromPool().asButton;
-            item.title = `${entry.name} · ${entry.packageName}${entry.path} · ${entry.resourceKind} · ${entry.incomingReferences} 个引用`;
+            const isKeeper = Boolean(keeper && entryKey(entry) === entryKey(keeper));
+            const branchTag = entry.branch ? ` [${entry.branch}]` : "";
+            item.title = `${isKeeper ? "[保留] " : ""}${entry.name} · ${entry.packageName}${entry.path}${branchTag} · ${entry.resourceKind} · ${entry.incomingReferences} 个引用`;
             item.data = entry;
             item.tooltips = item.title;
+            if (preserveSelection && prevSelectedKeys.has(entryKey(entry))) {
+                entryList.addSelection(index, false);
+            }
         }
-        entryList.clearSelection();
+        if (!preserveSelection) entryList.clearSelection();
+        refreshActions();
+    };
+    const renderIssue = (itemObject: fgui.GObject): void => {
+        activeIssue = itemObject.data as ResourceHealthIssue | null;
+        keeperKey = activeIssue?.kind === "duplicate" && activeIssue.entries[0]
+            ? entryKey(activeIssue.entries[0])
+            : "";
+        renderEntryRows(false);
         result.text = activeIssue
-            ? `${ISSUE_KIND_LABELS[activeIssue.kind]}：${ISSUE_DETAILS[activeIssue.kind]}`
+            ? `${ISSUE_KIND_LABELS[activeIssue.kind]}：${activeIssue.repair === null && activeIssue.kind === "duplicate" ? "跨分支重复资源暂不支持跨分支合并。" : ISSUE_DETAILS[activeIssue.kind]}`
             : "选择左侧问题组，查看受影响的资源。";
         result.tooltips = result.text;
-        refreshActions();
     };
     const scan = async (): Promise<void> => {
         const currentScan = ++scanId;
@@ -142,25 +186,45 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
     });
     content.getChild("start").onClick(context.eventOwner, () => void scan());
     content.getChild("close").onClick(context.eventOwner, close);
-    locate.onClick(context.eventOwner, () => {
+    const locateSelectedEntry = (): void => {
         const index = entryList.getSelection([])[0];
         const entry = index === undefined ? null : entryList.getChildAt(index).data as ResourceHealthEntry | null;
         if (!entry) return;
         close();
         context.locate(entry);
+    };
+    locate.onClick(context.eventOwner, () => {
+        if (activeIssue?.kind === "duplicate" && activeIssue.repair === "merge") {
+            const index = entryList.getSelection([])[0];
+            const entry = index === undefined ? null : entryList.getChildAt(index).data as ResourceHealthEntry | null;
+            if (!entry) return;
+            keeperKey = entryKey(entry);
+            renderEntryRows(true);
+            context.setStatus(`已将 ${entry.packageName}/${entry.name} 设为保留资源。`);
+            return;
+        }
+        locateSelectedEntry();
     });
+    locateDuplicate.onClick(context.eventOwner, locateSelectedEntry);
     repair.onClick(context.eventOwner, () => {
         if (!activeIssue?.repair) return;
         const entries = entryList.getSelection([]).map((index) => entryList.getChildAt(index).data as ResourceHealthEntry);
         if (entries.length === 0) return;
         const issue = activeIssue;
+        const keeper = resolveKeeper() || undefined;
         close();
-        context.repair(issue, entries);
+        context.repair(issue, entries, keeper);
     });
-    dialog.on(Laya.Event.UNDISPLAY, context.eventOwner, () => {
-        scanId += 1;
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: context.eventOwner,
+        getActiveDialog: context.getActiveDialog,
+        setActiveDialog: context.setActiveDialog,
+        onDispose: () => {
+            scanId += 1;
+        },
     });
+    content.getChild("close").offClick(context.eventOwner, close);
+    content.getChild("close").onClick(context.eventOwner, lifecycle.close);
     context.setActiveDialog(dialog);
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);

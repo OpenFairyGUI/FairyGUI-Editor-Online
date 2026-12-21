@@ -46,6 +46,7 @@ export class EditorAuthoringDialogs {
         this.controller = new AuthoringDialogController({
             eventOwner: this,
             getWorkingProject: () => session.liveSessionBridge.getWorkingProject(),
+            getRegisteredComponentExtensions: () => session.liveSessionBridge.getComponentExtensions(),
             getProjectSnapshot: () => session.snapshot,
             getSelectedPackage: () => this.getLibraryActionSelection().pkg,
             getSelectedComponent: () => this.getLibraryActionSelection().component,

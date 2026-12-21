@@ -10,6 +10,7 @@ import {
     prepareAddTransition,
     prepareAddTransitionItemModel,
     prepareCreateTransition,
+    prepareUpdateTransitionItemModel,
     prepareDuplicateTransitionItem,
     prepareRemoveTransition,
     prepareRemoveTransitionItem,
@@ -160,7 +161,68 @@ export class ControllerTimelineAuthoringController {
     getSelectedTimelineItemIndex(): number { return this.timelinePanel.getSelectedItemIndex(); }
     setSelectedTimelineItemIndex(index: number): void { this.timelinePanel.setSelectedItemIndex(index); }
     setKeyboardActive(active: boolean): void { this.timelinePanel.setKeyboardActive(active); }
+    toggleTimelinePlayback(): boolean {
+        return this.timelinePanel.togglePlay();
+    }
+    pasteTimelineItemAtPlayhead(): Promise<void> {
+        return this.pasteTimelineItem(this.timelinePanel.getCurrentFrame());
+    }
+    renameSelectedTransition(): Promise<void> {
+        return this.renameTransitionFromList();
+    }
+    removeSelectedTransition(): void {
+        this.removeTransitionFromList();
+    }
+    isTimelineRecording(): boolean {
+        return this.timelineVisible && this.timelinePanel.isRecording();
+    }
+    async recordCanvasKeyframe(
+        kind: "position" | "size" | "rotation",
+        nodeId: string,
+        values: string[],
+    ): Promise<boolean> {
+        if (!this.isTimelineRecording() || !nodeId) return false;
+        const selector = this.getSelectedComponentSelector();
+        if (!selector || !this.selectedTransitionName) return false;
+        const project = this.liveSessionBridge.getWorkingProject();
+        const transition = getTransitionModel(project, selector, this.selectedTransitionName) as {
+            items?: TransitionItemModel[];
+        } | null;
+        if (!transition?.items) return false;
+        const actionType = kind === "position" ? 0 : kind === "size" ? 1 : 5;
+        const frame = this.timelinePanel.getCurrentFrame();
+        const existingIndex = transition.items.findIndex((item) => (
+            item.targetNodeId === nodeId && item.actionType === actionType && item.time === frame
+        ));
+        if (existingIndex >= 0) {
+            const updated: TransitionItemModel = {
+                ...transition.items[existingIndex],
+                startValue: values,
+            };
+            const ok = await this.applyAuthoringPreparation(
+                prepareUpdateTransitionItemModel(project, selector, this.selectedTransitionName, existingIndex, updated),
+            );
+            if (ok) {
+                this.timelinePanel.setSelectedItemIndex(existingIndex);
+                this.populateTimeline();
+                this.setStatus(`已更新录制关键帧（帧 ${frame}）。`);
+            }
+            return ok;
+        }
+        const created = createTransitionItemModel(actionType, nodeId, frame);
+        created.startValue = values;
+        const ok = await this.applyAuthoringPreparation(
+            prepareAddTransitionItemModel(project, selector, this.selectedTransitionName, created),
+        );
+        if (ok) {
+            this.timelinePanel.setSelectedItemIndex(transition.items.length);
+            this.populateTimeline();
+            this.setStatus(`已在帧 ${frame} 录制关键帧。`);
+        }
+        return ok;
+    }
     stopPlaybackAndClearOverrides(): void {
+        this.timelinePanel.setRecording(false);
         this.timelinePanel.stopPlayback(true);
         this.timelinePanel.setKeyboardActive(false);
         const selector = this.getSelectedComponentSelector();
@@ -394,6 +456,7 @@ export class ControllerTimelineAuthoringController {
         }
         const component = this.getSelectedComponent();
         const nodeNames = new Map((component?.children || []).map((child) => [child.id, child.name || child.id]));
+        const nodeTypes = new Map((component?.children || []).map((child) => [child.id, child.type]));
         this.timelinePanel.render(
             transitions,
             this.selectedTransitionName,
@@ -402,6 +465,7 @@ export class ControllerTimelineAuthoringController {
             this.timelineVisible,
             this.panels.document.getChild("editingTransBar").asLabel,
             nodeNames,
+            nodeTypes,
         );
         if (!this.timelineVisible) {
             this.timelinePanel.stopPlayback(false);

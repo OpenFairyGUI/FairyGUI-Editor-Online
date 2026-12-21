@@ -36,6 +36,35 @@ export const SUPPORTED_ATTACHABLE_NODE_KINDS = new Set([
 
 export const SUPPORTED_ASSET_KINDS = new Set(["image", "sound", "font", "movieClip"]);
 
+export function getPackageMaxAtlasIndex(
+    pkg: UamPackageLike | null | undefined,
+    overrideMaxAtlasIndex?: number,
+): number {
+    if (
+        overrideMaxAtlasIndex !== undefined
+        && Number.isInteger(overrideMaxAtlasIndex)
+        && overrideMaxAtlasIndex >= 0
+        && overrideMaxAtlasIndex <= 255
+    ) {
+        return overrideMaxAtlasIndex;
+    }
+    const publish = pkg?.publish as { maxAtlasIndex?: unknown } | null | undefined;
+    const value = publish?.maxAtlasIndex;
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 255
+        ? value
+        : 10;
+}
+
+export function isCanonicalResourceAtlasMode(atlas: string, maxAtlasIndex: number): boolean {
+    return typeof atlas === "string" && (
+        atlas === ""
+        || atlas === "alone"
+        || atlas === "alone_npot"
+        || atlas === "alone_mof"
+        || (/^(0|[1-9]\d*)$/.test(atlas) && Number(atlas) <= maxAtlasIndex)
+    );
+}
+
 export function createDefaultUamDisplayNodeBase() {
     return {
         locked: false,
@@ -116,6 +145,7 @@ export interface UamResourceLike {
         repeatDelay: number;
         swing: boolean;
         smoothing: boolean;
+        textureSetMode?: string;
         frames: Array<{
             rectX: number;
             rectY: number;

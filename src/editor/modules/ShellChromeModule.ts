@@ -29,6 +29,7 @@ export class EditorShellChrome {
     readonly bottomDockCloseButton: fgui.GButton;
     readonly referenceView: fgui.GComponent;
     readonly referenceInput: fgui.GTextInput;
+    readonly referenceReplaceInput: fgui.GTextInput;
     readonly transitionListView: fgui.GComponent;
     readonly testView: fgui.GComponent;
     readonly timelineView: fgui.GComponent;
@@ -41,6 +42,7 @@ export class EditorShellChrome {
     private statusReporter: ((message: string, level: DesktopConsoleLevel) => void) | null = null;
     private layoutRequester: (() => void) | null = null;
     private readonly layoutParticipants = new Set<() => void>();
+    private savingState = false;
     private disposed = false;
 
     constructor(readonly mainView: fgui.GComponent) {
@@ -61,8 +63,9 @@ export class EditorShellChrome {
         this.referenceView = this.createPanel("ReferenceView", "desktopReferenceView");
         this.referenceView.visible = false;
         this.referenceView.getController("c1").selectedIndex = 0;
-        this.referenceView.getChild("showReplace").visible = false;
+        this.referenceView.getChild("showReplace").visible = true;
         this.referenceInput = (this.referenceView.getChild("source") as EditorTextInput).input;
+        this.referenceReplaceInput = (this.referenceView.getChild("replaceTarget") as EditorTextInput).input;
 
         this.transitionListView = this.createPanel("TransitionListView", "desktopTransitionListView");
         this.transitionListView.visible = false;
@@ -157,6 +160,16 @@ export class EditorShellChrome {
     setDebugAttribute(name: string, value: string): void {
         if (this.disposed) return;
         if (typeof document !== "undefined" && document.body) document.body.setAttribute(name, value);
+    }
+
+    isSaving(): boolean {
+        return this.savingState;
+    }
+
+    setSaving(saving: boolean): void {
+        if (this.disposed) return;
+        this.savingState = saving;
+        this.setDebugAttribute("data-fairy-editor-saving", String(saving));
     }
 
     registerActions(ids: EditorActionId[], handler: () => void): () => void {

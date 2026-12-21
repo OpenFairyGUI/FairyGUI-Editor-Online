@@ -19,7 +19,7 @@ const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 assert.equal(
     JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version,
-    "0.10.0",
+    "0.11.0",
 );
 const [core, projectIo, backend, movieClipTransactions] = await Promise.all([
     import(pathToFileURL(path.join(moduleRoot, "core/dist/index.js")).href),
@@ -33,6 +33,7 @@ const {
     prepareImportMovieClipResource,
     prepareReplaceMovieClipResource,
     prepareReplaceMovieClipSpriteSheetResource,
+    prepareSetMovieClipResourceProps,
     prepareUpdateMovieClipResource,
     probeImageSourceDimensions,
 } = await importTypeScriptModule("src/editor/commands/HighRiskAuthoringTransactions.ts");
@@ -45,7 +46,8 @@ const resourceEditorSource = readFileSync("src/editor/dialogs/ResourceEditors.ts
 assert.ok(resourceEditorSource.includes('content.getChild("btnImport").asButton.onClick'));
 assert.ok(resourceEditorSource.includes('content.getChild("btnImport2").asButton.onClick'));
 assert.ok(resourceEditorSource.includes('content.getChild("btnExport").visible = true'));
-assert.ok(resourceEditorSource.includes('content.getChild("n88").visible = true'));
+assert.ok(resourceEditorSource.includes('content.getChild("n19").text = "纹理集";'));
+assert.ok(resourceEditorSource.includes('atlas.enabled = true;'));
 assert.ok(resourceEditorSource.includes("requestNestedEditorConfirm("));
 assert.ok(!resourceEditorSource.includes("window.confirm("));
 assert.ok(resourceEditorSource.includes("showMovieClipEditor(options);"));
@@ -440,9 +442,65 @@ const storedRestoredResource = storedRestored.packages
 assert(storedRestoredResource?.sourceBytes instanceof Uint8Array);
 assert.deepEqual(storedRestoredResource.sourceBytes, originalPersistedBytes);
 
+const mcAtlasPrep = prepareSetMovieClipResourceProps(
+    storedRestored,
+    persistedSelector,
+    { textureSetMode: "alone_npot", smoothing: false },
+);
+assert.equal(mcAtlasPrep.ok, true, JSON.stringify(mcAtlasPrep));
+if (!mcAtlasPrep.ok) throw new Error(mcAtlasPrep.message);
+assert.equal(mcAtlasPrep.transaction.operation.kind, "setMovieClipResourceProps");
+const mcAtlasApplied = await runtime.applyTransaction({
+    sessionId: opened.data.sessionId,
+    expectedRevision: persistedUndoSaved.data.revision,
+    operations: [mcAtlasPrep.transaction.operation],
+});
+assert.equal(mcAtlasApplied.ok, true, JSON.stringify(mcAtlasApplied));
+const mcAtlasSaved = await runtime.saveSession({
+    sessionId: opened.data.sessionId,
+    expectedRevision: mcAtlasApplied.data.revision,
+});
+assert.equal(mcAtlasSaved.ok, true, JSON.stringify(mcAtlasSaved));
+const storedMcAtlas = await readStoredProject();
+const storedMcAtlasResource = storedMcAtlas.packages
+    .find((pkg) => pkg.id === persistedSelector.packageId)
+    ?.resources.find((candidate) => candidate.id === persistedSelector.resourceId);
+assert.equal(storedMcAtlasResource?.movieClip?.textureSetMode, "alone_npot");
+assert.equal(storedMcAtlasResource?.movieClip?.smoothing, false);
+const mcAtlasUndone = await runtime.applyTransaction({
+    sessionId: opened.data.sessionId,
+    expectedRevision: mcAtlasSaved.data.revision,
+    operations: [mcAtlasPrep.transaction.inverseOperation],
+});
+assert.equal(mcAtlasUndone.ok, true, JSON.stringify(mcAtlasUndone));
+const mcAtlasUndoSaved = await runtime.saveSession({
+    sessionId: opened.data.sessionId,
+    expectedRevision: mcAtlasUndone.data.revision,
+});
+assert.equal(mcAtlasUndoSaved.ok, true, JSON.stringify(mcAtlasUndoSaved));
+const storedMcAtlasRestored = await readStoredProject();
+const storedMcAtlasRestoredResource = storedMcAtlasRestored.packages
+    .find((pkg) => pkg.id === persistedSelector.packageId)
+    ?.resources.find((candidate) => candidate.id === persistedSelector.resourceId);
+assert.equal(
+    String(storedMcAtlasRestoredResource?.movieClip?.textureSetMode || ""),
+    String(persistedTarget.resource.movieClip?.textureSetMode || ""),
+);
+assert.equal(
+    storedMcAtlasRestoredResource?.movieClip?.smoothing,
+    persistedTarget.resource.movieClip?.smoothing ?? true,
+);
+const invalidMcAtlas = prepareSetMovieClipResourceProps(
+    storedRestored,
+    persistedSelector,
+    { textureSetMode: "999" },
+);
+assert.equal(invalidMcAtlas.ok, false);
+assert.equal(invalidMcAtlas.code, "invalid_movieclip_properties");
+
 console.log(JSON.stringify({
     ok: true,
-    backendVersion: "0.10.0",
+    backendVersion: "0.11.0",
     sequence: { frames: sequenceJta.frames.length, delays: sequenceJta.frames.map((frame) => frame.delay) },
     spriteSheet: { frames: spriteJta.frames.length, delays: spriteJta.frames.map((frame) => frame.delay) },
     timing: { fps: spriteJta.fps, speed: spriteJta.speed, repeatDelay: spriteJta.repeatDelay, swing: spriteJta.swing },

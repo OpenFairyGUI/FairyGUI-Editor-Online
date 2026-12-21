@@ -1,15 +1,21 @@
-import type { EditorResourceSelector } from "../model/EditorCommand";
+import type {
+    EditorCommandOperation,
+    EditorHighRiskTransaction,
+    EditorResourceSelector,
+    MovieClipResourcePropsUpdate,
+} from "../model/EditorCommand";
 import type {
     BinaryFileInput,
     HighRiskTransactionPreparation,
 } from "./AuthoringTransactionTypes";
 import {
     createBinaryResourceIdentity,
-    createAddResourceSnapshot,
     createCopyId,
     createOpId,
     findPackage,
     findResource,
+    getPackageMaxAtlasIndex,
+    isCanonicalResourceAtlasMode,
     missingResource,
     normalizeBinaryFileInput,
     type UamResourceLike,
@@ -442,6 +448,7 @@ export interface MovieClipTimingUpdate {
     repeatDelay: number;
     swing: boolean;
     smoothing: boolean;
+    textureSetMode?: string;
     frameDelays: number[];
 }
 
@@ -542,38 +549,17 @@ function prepareReplaceMovieClipFromImport(
         sourceBytes.byteLength === resource.sourceBytes.byteLength
         && sourceBytes.every((value, index) => value === resource.sourceBytes![index])
     );
-    const smoothingUnchanged = timing.smoothing === (resource.movieClip?.smoothing ?? true);
-    if (sourceUnchanged && smoothingUnchanged) {
-        return { ok: false, code: "movieclip_source_unchanged", message: "MovieClip source is unchanged." };
-    }
-    if (!smoothingUnchanged) {
-        return prepareReplaceMovieClipSnapshot(
-            projectValue,
-            selector,
-            resource,
-            sourceBytes,
-            timing.smoothing,
-            `Replace MovieClip source for ${resource.name || resource.id} (${current.frames.length} -> ${replacement.frames.length} frames)`,
-        );
-    }
-    return {
-        ok: true,
-        transaction: {
-            summary: `Replace MovieClip source for ${resource.name || resource.id} (${current.frames.length} -> ${replacement.frames.length} frames)`,
-            operation: {
-                opId: createOpId("replace-movieclip-source"),
-                kind: "replaceResourceBytes",
-                selector,
-                sourceBytes,
-            },
-            inverseOperation: {
-                opId: createOpId("replace-movieclip-source-undo"),
-                kind: "replaceResourceBytes",
-                selector,
-                sourceBytes: new Uint8Array(resource.sourceBytes),
-            },
-        },
-    };
+    return prepareMovieClipBytesAndProps(
+        projectValue,
+        selector,
+        resource,
+        sourceUnchanged ? null : sourceBytes,
+        timing,
+        `Replace MovieClip source for ${resource.name || resource.id} (${current.frames.length} -> ${replacement.frames.length} frames)`,
+        "replace-movieclip-source",
+        "movieclip_source_unchanged",
+        "MovieClip source is unchanged.",
+    );
 }
 
 function encodeMovieClipFrames(
@@ -656,38 +642,17 @@ export function prepareUpdateMovieClipResource(
         sourceBytes.byteLength === resource.sourceBytes.byteLength
         && sourceBytes.every((value, index) => value === resource.sourceBytes![index])
     );
-    const smoothingUnchanged = update.smoothing === (resource.movieClip?.smoothing ?? true);
-    if (sourceUnchanged && smoothingUnchanged) {
-        return { ok: false, code: "movieclip_timing_unchanged", message: "MovieClip timing is unchanged." };
-    }
-    if (!smoothingUnchanged) {
-        return prepareReplaceMovieClipSnapshot(
-            projectValue,
-            selector,
-            resource,
-            sourceBytes,
-            update.smoothing,
-            `Update MovieClip timing for ${resource.name || resource.id}`,
-        );
-    }
-    return {
-        ok: true,
-        transaction: {
-            summary: `Update MovieClip timing for ${resource.name || resource.id}`,
-            operation: {
-                opId: createOpId("update-movieclip-timing"),
-                kind: "replaceResourceBytes",
-                selector,
-                sourceBytes,
-            },
-            inverseOperation: {
-                opId: createOpId("update-movieclip-timing-undo"),
-                kind: "replaceResourceBytes",
-                selector,
-                sourceBytes: new Uint8Array(resource.sourceBytes),
-            },
-        },
-    };
+    return prepareMovieClipBytesAndProps(
+        projectValue,
+        selector,
+        resource,
+        sourceUnchanged ? null : sourceBytes,
+        update,
+        `Update MovieClip timing for ${resource.name || resource.id}`,
+        "update-movieclip-timing",
+        "movieclip_timing_unchanged",
+        "MovieClip timing is unchanged.",
+    );
 }
 
 function invalidMovieClipTiming(update: MovieClipTimingUpdate, frameCount: number): boolean {
@@ -706,50 +671,93 @@ function invalidMovieClipTiming(update: MovieClipTimingUpdate, frameCount: numbe
         || update.frameDelays.some((delay) => !Number.isInteger(delay) || delay < 0 || delay > 32767);
 }
 
-function prepareReplaceMovieClipSnapshot(
+function prepareMovieClipBytesAndProps(
     projectValue: unknown,
     selector: EditorResourceSelector,
     resource: UamResourceLike,
-    sourceBytes: Uint8Array,
-    smoothing: boolean,
+    nextSourceBytes: Uint8Array | null,
+    update: MovieClipTimingUpdate,
     summary: string,
+    opPrefix: string,
+    unchangedCode: string,
+    unchangedMessage: string,
 ): HighRiskTransactionPreparation {
     const pkg = findPackage(projectValue, selector.packageId);
-    const atIndex = pkg?.resources?.findIndex((item) => item.id === selector.resourceId) ?? -1;
-    if (!pkg || atIndex < 0) return missingResource(selector);
-    const parsed = parseMovieClipJta(sourceBytes);
-    const replacement = createAddResourceSnapshot(resource);
-    replacement.sourceBytes = new Uint8Array(sourceBytes);
-    replacement.dimensions = { width: parsed.boundsWidth, height: parsed.boundsHeight };
-    replacement.movieClip = createMovieClipModel(parsed, smoothing);
-    const original = createAddResourceSnapshot(resource);
-    if (!original.movieClip && resource.sourceBytes) {
-        original.movieClip = createMovieClipModel(parseMovieClipJta(resource.sourceBytes), resource.movieClip?.smoothing ?? true);
+    const currentSmoothing = resource.movieClip?.smoothing ?? true;
+    const currentTextureSetMode = String(resource.movieClip?.textureSetMode || "");
+    const forwardProps: MovieClipResourcePropsUpdate = {};
+    const inverseProps: MovieClipResourcePropsUpdate = {};
+
+    if (update.smoothing !== currentSmoothing) {
+        forwardProps.smoothing = update.smoothing;
+        inverseProps.smoothing = currentSmoothing;
     }
-    const remove = { opId: createOpId("replace-movieclip-remove"), kind: "removeResource" as const, selector };
-    const add = {
-        opId: createOpId("replace-movieclip-add"),
-        kind: "addResource" as const,
-        selector: { packageId: selector.packageId },
-        resource: replacement,
-        atIndex,
-    };
-    const undoRemove = { opId: createOpId("replace-movieclip-undo-remove"), kind: "removeResource" as const, selector };
-    const undoAdd = {
-        opId: createOpId("replace-movieclip-undo-add"),
-        kind: "addResource" as const,
-        selector: { packageId: selector.packageId },
-        resource: original,
-        atIndex,
-    };
+    if (update.textureSetMode !== undefined) {
+        const maxAtlasIndex = getPackageMaxAtlasIndex(pkg);
+        if (!isCanonicalResourceAtlasMode(update.textureSetMode, maxAtlasIndex)) {
+            return {
+                ok: false,
+                code: "invalid_movieclip_properties",
+                message: `MovieClip textureSetMode must be empty, "alone", "alone_npot", "alone_mof", or a canonical slot index from 0 to ${maxAtlasIndex}.`,
+            };
+        }
+        if (update.textureSetMode !== currentTextureSetMode) {
+            forwardProps.textureSetMode = update.textureSetMode;
+            inverseProps.textureSetMode = currentTextureSetMode;
+        }
+    }
+
+    const operations: EditorCommandOperation[] = [];
+    const inverseOperations: EditorCommandOperation[] = [];
+    if (nextSourceBytes && resource.sourceBytes instanceof Uint8Array) {
+        operations.push({
+            opId: createOpId(opPrefix),
+            kind: "replaceResourceBytes",
+            selector,
+            sourceBytes: nextSourceBytes,
+        });
+        inverseOperations.unshift({
+            opId: createOpId(`${opPrefix}-undo`),
+            kind: "replaceResourceBytes",
+            selector,
+            sourceBytes: new Uint8Array(resource.sourceBytes),
+        });
+    }
+    if (Object.keys(forwardProps).length > 0) {
+        operations.push({
+            opId: createOpId("set-movieclip-resource-props"),
+            kind: "setMovieClipResourceProps",
+            selector,
+            props: forwardProps,
+        });
+        inverseOperations.unshift({
+            opId: createOpId("set-movieclip-resource-props-undo"),
+            kind: "setMovieClipResourceProps",
+            selector,
+            props: inverseProps,
+        });
+    }
+    if (operations.length === 0) {
+        return { ok: false, code: unchangedCode, message: unchangedMessage };
+    }
+    if (operations.length === 1) {
+        return {
+            ok: true,
+            transaction: {
+                summary,
+                operation: operations[0] as EditorHighRiskTransaction["operation"],
+                inverseOperation: inverseOperations[0],
+            },
+        };
+    }
     return {
         ok: true,
         transaction: {
             summary,
-            operation: remove,
-            inverseOperation: undoRemove,
-            operations: [remove, add],
-            inverseOperations: [undoRemove, undoAdd],
+            operation: operations[0] as EditorHighRiskTransaction["operation"],
+            inverseOperation: inverseOperations[0],
+            operations,
+            inverseOperations,
         },
     };
 }

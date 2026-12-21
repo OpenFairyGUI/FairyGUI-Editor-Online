@@ -675,7 +675,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     setScheme("fontSizeScheme", common.fontSizeScheme);
     setScheme("fontScheme", common.fontScheme);
     setScheme("colorScheme", common.colorScheme);
-    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 328, 355, 84);
+    const quickPickColorButton = createInspectorButton(quickPanel, "quickPickColor", "+ 取色追加", 302, 355, 84);
     quickPickColorButton.tooltips = "使用取色器向颜色快捷方案追加一行记录";
     quickPickColorButton.onClick(options.eventOwner, () => {
         disposeQuickColorPicker?.();
@@ -814,7 +814,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
     branchPanel.getChild("editBranch").asButton.onClick(options.eventOwner, () => void (async () => {
         const current = getLiveBranches()[branchList.selectedIndex];
         if (!current) return;
-        const next = await requestBranchName("Rename branch", `Rename ${current}`, current);
+        const next = await requestBranchName("重命名分支", `请输入分支“${current}”的新名称`, current);
         if (next && current !== next && !dialog.isDisposed) {
             await runBranch(prepareRenameProjectBranch(options.getWorkingProject(), current, next), next);
         }
@@ -825,10 +825,10 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
         const confirmed = await requestNestedEditorConfirm(
             { eventOwner: options.eventOwner, setStatus: options.setStatus, parentDialog: dialog },
             "desktopRemoveBranchConfirmDialog",
-            "Remove branch",
-            `Remove branch ${current}? Referenced branch data will be rejected by preflight.`,
-            "Remove",
-            "Cancel",
+            "删除分支",
+            `确定要删除分支“${current}”吗？若仍有被引用的分支数据，前置校验将拒绝删除。`,
+            "删除",
+            "取消",
         );
         if (!confirmed || dialog.isDisposed) return;
         await runBranch(prepareRemoveProjectBranch(options.getWorkingProject(), current));
@@ -964,7 +964,7 @@ export function showProjectSettingsEditor(options: ProjectSettingsEditorContext)
         try {
             await options.runWorkspaceTextFileTask(async (files) => {
                 const rows = readRows(languageList, ["title", "path"]);
-                if (rows.length === 0) throw new Error("Add at least one language row first.");
+                if (rows.length === 0) throw new Error("请先至少添加一行语言文件配置。");
                 const paths = rows.map((row) => normalizeBrowserLanguagePath(row.path));
                 if (new Set(paths.map((path) => path.toLocaleLowerCase())).size !== paths.length) {
                     throw new Error("Language file paths must be unique.");

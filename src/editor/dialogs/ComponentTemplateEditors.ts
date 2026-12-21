@@ -11,7 +11,7 @@ import {
     prepareAddWindowFrameComponent,
     type ButtonStateResourceUrls,
 } from "../commands/PackageComponentTransactions";
-import { addDialogBackground, createInspectorButton, disposePopupMenu } from "../ui/EditorFormControls";
+import { addDialogBackground, bindModalDialogLifecycle, createInspectorButton, disposePopupMenu } from "../ui/EditorFormControls";
 
 export type ComponentTemplateEditorContext = {
     packageId: string | null;
@@ -339,8 +339,17 @@ export function showPopupMenuTemplateEditor(options: ComponentTemplateEditorCont
 }
 
 function showTemplateDialog(options: ComponentTemplateEditorContext, config: TemplateDialogOptions): void {
+    const templateKindLabels: Record<string, string> = {
+        Button: "按钮",
+        Label: "标签",
+        ComboBox: "下拉框",
+        ProgressBar: "进度条",
+        Slider: "滑动条",
+        ScrollBar: "滚动条",
+    };
+    const kindLabel = templateKindLabels[config.templateKind] || config.templateKind;
     if (!options.packageId) {
-        options.setStatus(`${config.templateKind} creation requires a selected package and connected browser live session.`);
+        options.setStatus(`新建${kindLabel}需要先选中资源包并连接浏览器编辑会话。`);
         return;
     }
     const packageId = options.packageId;
@@ -351,7 +360,7 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
     const content = fgui.UIPackage.createObject("Builder", config.dialogResource).asCom;
     addDialogBackground(content);
     dialog.contentPane = content;
-    content.getChild("frame").asLabel.title = `Create ${config.templateKind} in ${options.packageName}`;
+    content.getChild("frame").asLabel.title = `在 ${options.packageName} 中新建${kindLabel}`;
     const nameInput = getEmbeddedTextInput(content, config.nameChild || "n3");
     const pathInput = getEmbeddedTextInput(content, config.pathChild || "n13");
     nameInput.text = options.createAvailableName(config.templateKind);
@@ -464,15 +473,13 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
         });
     }
 
-    const close = (): void => {
-        clearActivePopup();
-        if (!dialog.isDisposed) dialog.dispose();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        clearActivePopup();
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: clearActivePopup,
     });
+    const close = lifecycle.close;
     content.getChild(config.cancelChild || "n7").asButton.onClick(options.eventOwner, close);
     content.getChild(config.submitChild).asButton.onClick(options.eventOwner, () => void submit());
     options.setActiveDialog(dialog);
@@ -480,7 +487,7 @@ function showTemplateDialog(options: ComponentTemplateEditorContext, config: Tem
     dialog.centerOn(fgui.GRoot.inst, true);
     nameInput.requestFocus();
     options.setDebugAttribute("data-fairy-editor-component-template-dialog", `${config.templateKind}:open`);
-    options.setStatus(`Editing ${config.templateKind} component recipe.`);
+    options.setStatus(`正在配置${kindLabel}模板。`);
 }
 
 function readResourceSlot(content: fgui.GComponent, childName: string): string {

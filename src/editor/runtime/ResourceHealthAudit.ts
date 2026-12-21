@@ -17,7 +17,7 @@ export interface ResourceHealthIssue {
     label: string;
     detail: string;
     entries: ResourceHealthEntry[];
-    repair: "remove" | "rename" | null;
+    repair: "remove" | "rename" | "merge" | null;
 }
 
 export interface ResourceHealthReport {
@@ -140,13 +140,26 @@ export async function auditProjectResources(
     }));
     for (const [key, entries] of duplicateCandidates) {
         if (entries.length < 2) continue;
+        entries.sort((left, right) => (
+            right.incomingReferences - left.incomingReferences
+            || left.packageName.localeCompare(right.packageName)
+            || left.path.localeCompare(right.path)
+            || left.name.localeCompare(right.name)
+        ));
+        const branchCounts = new Map<string, number>();
+        for (const entry of entries) {
+            branchCounts.set(entry.branch, (branchCounts.get(entry.branch) || 0) + 1);
+        }
+        const canMergeSameBranch = [...branchCounts.values()].some((count) => count >= 2);
         issues.push({
             id: `duplicate:${key}`,
             kind: "duplicate",
             label: issueLabel("duplicate", entries),
-            detail: "Exact SHA-256 byte duplicates. Referenced-resource merge stays read-only until reference rewrite is supported.",
+            detail: canMergeSameBranch
+                ? "Exact SHA-256 byte duplicates. Select duplicate entries to merge into a kept resource via atomic reference retargeting."
+                : "Exact SHA-256 byte duplicates across different branches; cross-branch merge is not supported.",
             entries,
-            repair: null,
+            repair: canMergeSameBranch ? "merge" : null,
         });
     }
 

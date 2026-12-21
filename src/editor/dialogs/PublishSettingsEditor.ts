@@ -1,5 +1,6 @@
 import {
     prepareSetImageResourceProps,
+    prepareSetMovieClipResourceProps,
     prepareUpdateSettingsBatch,
     readImageResourceProps,
     type HighRiskTransactionPreparation,
@@ -246,12 +247,15 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         jpegQuality: pkg.jpegQuality ?? null,
         publish: packagePublish(pkg),
     }]));
-    const pendingImageAtlasModes = new Map<string, string>();
-    const imageAtlasKey = (packageId: string, resourceId: string): string => `${packageId}\0${resourceId}`;
-    const imageAtlasMode = (pkg: PackageLike, resource: JsonObject): string => (
-        pendingImageAtlasModes.get(imageAtlasKey(pkg.id, String(resource.id || "")))
-        ?? String(object(resource.image).textureSetMode || "")
-    );
+    const pendingResourceAtlasModes = new Map<string, string>();
+    const resourceAtlasKey = (packageId: string, resourceId: string): string => `${packageId}\0${resourceId}`;
+    const resourceAtlasMode = (pkg: PackageLike, resource: JsonObject): string => {
+        const pending = pendingResourceAtlasModes.get(resourceAtlasKey(pkg.id, String(resource.id || "")));
+        if (pending !== undefined) return pending;
+        if (resource.kind === "image") return String(object(resource.image).textureSetMode || "");
+        if (resource.kind === "movieClip") return String(object(resource.movieClip).textureSetMode || "");
+        return "";
+    };
     let selectedPackageId = "";
     const excludedList = packagePanel.getChild("excludedList").asList;
     const renderExcluded = (): void => {
@@ -413,14 +417,17 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             const resources = Array.isArray(pkg.resources) ? pkg.resources.map(object) : [];
             for (const resource of resources.filter((candidate) => candidate.kind === "image" || candidate.kind === "movieClip" || candidate.kind === "font")) {
                 const item = resourceList.addItemFromPool().asButton;
+                const assignable = resource.kind === "image" || resource.kind === "movieClip";
                 item.title = String(resource.name || resource.id || "resource");
                 item.data = { resourceId: String(resource.id || ""), kind: String(resource.kind || "") };
-                item.selected = Boolean(atlas && resource.kind === "image" && imageAtlasMode(pkg, resource) === String(atlas.index));
-                item.touchable = Boolean(atlas && resource.kind === "image");
-                item.grayed = resource.kind !== "image";
+                item.selected = Boolean(atlas && assignable && resourceAtlasMode(pkg, resource) === String(atlas.index));
+                item.touchable = Boolean(atlas && assignable);
+                item.grayed = !assignable;
                 item.tooltips = resource.kind === "image"
                     ? "点击切换该图片是否属于当前 Atlas 页。"
-                    : "当前 OpenFairyGUI UAM 未给 MovieClip/Font 暴露 textureSetMode，浏览器端不能安全改写其 Atlas 归属。";
+                    : resource.kind === "movieClip"
+                        ? "点击切换该动画是否属于当前 Atlas 页。"
+                        : "位图字体的图集归属由其关联图片资源的纹理集决定（可在字体编辑器修改关联纹理）。";
             }
         };
         const renderAtlases = (): void => {
@@ -445,13 +452,13 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         resourceList.on(fgui.Events.CLICK_ITEM, options.eventOwner, (itemObject: fgui.GObject) => {
             const atlas = atlases[selectedAtlas];
             const data = itemObject.data as { resourceId?: string; kind?: string } | null;
-            if (!atlas || data?.kind !== "image" || !data.resourceId) return;
+            if (!atlas || (data?.kind !== "image" && data?.kind !== "movieClip") || !data.resourceId) return;
             const resource = (pkg.resources || []).map(object).find((candidate) => candidate.id === data.resourceId);
             if (!resource) return;
-            const key = imageAtlasKey(pkg.id, data.resourceId);
-            pendingImageAtlasModes.set(
+            const key = resourceAtlasKey(pkg.id, data.resourceId);
+            pendingResourceAtlasModes.set(
                 key,
-                imageAtlasMode(pkg, resource) === String(atlas.index) ? "" : String(atlas.index),
+                resourceAtlasMode(pkg, resource) === String(atlas.index) ? "" : String(atlas.index),
             );
             renderResources();
         });
@@ -480,9 +487,11 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         removeAtlas.onClick(options.eventOwner, () => {
             const removed = atlases[selectedAtlas];
             if (!removed) return;
-            for (const resource of (pkg.resources || []).map(object).filter((candidate) => candidate.kind === "image")) {
-                if (imageAtlasMode(pkg, resource) === String(removed.index)) {
-                    pendingImageAtlasModes.set(imageAtlasKey(pkg.id, String(resource.id || "")), "");
+            for (const resource of (pkg.resources || []).map(object).filter((candidate) => (
+                candidate.kind === "image" || candidate.kind === "movieClip"
+            ))) {
+                if (resourceAtlasMode(pkg, resource) === String(removed.index)) {
+                    pendingResourceAtlasModes.set(resourceAtlasKey(pkg.id, String(resource.id || "")), "");
                 }
             }
             atlases.splice(selectedAtlas, 1);
@@ -510,7 +519,7 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             const maxAtlasIndex = Number(max.title);
             if (!Number.isInteger(maxAtlasIndex) || maxAtlasIndex < 0 || maxAtlasIndex > 255
                 || atlases.some((atlas) => atlas.index < 0 || atlas.index > maxAtlasIndex)) {
-                options.setStatus("Atlas indexes must be integers between 0 and the maximum atlas index.");
+                options.setStatus("纹理集索引必须是 0 到最大索引之间的整数。");
                 return;
             }
             currentPublish = { ...currentPublish, maxAtlasIndex, atlases };
@@ -615,21 +624,36 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             return;
         }
         const transactions: EditorHighRiskTransaction[] = preparation.ok ? [preparation.transaction] : [];
-        for (const [key, textureSetMode] of pendingImageAtlasModes) {
+        for (const [key, textureSetMode] of pendingResourceAtlasModes) {
             const [packageId, resourceId] = key.split("\0");
             const currentProject = workingProject as { packages?: PackageLike[] } | null;
             const resource = currentProject?.packages?.find((pkg) => pkg.id === packageId)
                 ?.resources?.map(object).find((candidate) => candidate.id === resourceId);
-            if (!resource || resource.kind !== "image") continue;
-            const imagePreparation = prepareSetImageResourceProps(
-                workingProject,
-                { packageId, resourceId },
-                { ...readImageResourceProps(resource), textureSetMode },
-            );
-            if (imagePreparation.ok) transactions.push(imagePreparation.transaction);
-            else if (imagePreparation.code !== "image_properties_unchanged") {
-                await options.applyPreparation(imagePreparation);
-                return;
+            if (!resource) continue;
+            if (resource.kind === "image") {
+                const imagePreparation = prepareSetImageResourceProps(
+                    workingProject,
+                    { packageId, resourceId },
+                    { ...readImageResourceProps(resource), textureSetMode },
+                );
+                if (imagePreparation.ok) transactions.push(imagePreparation.transaction);
+                else if (imagePreparation.code !== "image_properties_unchanged") {
+                    await options.applyPreparation(imagePreparation);
+                    return;
+                }
+            } else if (resource.kind === "movieClip") {
+                const draftMaxAtlas = Number(object(drafts.get(packageId)?.publish).maxAtlasIndex ?? 10);
+                const movieClipPreparation = prepareSetMovieClipResourceProps(
+                    workingProject,
+                    { packageId, resourceId },
+                    { textureSetMode },
+                    { maxAtlasIndex: Number.isInteger(draftMaxAtlas) ? draftMaxAtlas : undefined },
+                );
+                if (movieClipPreparation.ok) transactions.push(movieClipPreparation.transaction);
+                else if (movieClipPreparation.code !== "movieclip_properties_unchanged") {
+                    await options.applyPreparation(movieClipPreparation);
+                    return;
+                }
             }
         }
         if (transactions.length) {

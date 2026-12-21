@@ -8,6 +8,21 @@ import {
     type TimelineTrack,
 } from "../runtime/AuthoringTransitionPreview";
 
+const TIMELINE_NODE_TYPE_ICONS: Record<string, string> = {
+    GImage: "icon_image",
+    GMovieClip: "icon_movieclip",
+    GLoader: "icon_loader",
+    GLoader3D: "icon_loader",
+    GComponent: "icon_component",
+    GList: "icon_list",
+    GTree: "icon_list",
+    GGraph: "icon_graph",
+    GGroup: "icon_group",
+    GTextField: "icon_text",
+    GRichTextField: "icon_richtext",
+    GTextInput: "icon_inputtext",
+};
+
 export interface TimelineTransitionData {
     name: string;
     autoPlay: boolean;
@@ -26,6 +41,7 @@ export interface TimelineItemData {
 
 export interface TimelineModel {
     fps?: number;
+    autoPlayRepeat?: number;
     items?: Array<{
         targetNodeId?: string;
         actionType?: number;
@@ -71,6 +87,7 @@ type TimelineScrubState = {
 };
 
 const DEFAULT_TIMELINE_PIXELS_PER_FRAME = 10;
+const TIMELINE_SCALE_STEPS = [5, 6, 8, 10, 12, 16, 20] as const;
 
 export class TimelinePanelController {
     private selectedItemIndex = -1;
@@ -82,8 +99,11 @@ export class TimelinePanelController {
     private currentFrame = 0;
     private maxFrame = 0;
     private currentFps = 24;
+    private autoPlayRepeat = 1;
+    private playLoopRemaining = 1;
     private activeTransitionName = "";
     private playing = false;
+    private recording = false;
     private playStartMs = 0;
     private playStartFrame = 0;
     private playRafId: number | null = null;
@@ -112,8 +132,14 @@ export class TimelinePanelController {
         const maxFrameSlider = this.view.getChild("maxFrame")?.asSlider;
         if (maxFrameSlider) {
             maxFrameSlider.value = 10;
+            maxFrameSlider.tooltips = "调整时间轴帧刻度缩放";
             maxFrameSlider.on(fgui.Events.STATE_CHANGED, this, this.onMaxFrameSliderChanged);
         }
+        const frameLabel = this.view.getChild("n24");
+        if (frameLabel) frameLabel.text = "帧:";
+        const timeLabel = this.view.getChild("n26");
+        if (timeLabel) timeLabel.text = "时间:";
+        this.configureRecordToggle();
     }
 
     private ensureOpaqueBackground(): void {
@@ -176,6 +202,7 @@ export class TimelinePanelController {
             ["timelineRemoveAction", this.callbacks.onRemove],
             ["timelineTransitionProps", this.callbacks.onEditTransitionProperties],
             ["timelinePlayAction", this.onPlayToggleClick],
+            ["timelineRecordAction", this.onRecordToggleClick],
         ] as const) {
             const button = this.view.getChild(name);
             if (!button) continue;
@@ -207,6 +234,16 @@ export class TimelinePanelController {
         return this.playing;
     }
 
+    isRecording(): boolean {
+        return this.recording && this.liveSession && Boolean(this.activeTransitionName);
+    }
+
+    setRecording(enabled: boolean): void {
+        this.recording = enabled;
+        this.updateRecordButtonLabel();
+        this.callbacks.setDebugAttribute("data-fairy-editor-timeline-recording", enabled ? "on" : "off");
+    }
+
     togglePlay(): boolean {
         if (this.playing) {
             this.stopPlayback(true);
@@ -215,6 +252,9 @@ export class TimelinePanelController {
         if (!this.activeTransitionName) return false;
         this.playing = true;
         this.playStartFrame = this.currentFrame >= this.maxFrame ? 0 : this.currentFrame;
+        this.playLoopRemaining = this.autoPlayRepeat < 0
+            ? Number.POSITIVE_INFINITY
+            : Math.max(1, this.autoPlayRepeat);
         this.playStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
         this.updatePlayButtonLabel();
         this.setCurrentFrame(this.playStartFrame, true);
@@ -267,6 +307,7 @@ export class TimelinePanelController {
         visible: boolean,
         editingBar: fgui.GLabel,
         nodeNames: ReadonlyMap<string, string> = new Map(),
+        nodeTypes: ReadonlyMap<string, string> = new Map(),
     ): void {
         if (selectedTransitionName !== this.activeTransitionName) {
             this.stopPlayback(false);
@@ -305,6 +346,12 @@ export class TimelinePanelController {
         );
         this.maxFrame = maxFrame;
         this.currentFps = Math.max(1, Math.round(Number(selectedModel?.fps || 24)));
+        this.autoPlayRepeat = Number.isInteger(selectedModel?.autoPlayRepeat)
+            ? Number(selectedModel?.autoPlayRepeat)
+            : 1;
+        if (!selectedTransitionName || !liveSession) {
+            this.recording = false;
+        }
         if (this.currentFrame > Math.max(maxFrame, 60)) {
             this.currentFrame = maxFrame;
         }
@@ -318,7 +365,9 @@ export class TimelinePanelController {
 
             const nameItem = nameList.addItemFromPool().asButton;
             nameItem.title = track.targetName;
-            nameItem.icon = fgui.UIPackage.getItemURL("Builder", "icon_component");
+            const nodeType = nodeTypes.get(track.targetNodeId) || "";
+            const iconKey = TIMELINE_NODE_TYPE_ICONS[nodeType] || "icon_component";
+            nameItem.icon = fgui.UIPackage.getItemURL("Builder", iconKey);
             nameItem.selected = trackSelected;
             nameItem.data = activeTrackItem;
             nameItem.tooltips = `${track.targetName} · ${track.actionLabel}（${track.items.length} 个关键帧/补间）\n单击选中，双击编辑，右键打开轨道菜单。`;
@@ -368,7 +417,9 @@ export class TimelinePanelController {
         this.setActionState("timelineRemoveAction", liveSession && this.selectedItemIndex >= 0);
         this.setActionState("timelineTransitionProps", liveSession && Boolean(selectedTransitionName));
         this.setActionState("timelinePlayAction", Boolean(selectedTransitionName) && items.length > 0);
+        this.setActionState("timelineRecordAction", liveSession && Boolean(selectedTransitionName));
         this.updatePlayButtonLabel();
+        this.updateRecordButtonLabel();
         const prompt = this.view.getChild("prompt");
         if (prompt) {
             prompt.text = transitions.length > 0
@@ -415,6 +466,41 @@ export class TimelinePanelController {
         }
     }
 
+    private configureRecordToggle(): void {
+        const recordButton = createInspectorButton(
+            this.view,
+            "timelineRecordAction",
+            "● 录制",
+            280,
+            Math.max(0, this.view.height - 19),
+            64,
+        );
+        recordButton.setSize(64, 18);
+        recordButton.addRelation(this.view, fgui.RelationType.Bottom_Bottom);
+        recordButton.tooltips = "开启后，在画布拖拽/缩放/旋转元件会自动在当前帧录制关键帧";
+        recordButton.onClick(this, this.onRecordToggleClick);
+        this.updateRecordButtonLabel();
+    }
+
+    private onRecordToggleClick(event?: Laya.Event): void {
+        event?.stopPropagation?.();
+        if (!this.liveSession || !this.activeTransitionName) return;
+        this.setRecording(!this.recording);
+        this.callbacks.setStatus(
+            this.recording
+                ? `已开启时间轴关键帧录制（当前帧：${this.currentFrame}）。`
+                : "已关闭时间轴关键帧录制。",
+        );
+    }
+
+    private updateRecordButtonLabel(): void {
+        const button = this.view.getChild("timelineRecordAction")?.asButton;
+        if (!button) return;
+        button.title = this.recording ? "● 录制中" : "● 录制";
+        button.titleColor = this.recording ? "#ff6b6b" : "#bdbdbd";
+        button.selected = this.recording;
+    }
+
     private onPlayToggleClick(): void {
         this.togglePlay();
     }
@@ -434,6 +520,14 @@ export class TimelinePanelController {
             const elapsedSeconds = Math.max(0, (now - this.playStartMs) / 1000);
             const nextFrame = this.playStartFrame + Math.floor(elapsedSeconds * this.currentFps);
             if (nextFrame >= this.maxFrame) {
+                if (this.playLoopRemaining > 1) {
+                    if (Number.isFinite(this.playLoopRemaining)) this.playLoopRemaining -= 1;
+                    this.playStartFrame = 0;
+                    this.playStartMs = now;
+                    this.setCurrentFrame(0, true);
+                    this.schedulePlayStep();
+                    return;
+                }
                 this.setCurrentFrame(this.maxFrame, true);
                 this.stopPlayback(false);
                 this.callbacks.setStatus(`动效 ${this.activeTransitionName} 预览播放完成（${this.maxFrame} 帧）。`);
@@ -447,22 +541,46 @@ export class TimelinePanelController {
     }
 
     private renderTrackMarkers(row: fgui.GButton, track: TimelineTrack): void {
+        if (this.pixelsPerFrame !== DEFAULT_TIMELINE_PIXELS_PER_FRAME) {
+            const majorStep = this.pixelsPerFrame * 10;
+            for (let gx = majorStep; gx < row.width; gx += majorStep) {
+                const tick = new fgui.GGraph();
+                tick.name = `timelineGridTick_${gx}`;
+                tick.touchable = false;
+                tick.setXY(gx, 0);
+                tick.setSize(1, Math.max(18, row.height));
+                tick.drawRect(0, "rgba(255,255,255,0.08)", "rgba(255,255,255,0.08)");
+                row.addChildAt(tick, 0);
+                this.dynamicRowOverlays.push(tick);
+            }
+        }
         for (const entry of track.items) {
             const selected = entry.itemIndex === this.selectedItemIndex;
             const markerX = entry.time * this.pixelsPerFrame;
-            if (entry.tween && !selected) {
-                const bar = new fgui.GGraph();
-                bar.name = `timelineTrackBar_${entry.itemIndex}`;
-                bar.touchable = true;
-                bar.setXY(markerX, 3);
-                bar.setSize(Math.max(8, entry.duration * this.pixelsPerFrame), 14);
-                bar.drawRect(1, "#4e89c4", "rgba(78,137,196,0.35)");
-                bar.on(Laya.Event.MOUSE_DOWN, this, (event: Laya.Event) => {
-                    event.stopPropagation();
-                    this.select(entry);
-                });
-                row.addChild(bar);
-                this.dynamicRowOverlays.push(bar);
+            if (entry.tween) {
+                const barWidth = Math.max(8, entry.duration * this.pixelsPerFrame);
+                if (!selected) {
+                    const bar = new fgui.GGraph();
+                    bar.name = `timelineTrackBar_${entry.itemIndex}`;
+                    bar.touchable = true;
+                    bar.setXY(markerX, 3);
+                    bar.setSize(barWidth, 14);
+                    bar.drawRect(1, "#4e89c4", "rgba(78,137,196,0.35)");
+                    bar.on(Laya.Event.MOUSE_DOWN, this, (event: Laya.Event) => {
+                        event.stopPropagation();
+                        this.select(entry);
+                    });
+                    row.addChild(bar);
+                    this.dynamicRowOverlays.push(bar);
+                }
+                const endDot = new fgui.GGraph();
+                endDot.name = `timelineTweenEnd_${entry.itemIndex}`;
+                endDot.touchable = false;
+                endDot.setXY(Math.max(0, markerX + barWidth - 3), 6);
+                endDot.setSize(6, 6);
+                endDot.drawRect(1, selected ? "#ffffff" : "#8ac6ff", selected ? "#57d6ff" : "#4e89c4");
+                row.addChild(endDot);
+                this.dynamicRowOverlays.push(endDot);
             }
             const dot = new fgui.GGraph();
             dot.name = `timelineKeyDot_${entry.itemIndex}`;
@@ -553,7 +671,12 @@ export class TimelinePanelController {
     private onMaxFrameSliderChanged(): void {
         const slider = this.view.getChild("maxFrame")?.asSlider;
         if (!slider) return;
-        const nextScale = Math.max(4, Math.min(16, Math.round(4 + slider.value * 0.6)));
+        const ratio = Math.max(0, Math.min(1, slider.value / Math.max(1, slider.max || 20)));
+        const stepIndex = Math.min(
+            TIMELINE_SCALE_STEPS.length - 1,
+            Math.round(ratio * (TIMELINE_SCALE_STEPS.length - 1)),
+        );
+        const nextScale = TIMELINE_SCALE_STEPS[stepIndex];
         if (nextScale === this.pixelsPerFrame) return;
         this.pixelsPerFrame = nextScale;
         this.callbacks.onSelection();

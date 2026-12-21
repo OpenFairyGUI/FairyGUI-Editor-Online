@@ -177,6 +177,8 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
     pluginView.getChild("reload").visible = false;
     content.addChild(pluginView);
     const list = pluginView.getChild("list").asList;
+    list.setXY(0, 0);
+    list.setSize(536, 468);
     list.selectionMode = fgui.ListSelectionMode.Single;
     const install = createInspectorButton(content, "browserPluginInstall", "安装插件…", 12, 506, 92);
     const reload = createInspectorButton(content, "browserPluginReload", "重新载入", 112, 506, 88);
@@ -206,22 +208,36 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
         for (const plugin of plugins) {
             const item = list.addItemFromPool().asButton;
             item.data = plugin;
-            item.asCom.getChild("name").asTextField.text = `${plugin.name}  ${plugin.version}`;
-            item.asCom.getChild("desc").asTextField.text = plugin.error
+            const nameField = item.asCom.getChild("name").asTextField;
+            const descField = item.asCom.getChild("desc").asTextField;
+            const authorField = item.asCom.getChild("author").asTextField;
+            nameField.text = `${plugin.name}  ${plugin.version}`;
+            descField.singleLine = false;
+            descField.autoSize = fgui.AutoSizeType.Height;
+            descField.width = Math.max(200, list.width - descField.x - 24);
+            descField.text = plugin.error
                 ? `错误：${plugin.error}`
                 : plugin.lastReloadDiff
                     ? `${plugin.lastReloadDiff.permissionsEscalated ? "⚠ " : ""}已重载：${formatBrowserPluginReloadDiff(plugin.lastReloadDiff)}`
                     : plugin.description || "无说明";
-            item.asCom.getChild("author").asTextField.text = [
+            descField.ensureSizeCorrect();
+            authorField.text = [
                 plugin.enabled ? "已启用" : "已停用",
                 `权限：${plugin.permissions.join("、") || "无"}`,
+                plugin.componentExtensions.length > 0
+                    ? `自定义扩展：${plugin.componentExtensions.length} 项`
+                    : "",
                 `来源：${formatPluginSource(plugin.manifestUrl)}`,
-            ].join(" · ");
-            item.setSize(list.width, 73);
+            ].filter(Boolean).join(" · ");
+            authorField.y = Math.max(52, Math.ceil(descField.y + descField.height + 4));
+            item.setSize(list.width, Math.max(76, Math.ceil(authorField.y + authorField.height + 8)));
             item.tooltips = [
                 `ID: ${plugin.id}`,
                 `清单：${plugin.manifestUrl}`,
                 `权限：${plugin.permissions.join("、") || "无"}`,
+                plugin.componentExtensions.length > 0
+                    ? `自定义组件扩展：${plugin.componentExtensions.map((ext) => `${ext.displayName} (${ext.id} -> ${ext.baseExtensionType || "Component"})`).join("、")}`
+                    : "",
                 plugin.lastReloadDiff ? `重载变化：${formatBrowserPluginReloadDiff(plugin.lastReloadDiff)}` : "",
             ].filter(Boolean).join("\n");
             if (plugin.id === selectedId) list.selectedIndex = list.numChildren - 1;

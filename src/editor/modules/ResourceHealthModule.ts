@@ -23,13 +23,15 @@ export function createResourceHealthModule(): EditorModule<FairyGuiEditorWorkben
                 getWorkingProject: () => session.liveSessionBridge.getWorkingProject(),
                 getActiveDialog: () => dialogs.controller.getActiveDialog(),
                 setActiveDialog: (dialog: fgui.Window | null) => dialogs.controller.setActiveDialog(dialog),
-                countIncomingReferences: (selector: EditorResourceSelector) => (
-                    queryProjectResourceReferences(
+                countIncomingReferences: (selector: EditorResourceSelector) => {
+                    const queried = session.liveSessionBridge.queryResourceReferences(selector);
+                    if (queried) return queried.totalMatched ?? queried.references.length;
+                    return queryProjectResourceReferences(
                         session.liveSessionBridge.getWorkingProject(),
                         selector,
                         "incoming",
-                    ).reduce((count, reference) => count + reference.count, 0)
-                ),
+                    ).reduce((count, reference) => count + reference.count, 0);
+                },
                 locate: (entry: ResourceHealthEntry) => {
                     resourceAuthoring.selectLibraryResource(entry.packageId, entry.resourceId);
                     chrome.setDebugAttribute(
@@ -38,8 +40,8 @@ export function createResourceHealthModule(): EditorModule<FairyGuiEditorWorkben
                     );
                     chrome.setStatus(`已在资源库中定位 ${entry.packageName}/${entry.name}。`);
                 },
-                repair: (issue: ResourceHealthIssue, entries: ResourceHealthEntry[]) => (
-                    resourceAuthoring.repairResourceHealthIssue(issue, entries)
+                repair: (issue: ResourceHealthIssue, entries: ResourceHealthEntry[], keeper?: ResourceHealthEntry) => (
+                    resourceAuthoring.repairResourceHealthIssue(issue, entries, keeper)
                 ),
                 setDebugAttribute: (name: string, value: string) => chrome.setDebugAttribute(name, value),
                 setStatus: (message: string) => chrome.setStatus(message),

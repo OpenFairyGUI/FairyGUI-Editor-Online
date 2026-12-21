@@ -3,7 +3,10 @@ import type {
     EditorHighRiskTransaction,
     EditorResourceFolderSelector,
     EditorResourceSelector,
+    FontResourcePropsUpdate,
+    FontResourceRenderMode,
     ImageResourceEditableProps,
+    MovieClipResourcePropsUpdate,
     SetResourceFavoriteOperation,
     SetResourceFolderFavoriteOperation,
 } from "../model/EditorCommand";
@@ -13,6 +16,8 @@ import {
     UamPackageLike,
     UamResourceLike,
     getHighRiskWorkingProject,
+    getPackageMaxAtlasIndex,
+    isCanonicalResourceAtlasMode,
     findPackage,
     findResource,
     normalizeResourcePath,
@@ -31,6 +36,16 @@ import {
     probeImageSourceDimensions,
 } from "./ImageSourceProbe";
 
+export { getPackageMaxAtlasIndex, isCanonicalResourceAtlasMode } from "./AuthoringTransactionSupport";
+export {
+    prepareMergeDuplicateResources,
+    prepareRetargetResourceReferences,
+} from "./ResourceRetargetTransactions";
+export type {
+    CollectInboundReferencesFn,
+    InboundResourceReferenceLocation,
+    InboundResourceReferencesSnapshot,
+} from "./ResourceRetargetTransactions";
 export { encodeMovieClipJta, parseMovieClipJta } from "./MovieClipJtaCodec";
 export type { MovieClipJta, MovieClipJtaFrame } from "./MovieClipJtaCodec";
 export { parseMovieClipSpriteSheetDescriptor } from "./MovieClipSpriteSheetCodec";
@@ -756,6 +771,223 @@ export function prepareSetImageResourceProps(
                 kind: "setImageResourceProps",
                 selector,
                 props: current,
+            },
+        },
+    };
+}
+
+export const FONT_RESOURCE_RENDER_MODES: readonly FontResourceRenderMode[] = [
+    "",
+    "smooth",
+    "smooth_hinted",
+    "raster_hinted",
+    "sdfaa",
+];
+
+const EXTERNAL_FONT_FILE_PATTERN = /\.(?:ttf|ttc|otf)$/i;
+
+export function readMovieClipResourceProps(resource: UamResourceLike): {
+    textureSetMode: string;
+    smoothing: boolean;
+} {
+    return {
+        textureSetMode: String(resource.movieClip?.textureSetMode || ""),
+        smoothing: resource.movieClip?.smoothing ?? true,
+    };
+}
+
+export function prepareSetMovieClipResourceProps(
+    projectValue: unknown,
+    selector: EditorResourceSelector,
+    props: MovieClipResourcePropsUpdate,
+    options: { maxAtlasIndex?: number } = {},
+): HighRiskTransactionPreparation {
+    const pkg = findPackage(projectValue, selector.packageId);
+    const resource = findResource(projectValue, selector);
+    if (!pkg || !resource || resource.kind !== "movieClip") {
+        return { ok: false, code: "movieclip_resource_not_found", message: "The selected resource is not a MovieClip." };
+    }
+    const keys = Object.keys(props).filter((key) => props[key as keyof MovieClipResourcePropsUpdate] !== undefined);
+    if (keys.length === 0) {
+        return { ok: false, code: "invalid_movieclip_properties", message: "Specify at least one MovieClip property to update." };
+    }
+    const current = readMovieClipResourceProps(resource);
+    const maxAtlasIndex = getPackageMaxAtlasIndex(pkg, options.maxAtlasIndex);
+    const forwardProps: MovieClipResourcePropsUpdate = {};
+    const inverseProps: MovieClipResourcePropsUpdate = {};
+    if (props.textureSetMode !== undefined) {
+        if (!isCanonicalResourceAtlasMode(props.textureSetMode, maxAtlasIndex)) {
+            return {
+                ok: false,
+                code: "invalid_movieclip_properties",
+                message: `MovieClip textureSetMode must be empty, "alone", "alone_npot", "alone_mof", or a canonical slot index from 0 to ${maxAtlasIndex}.`,
+            };
+        }
+        if (props.textureSetMode !== current.textureSetMode) {
+            forwardProps.textureSetMode = props.textureSetMode;
+            inverseProps.textureSetMode = current.textureSetMode;
+        }
+    }
+    if (props.smoothing !== undefined) {
+        if (typeof props.smoothing !== "boolean") {
+            return { ok: false, code: "invalid_movieclip_properties", message: "MovieClip smoothing must be boolean." };
+        }
+        if (props.smoothing !== current.smoothing) {
+            forwardProps.smoothing = props.smoothing;
+            inverseProps.smoothing = current.smoothing;
+        }
+    }
+    if (Object.keys(forwardProps).length === 0) {
+        return { ok: false, code: "movieclip_properties_unchanged", message: "MovieClip properties are unchanged." };
+    }
+    return {
+        ok: true,
+        transaction: {
+            summary: `Update MovieClip properties for ${resource.name || resource.id || selector.resourceId}`,
+            operation: {
+                opId: createOpId("set-movieclip-resource-props"),
+                kind: "setMovieClipResourceProps",
+                selector,
+                props: forwardProps,
+            },
+            inverseOperation: {
+                opId: createOpId("set-movieclip-resource-props-undo"),
+                kind: "setMovieClipResourceProps",
+                selector,
+                props: inverseProps,
+            },
+        },
+    };
+}
+
+export function isExternalFontResource(resource: UamResourceLike): boolean {
+    const fileName = String(resource.fileName || resource.file || resource.name || "");
+    return EXTERNAL_FONT_FILE_PATTERN.test(fileName);
+}
+
+export function readFontResourceProps(resource: UamResourceLike): {
+    textureId: string;
+    renderMode: FontResourceRenderMode;
+    samplePointSize: number;
+    isExternalFont: boolean;
+} {
+    const metadata = (resource.metadata && typeof resource.metadata === "object"
+        ? resource.metadata
+        : {}) as Record<string, unknown>;
+    const rawRenderMode = String(metadata.renderMode || "");
+    const renderMode: FontResourceRenderMode = FONT_RESOURCE_RENDER_MODES.includes(rawRenderMode as FontResourceRenderMode)
+        ? rawRenderMode as FontResourceRenderMode
+        : "";
+    const rawSampleSize = Number(metadata.samplePointSize ?? 0);
+    return {
+        textureId: String(metadata.textureId || ""),
+        renderMode,
+        samplePointSize: Number.isInteger(rawSampleSize) && rawSampleSize >= 0 ? rawSampleSize : 0,
+        isExternalFont: isExternalFontResource(resource),
+    };
+}
+
+export function prepareSetFontResourceProps(
+    projectValue: unknown,
+    selector: EditorResourceSelector,
+    props: FontResourcePropsUpdate,
+): HighRiskTransactionPreparation {
+    const pkg = findPackage(projectValue, selector.packageId);
+    const resource = findResource(projectValue, selector);
+    if (!pkg || !resource || resource.kind !== "font") {
+        return { ok: false, code: "font_resource_not_found", message: "The selected resource is not a font." };
+    }
+    const keys = Object.keys(props).filter((key) => props[key as keyof FontResourcePropsUpdate] !== undefined);
+    if (keys.length === 0) {
+        return { ok: false, code: "invalid_font_properties", message: "Specify at least one font property to update." };
+    }
+    const current = readFontResourceProps(resource);
+    const forwardProps: FontResourcePropsUpdate = {};
+    const inverseProps: FontResourcePropsUpdate = {};
+    if (props.textureId !== undefined) {
+        if (current.isExternalFont) {
+            return {
+                ok: false,
+                code: "invalid_font_properties",
+                message: "Font textureId is only supported on bitmap fonts, not external TTF/TTC/OTF fonts.",
+            };
+        }
+        if (typeof props.textureId !== "string") {
+            return { ok: false, code: "invalid_font_properties", message: "Font textureId must be a string." };
+        }
+        if (props.textureId) {
+            const targetImage = (pkg.resources || []).find((candidate) => candidate.id === props.textureId);
+            if (!targetImage || targetImage.kind !== "image") {
+                return {
+                    ok: false,
+                    code: "font_texture_not_found",
+                    message: `Image resource "${props.textureId}" was not found in package "${selector.packageId}".`,
+                };
+            }
+        }
+        if (props.textureId !== current.textureId) {
+            forwardProps.textureId = props.textureId;
+            inverseProps.textureId = current.textureId;
+        }
+    }
+    if (props.renderMode !== undefined) {
+        if (!current.isExternalFont) {
+            return {
+                ok: false,
+                code: "invalid_font_properties",
+                message: "Font renderMode is only supported on external TTF/TTC/OTF fonts.",
+            };
+        }
+        if (typeof props.renderMode !== "string" || !FONT_RESOURCE_RENDER_MODES.includes(props.renderMode)) {
+            return {
+                ok: false,
+                code: "invalid_font_properties",
+                message: 'Font renderMode must be empty, "smooth", "smooth_hinted", "raster_hinted", or "sdfaa".',
+            };
+        }
+        if (props.renderMode !== current.renderMode) {
+            forwardProps.renderMode = props.renderMode;
+            inverseProps.renderMode = current.renderMode;
+        }
+    }
+    if (props.samplePointSize !== undefined) {
+        if (!current.isExternalFont) {
+            return {
+                ok: false,
+                code: "invalid_font_properties",
+                message: "Font samplePointSize is only supported on external TTF/TTC/OTF fonts.",
+            };
+        }
+        if (typeof props.samplePointSize !== "number" || !Number.isInteger(props.samplePointSize) || props.samplePointSize < 0) {
+            return {
+                ok: false,
+                code: "invalid_font_properties",
+                message: "Font samplePointSize must be a non-negative integer.",
+            };
+        }
+        if (props.samplePointSize !== current.samplePointSize) {
+            forwardProps.samplePointSize = props.samplePointSize;
+            inverseProps.samplePointSize = current.samplePointSize;
+        }
+    }
+    if (Object.keys(forwardProps).length === 0) {
+        return { ok: false, code: "font_properties_unchanged", message: "Font properties are unchanged." };
+    }
+    return {
+        ok: true,
+        transaction: {
+            summary: `Update font properties for ${resource.name || resource.id || selector.resourceId}`,
+            operation: {
+                opId: createOpId("set-font-resource-props"),
+                kind: "setFontResourceProps",
+                selector,
+                props: forwardProps,
+            },
+            inverseOperation: {
+                opId: createOpId("set-font-resource-props-undo"),
+                kind: "setFontResourceProps",
+                selector,
+                props: inverseProps,
             },
         },
     };

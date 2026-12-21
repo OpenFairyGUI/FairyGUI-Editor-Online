@@ -462,6 +462,104 @@ const DEFAULT_COLOR_PRESETS: Array<{ label: string; value: string }> = [
     { label: "成功绿 (#6cc070)", value: "#6cc070" },
 ];
 
+export function bindFontSizeInput(
+    host: fgui.GObject | null | undefined,
+    options: {
+        eventOwner: object;
+        value: number;
+        editable: boolean;
+        presets?: number[];
+        onCommit?: (fontSize: number) => void;
+    },
+): {
+    getValue: () => number;
+    setValue: (value: number) => void;
+    dispose: () => void;
+} {
+    const fallback = {
+        getValue: () => options.value,
+        setValue: () => undefined,
+        dispose: () => undefined,
+    };
+    if (!host) return fallback;
+    const com = host.asCom;
+    const titleObj = com.getChild("title");
+    const btn = com.getChild("btn");
+    let current = Math.max(1, Math.round(options.value || 12));
+    let activeMenu: fgui.PopupMenu | null = null;
+    const syncText = (next: number): void => {
+        current = Math.max(1, Math.min(512, Math.round(next || 12)));
+        if (titleObj) titleObj.text = String(current);
+        else com.text = String(current);
+    };
+    syncText(current);
+    host.touchable = options.editable;
+    host.grayed = !options.editable;
+    const numericInput = titleObj as unknown as {
+        configure?: (cfg: { integer?: boolean; min?: number; max?: number }) => void;
+        editable?: boolean;
+        titleColor?: string;
+        input?: fgui.GTextInput;
+        displayObject?: Laya.Sprite;
+    } | null;
+    if (numericInput) {
+        numericInput.configure?.({ integer: true, min: 1, max: 512 });
+        if ("editable" in numericInput) numericInput.editable = options.editable;
+        if ("titleColor" in numericInput) numericInput.titleColor = options.editable ? "#bdbdbd" : "#878787";
+    }
+    const readFromText = (): void => {
+        const parsed = Number((titleObj?.text ?? com.text ?? "").trim());
+        if (Number.isFinite(parsed) && parsed > 0) {
+            current = Math.max(1, Math.min(512, Math.round(parsed)));
+            syncText(current);
+            options.onCommit?.(current);
+        } else {
+            syncText(current);
+        }
+    };
+    const onKeyDown = (event: Laya.Event): void => {
+        if (event.key === "Enter" && numericInput?.input?.nativeInput) {
+            numericInput.input.nativeInput.focus = false;
+        }
+    };
+    const onBtnClick = (event?: Laya.Event): void => {
+        event?.stopPropagation?.();
+        if (!options.editable) return;
+        disposePopupMenu(activeMenu);
+        const menu = new fgui.PopupMenu();
+        activeMenu = menu;
+        const sizes = options.presets?.length ? options.presets : [...DEFAULT_FONT_SIZE_PRESETS];
+        for (const size of sizes) {
+            menu.addItem(`${size} px`, () => {
+                syncText(size);
+                options.onCommit?.(current);
+            });
+        }
+        menu.show(btn || host);
+    };
+    if (options.editable) {
+        numericInput?.input?.on(Laya.Event.BLUR, options.eventOwner, readFromText);
+        numericInput?.input?.on(Laya.Event.KEY_DOWN, options.eventOwner, onKeyDown);
+        numericInput?.displayObject?.on("editorNumericCommit", options.eventOwner, readFromText);
+        btn?.onClick(options.eventOwner, onBtnClick);
+    }
+    return {
+        getValue: () => {
+            const parsed = Number((titleObj?.text ?? com.text ?? "").trim());
+            return Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.min(512, Math.round(parsed))) : current;
+        },
+        setValue: syncText,
+        dispose: () => {
+            numericInput?.input?.off(Laya.Event.BLUR, options.eventOwner, readFromText);
+            numericInput?.input?.off(Laya.Event.KEY_DOWN, options.eventOwner, onKeyDown);
+            numericInput?.displayObject?.off("editorNumericCommit", options.eventOwner, readFromText);
+            btn?.offClick(options.eventOwner, onBtnClick);
+            disposePopupMenu(activeMenu);
+            activeMenu = null;
+        },
+    };
+}
+
 export function bindColorInputWithPreset(
     colorControl: fgui.GObject | null | undefined,
     options: {
@@ -550,7 +648,7 @@ export function bindColorInputWithPreset(
     };
 }
 
-const DEFAULT_FONT_SIZE_PRESETS = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
+export const DEFAULT_FONT_SIZE_PRESETS = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
 
 export function bindFontSizePresetButton(
     fontSizeControl: fgui.GObject | null | undefined,

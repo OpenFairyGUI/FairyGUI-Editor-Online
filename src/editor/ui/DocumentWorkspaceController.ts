@@ -34,6 +34,12 @@ export class DocumentWorkspaceController {
     private readonly groupPathBar: fgui.GComponent;
     private readonly groupPathList: fgui.GList;
     private tabContextMenu: fgui.PopupMenu | null = null;
+    private lastRenderSnapshot: EditorProjectSnapshot | null = null;
+    private lastRenderActive: DesktopDocumentTab | null = null;
+    private lastRenderDirty = false;
+    private draggingTabId: string | null = null;
+    private dragStartStageX = 0;
+    private dragMoved = false;
 
     constructor(documentPanel: fgui.GComponent, private readonly context: DocumentWorkspaceContext) {
         this.tabs = documentPanel.getChild("tabs").asList;
@@ -67,6 +73,7 @@ export class DocumentWorkspaceController {
     }
 
     dispose(): void {
+        this.cancelTabDrag();
         disposePopupMenu(this.tabContextMenu);
         this.tabContextMenu = null;
         this.tabs.off(fgui.Events.CLICK_ITEM, this, this.onTabClick);
@@ -75,6 +82,9 @@ export class DocumentWorkspaceController {
     }
 
     render(snapshot: EditorProjectSnapshot, activeDocument: DesktopDocumentTab | null, dirty = false): void {
+        this.lastRenderSnapshot = snapshot;
+        this.lastRenderActive = activeDocument ? { ...activeDocument } : null;
+        this.lastRenderDirty = dirty;
         const availableDocuments = this.getAvailableDocuments(snapshot);
         this.openTabs = reconcileDesktopDocumentTabs(
             this.openTabs,
@@ -263,6 +273,55 @@ export class DocumentWorkspaceController {
             event.preventDefault();
             event.stopPropagation();
             this.context.closeDocument(documentTab, event);
+            return;
+        }
+        if (event.button === 0 && this.openTabs.length > 1 && typeof Laya !== "undefined" && Laya.stage) {
+            this.cancelTabDrag();
+            this.draggingTabId = getDesktopDocumentTabId(documentTab);
+            this.dragStartStageX = event.stageX;
+            this.dragMoved = false;
+            Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onTabDragMove);
+            Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onTabDragUp);
+        }
+    }
+
+    private onTabDragMove(event: Laya.Event): void {
+        if (!this.draggingTabId) return;
+        if (!this.dragMoved && Math.abs(event.stageX - this.dragStartStageX) < 10) return;
+        this.dragMoved = true;
+        const fromIndex = this.openTabs.findIndex((tab) => getDesktopDocumentTabId(tab) === this.draggingTabId);
+        if (fromIndex < 0) return;
+        const localPoint = this.tabs.globalToLocal(event.stageX, event.stageY);
+        let targetIndex = fromIndex;
+        for (let index = 0; index < this.tabs.numChildren && index < this.openTabs.length; index += 1) {
+            const child = this.tabs.getChildAt(index);
+            const midX = child.x + child.width / 2;
+            if (localPoint.x >= child.x && localPoint.x <= child.x + child.width) {
+                targetIndex = index;
+                if (fromIndex < index && localPoint.x < midX) targetIndex = Math.max(0, index - 1);
+                if (fromIndex > index && localPoint.x > midX) targetIndex = Math.min(this.openTabs.length - 1, index + 1);
+                break;
+            }
+        }
+        if (targetIndex !== fromIndex) {
+            const [moved] = this.openTabs.splice(fromIndex, 1);
+            this.openTabs.splice(targetIndex, 0, moved);
+            if (this.lastRenderSnapshot) {
+                this.render(this.lastRenderSnapshot, this.lastRenderActive, this.lastRenderDirty);
+            }
+        }
+    }
+
+    private onTabDragUp(): void {
+        this.cancelTabDrag();
+    }
+
+    private cancelTabDrag(): void {
+        this.draggingTabId = null;
+        this.dragMoved = false;
+        if (typeof Laya !== "undefined" && Laya.stage) {
+            Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTabDragMove);
+            Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTabDragUp);
         }
     }
 

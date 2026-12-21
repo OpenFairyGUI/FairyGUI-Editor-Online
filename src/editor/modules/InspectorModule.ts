@@ -65,6 +65,7 @@ export class EditorInspector extends InspectorController {
             selectedNodes: this.document.getSelectedNodes(),
             commandSession: this.session.commandAdapter.getSessionState(),
             componentCustomPropertiesEditable,
+            componentExtensions: this.session.liveSessionBridge.getComponentExtensions(),
             onCommitComponent: (size, properties) => {
                 void this.applyInlineComponentProperties(size, properties);
             },

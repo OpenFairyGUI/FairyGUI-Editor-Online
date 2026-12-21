@@ -1,4 +1,5 @@
 import type { ProjectSnapshotDisplayNode } from "../model/ProjectSnapshot";
+import { parseTimelinePathData, type TimelinePathPoint } from "../model/TimelinePathData";
 import type { AuthoringNodeVisualOverride } from "./AuthoringGearPreview";
 
 export const TIMELINE_ACTION_TYPE_LABELS: readonly string[] = [
@@ -87,6 +88,8 @@ export interface TransitionPreviewItemLike {
     easeType?: number;
     repeat?: number;
     yoyo?: boolean;
+    path?: string;
+    customEasePath?: string;
 }
 
 export interface TransitionPreviewModelLike {
@@ -94,9 +97,17 @@ export interface TransitionPreviewModelLike {
     items?: TransitionPreviewItemLike[];
 }
 
-export function evaluateEaseProgress(easeType: number, rawT: number): number {
+export function evaluateEaseProgress(
+    easeType: number,
+    rawT: number,
+    customEasePath?: string,
+): number {
     const t = Math.max(0, Math.min(1, rawT));
     if (t === 0 || t === 1 || easeType === 0) return t;
+    if (easeType === 31 && customEasePath) {
+        const evaluated = evaluateCustomEaseProgress(customEasePath, t);
+        if (evaluated !== null) return evaluated;
+    }
     switch (easeType) {
         case 1: return 1 - Math.cos((t * Math.PI) / 2); // Sine.In
         case 2: return Math.sin((t * Math.PI) / 2); // Sine.Out
@@ -121,6 +132,20 @@ export function evaluateEaseProgress(easeType: number, rawT: number): number {
         case 21: return t < 0.5
             ? (1 - Math.sqrt(1 - Math.pow(2 * t, 2))) / 2
             : (Math.sqrt(1 - Math.pow(-2 * t + 2, 2)) + 1) / 2;
+        case 22: { // Elastic.In
+            const c4 = (2 * Math.PI) / 3;
+            return -Math.pow(2, 10 * t - 10) * Math.sin((t * 10 - 10.75) * c4);
+        }
+        case 23: { // Elastic.Out
+            const c4 = (2 * Math.PI) / 3;
+            return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
+        }
+        case 24: { // Elastic.InOut
+            const c5 = (2 * Math.PI) / 4.5;
+            return t < 0.5
+                ? -(Math.pow(2, 20 * t - 10) * Math.sin((20 * t - 11.125) * c5)) / 2
+                : (Math.pow(2, -20 * t + 10) * Math.sin((20 * t - 11.125) * c5)) / 2 + 1;
+        }
         case 25: { // Back.In
             const c1 = 1.70158;
             return (c1 + 1) * t * t * t - c1 * t * t;
@@ -135,10 +160,112 @@ export function evaluateEaseProgress(easeType: number, rawT: number): number {
                 ? (Math.pow(2 * t, 2) * ((c2 + 1) * 2 * t - c2)) / 2
                 : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
         }
+        case 28: return 1 - evaluateBounceOut(1 - t); // Bounce.In
+        case 29: return evaluateBounceOut(t); // Bounce.Out
+        case 30: return t < 0.5
+            ? (1 - evaluateBounceOut(1 - 2 * t)) / 2
+            : (1 + evaluateBounceOut(2 * t - 1)) / 2; // Bounce.InOut
         default:
-            // Elastic/Bounce/Custom smooth fallback
+            // Custom smooth fallback
             return t * t * (3 - 2 * t);
     }
+}
+
+function evaluateBounceOut(rawT: number): number {
+    let t = rawT;
+    const n1 = 7.5625;
+    const d1 = 2.75;
+    if (t < 1 / d1) return n1 * t * t;
+    if (t < 2 / d1) {
+        t -= 1.5 / d1;
+        return n1 * t * t + 0.75;
+    }
+    if (t < 2.5 / d1) {
+        t -= 2.25 / d1;
+        return n1 * t * t + 0.9375;
+    }
+    t -= 2.625 / d1;
+    return n1 * t * t + 0.984375;
+}
+
+function evaluatePathSegmentPoint(
+    points: TimelinePathPoint[],
+    segment: number,
+    localT: number,
+): [number, number] {
+    const p0 = points[segment];
+    const p1 = points[segment + 1];
+    const u = Math.max(0, Math.min(1, localT));
+    const inv = 1 - u;
+    if (p0.curveType === 1) {
+        return [
+            inv * inv * p0.x + 2 * inv * u * p0.control1X + u * u * p1.x,
+            inv * inv * p0.y + 2 * inv * u * p0.control1Y + u * u * p1.y,
+        ];
+    }
+    if (p0.curveType === 2) {
+        return [
+            inv * inv * inv * p0.x
+                + 3 * inv * inv * u * p0.control1X
+                + 3 * inv * u * u * p0.control2X
+                + u * u * u * p1.x,
+            inv * inv * inv * p0.y
+                + 3 * inv * inv * u * p0.control1Y
+                + 3 * inv * u * u * p0.control2Y
+                + u * u * u * p1.y,
+        ];
+    }
+    if (p0.curveType === 3) {
+        const prev = points[Math.max(0, segment - 1)];
+        const next = points[Math.min(points.length - 1, segment + 2)];
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const catmull = (a: number, b: number, c: number, d: number): number => 0.5 * (
+            (2 * b)
+            + (-a + c) * u
+            + (2 * a - 5 * b + 4 * c - d) * u2
+            + (-a + 3 * b - 3 * c + d) * u3
+        );
+        return [
+            catmull(prev.x, p0.x, p1.x, next.x),
+            catmull(prev.y, p0.y, p1.y, next.y),
+        ];
+    }
+    return [p0.x + (p1.x - p0.x) * u, p0.y + (p1.y - p0.y) * u];
+}
+
+export function evaluateTransitionPathPoint(pathString: string, progress: number): [number, number] | null {
+    const points = parseTimelinePathData(pathString);
+    if (!points || points.length < 2) return null;
+    const scaled = Math.max(0, Math.min(1, progress)) * (points.length - 1);
+    const segment = Math.min(points.length - 2, Math.floor(scaled));
+    const localT = scaled - segment;
+    return evaluatePathSegmentPoint(points, segment, localT);
+}
+
+export function evaluateCustomEaseProgress(customEasePath: string, targetX: number): number | null {
+    const points = parseTimelinePathData(customEasePath);
+    if (!points || points.length < 2) return null;
+    const clampedX = Math.max(0, Math.min(1, targetX));
+    let segment = points.length - 2;
+    for (let index = 0; index < points.length - 1; index += 1) {
+        if (clampedX <= points[index + 1].x || index === points.length - 2) {
+            segment = index;
+            break;
+        }
+    }
+    let low = 0;
+    let high = 1;
+    let resultY = points[segment].y;
+    for (let iter = 0; iter < 14; iter += 1) {
+        const mid = (low + high) / 2;
+        const [x, y] = evaluatePathSegmentPoint(points, segment, mid);
+        resultY = y;
+        if (Math.abs(x - clampedX) < 0.0005) break;
+        if (x < clampedX) low = mid;
+        else high = mid;
+    }
+    return Math.round(resultY * 10000) / 10000;
 }
 
 function parseNumericToken(token: unknown, fallback: number): number {
@@ -173,22 +300,23 @@ function computeTweenProgress(
     repeat: number,
     yoyo: boolean,
     easeType: number,
+    customEasePath?: string,
 ): number {
     if (duration <= 0) return 1;
     const elapsed = Math.max(0, frame - time);
     if (repeat === 0) {
-        return evaluateEaseProgress(easeType, Math.min(1, elapsed / duration));
+        return evaluateEaseProgress(easeType, Math.min(1, elapsed / duration), customEasePath);
     }
     const totalCycles = repeat < 0 ? Number.POSITIVE_INFINITY : repeat + 1;
     const cycleFloat = elapsed / duration;
     if (cycleFloat >= totalCycles) {
         const finalT = yoyo && totalCycles % 2 === 0 ? 0 : 1;
-        return evaluateEaseProgress(easeType, finalT);
+        return evaluateEaseProgress(easeType, finalT, customEasePath);
     }
     const cycleIndex = Math.floor(cycleFloat);
     const localT = cycleFloat - cycleIndex;
     const directedT = yoyo && cycleIndex % 2 === 1 ? 1 - localT : localT;
-    return evaluateEaseProgress(easeType, directedT);
+    return evaluateEaseProgress(easeType, directedT, customEasePath);
 }
 
 export function evaluateTransitionAtFrame(
@@ -224,6 +352,7 @@ export function evaluateTransitionAtFrame(
                 Number(item.repeat || 0),
                 Boolean(item.yoyo),
                 Number(item.easeType || 0),
+                typeof item.customEasePath === "string" ? item.customEasePath : undefined,
             )
             : 0;
 
@@ -250,9 +379,17 @@ export function evaluateTransitionAtFrame(
 
         switch (actionType) {
             case 0: { // XY
-                const [x, y] = lerpPair(target.x ?? base?.x ?? 0, target.y ?? base?.y ?? 0);
-                target.x = Math.round(x);
-                target.y = Math.round(y);
+                const pathPoint = tween && typeof item.path === "string" && item.path.trim()
+                    ? evaluateTransitionPathPoint(item.path, progress)
+                    : null;
+                if (pathPoint) {
+                    target.x = Math.round(pathPoint[0]);
+                    target.y = Math.round(pathPoint[1]);
+                } else {
+                    const [x, y] = lerpPair(target.x ?? base?.x ?? 0, target.y ?? base?.y ?? 0);
+                    target.x = Math.round(x);
+                    target.y = Math.round(y);
+                }
                 break;
             }
             case 1: { // Size
@@ -299,6 +436,30 @@ export function evaluateTransitionAtFrame(
             }
             case 8: { // Visible
                 target.visible = String(startValues[0] ?? "true").toLowerCase() !== "false";
+                break;
+            }
+            case 11: { // Shake
+                const amplitude = parseNumericToken(startValues[0], 0);
+                const durationSec = parseNumericToken(startValues[1], 0);
+                const fps = Math.max(1, Number(transition?.fps || 24));
+                const shakeFrames = Math.max(1, Math.round(durationSec * fps));
+                const elapsed = frame - time;
+                if (amplitude > 0 && elapsed >= 0 && elapsed < shakeFrames) {
+                    const damping = 1 - elapsed / shakeFrames;
+                    const angle = (elapsed + 1) * 2.399963229728653;
+                    const radius = amplitude * damping;
+                    target.x = Math.round((target.x ?? base?.x ?? 0) + Math.cos(angle) * radius);
+                    target.y = Math.round((target.y ?? base?.y ?? 0) + Math.sin(angle * 1.37) * radius);
+                }
+                break;
+            }
+            case 12: { // ColorFilter
+                const channels = [0, 1, 2, 3].map((idx) => {
+                    const s = parseNumericToken(startValues[idx], 0);
+                    const e = tween ? parseNumericToken(endValues[idx], s) : s;
+                    return Math.round((s + (e - s) * progress) * 1000) / 1000;
+                });
+                target.filterData = channels.join(",");
                 break;
             }
             case 13: { // Skew

@@ -505,12 +505,22 @@ export class DesktopLayoutController {
         const referenceSeparator = referenceView.getChild("n12");
         const referenceSource = referenceView.getChild("source");
         const referenceFind = referenceView.getChild("find");
+        const referenceReplaceTarget = referenceView.getChild("replaceTarget");
+        const referenceReplace = referenceView.getChild("replace");
         const referenceResult = referenceView.getChild("result");
-        referenceList.setSize(referenceView.width, Math.max(1, referenceView.height - 111));
         referenceSeparator.setSize(referenceView.width, referenceSeparator.height);
         referenceSource.setSize(Math.max(80, referenceView.width - 119), referenceSource.height);
         referenceFind.setXY(referenceView.width - 78, referenceFind.y);
+        if (referenceReplaceTarget) {
+            referenceReplaceTarget.setSize(Math.max(80, referenceView.width - 119), referenceReplaceTarget.height);
+        }
+        if (referenceReplace) {
+            referenceReplace.setXY(referenceView.width - 78, referenceReplace.y);
+        }
         referenceResult.setSize(Math.max(80, referenceView.width - 30), referenceResult.height);
+        const listTop = Math.max(111, Math.round(referenceSeparator.y + 1));
+        referenceList.setXY(0, listTop);
+        referenceList.setSize(referenceView.width, Math.max(1, referenceView.height - listTop));
 
         transitionListView.getChild("list").setSize(
             transitionListView.width,

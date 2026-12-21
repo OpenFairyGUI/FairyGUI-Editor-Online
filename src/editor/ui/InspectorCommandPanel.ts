@@ -25,22 +25,31 @@ import {
     setOverflowText,
 } from "./EditorFormControls";
 import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
+import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 import type { EditorNumericInput, EditorTextInput } from "./EditorUiExtensions";
 import {
+    buildInlineComponentInstancePanel,
     buildInlineComponentPanels,
     buildInlineGearPanel,
     buildInlineGraphPanel,
     buildInlineGroupPanel,
     buildInlineImagePanel,
     buildInlineListPanel,
+    buildInlineLoader3DPanel,
     buildInlineLoaderPanel,
+    buildInlineMovieClipPanel,
     buildInlineRelationPanel,
+    buildInlineTextInputPanel,
+    type InlineComponentInstanceEditorFields,
     type InlineGraphEditorFields,
     type InlineGroupEditorFields,
     type InlineImageEditorFields,
     type InlineListEditorFields,
+    type InlineLoader3DEditorFields,
     type InlineLoaderEditorFields,
+    type InlineMovieClipEditorFields,
+    type InlineTextInputEditorFields,
 } from "./InspectorInlinePanels";
 
 const INSPECTOR_LINE_HEIGHT = 18;
@@ -119,10 +128,14 @@ type InspectorPanelFields = {
         clearOnPublish: fgui.GButton;
     } | null;
     imageEditor: InlineImageEditorFields | null;
+    movieClipEditor: InlineMovieClipEditorFields | null;
     graphEditor: InlineGraphEditorFields | null;
     groupEditor: InlineGroupEditorFields | null;
     loaderEditor: InlineLoaderEditorFields | null;
+    loader3DEditor: InlineLoader3DEditorFields | null;
     listEditor: InlineListEditorFields | null;
+    textInputEditor: InlineTextInputEditorFields | null;
+    componentInstanceEditor: InlineComponentInstanceEditorFields | null;
 };
 
 type CommandEditorOptions = {
@@ -144,6 +157,7 @@ type ComponentEditorOptions = {
     workingProject?: unknown;
     selectedPackageId?: string;
     quickPresets?: ProjectQuickPresets;
+    componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
     onCommitComponent?: (
         size: { width: number; height: number },
         properties: ComponentEditableProperties,
@@ -188,10 +202,14 @@ function createFields(): InspectorPanelFields {
         filter: null,
         textEditor: null,
         imageEditor: null,
+        movieClipEditor: null,
         graphEditor: null,
         groupEditor: null,
         loaderEditor: null,
+        loader3DEditor: null,
         listEditor: null,
+        textInputEditor: null,
+        componentInstanceEditor: null,
     };
 }
 
@@ -357,6 +375,7 @@ export class InspectorCommandPanel {
                 onOpenFullComponentDialog: () => this.emit("component:properties"),
                 onOpenCustomProperties: () => this.emit("component:customProperties"),
                 quickPresets: options.quickPresets,
+                componentExtensions: options.componentExtensions,
             })
             : null;
         if (inlineBuilt) {
@@ -800,6 +819,18 @@ export class InspectorCommandPanel {
                 options.quickPresets,
             );
             this.appendSection("Text", "文本", textPanel, lineWidth);
+            if (selectedNode.type === "GTextInput" && selectedNode.textInputProperties) {
+                const builtInput = buildInlineTextInputPanel({
+                    selectedNode,
+                    editable: liveSession,
+                    lineWidth,
+                    eventOwner: this,
+                    onCommit: () => this.emit("command:apply"),
+                });
+                this.inlineDisposers.push(...builtInput.disposers);
+                this.fields.textInputEditor = builtInput.editor;
+                this.appendSection("TextInput", "输入文本", builtInput.panel, lineWidth);
+            }
         } else if (imageEditable && selectedNode.imageProperties) {
             const builtImage = buildInlineImagePanel({
                 selectedNode,
@@ -812,9 +843,18 @@ export class InspectorCommandPanel {
             this.inlineDisposers.push(...builtImage.disposers);
             this.fields.imageEditor = builtImage.editor;
             this.appendSection("Image", "图片", builtImage.panel, lineWidth);
-        } else if (movieClipEditable) {
-            const movieClip = selectedNode.movieClipProperties;
-            this.appendActionSection("MovieClip", "动画剪辑", "播放、帧与颜色", movieClip ? `${movieClip.playing ? "播放" : `帧 ${movieClip.frame}`} · ${movieClip.color} · 编辑…` : "编辑…", "properties:movieClip", liveSession, lineWidth);
+        } else if (movieClipEditable && selectedNode.movieClipProperties) {
+            const builtMc = buildInlineMovieClipPanel({
+                selectedNode,
+                editable: liveSession,
+                lineWidth,
+                eventOwner: this,
+                onCommit: () => this.emit("command:apply"),
+                quickPresets: options.quickPresets,
+            });
+            this.inlineDisposers.push(...builtMc.disposers);
+            this.fields.movieClipEditor = builtMc.editor;
+            this.appendSection("MovieClip", "动画剪辑", builtMc.panel, lineWidth);
         } else if (graphEditable && selectedNode.graphProperties) {
             const builtGraph = buildInlineGraphPanel({
                 selectedNode,
@@ -840,10 +880,19 @@ export class InspectorCommandPanel {
             this.inlineDisposers.push(...builtLoader.disposers);
             this.fields.loaderEditor = builtLoader.editor;
             this.appendSection("Loader", "装载器", builtLoader.panel, lineWidth);
-        } else if (loader3DEditable) {
-            const loader = selectedNode.loader3DProperties;
-            const animation = loader?.animationName || "默认动画";
-            this.appendActionSection("Loader3D", "3D 装载器", "播放与填充", loader ? `${animation} · ${loader.playing ? "播放" : `帧 ${loader.frame}`} · 编辑…` : "编辑…", "properties:loader3d", liveSession, lineWidth);
+        } else if (loader3DEditable && selectedNode.loader3DProperties) {
+            const builtLoader3D = buildInlineLoader3DPanel({
+                selectedNode,
+                editable: liveSession,
+                lineWidth,
+                eventOwner: this,
+                onCommit: () => this.emit("command:apply"),
+                onOpenDetails: () => this.emit("properties:loader3d"),
+                quickPresets: options.quickPresets,
+            });
+            this.inlineDisposers.push(...builtLoader3D.disposers);
+            this.fields.loader3DEditor = builtLoader3D.editor;
+            this.appendSection("Loader3D", "3D 装载器", builtLoader3D.panel, lineWidth);
         } else if (listEditable && selectedNode.listProperties) {
             const uamComponent = options.workingProject && options.selectedComponent
                 ? findComponent(options.workingProject, {
@@ -868,15 +917,37 @@ export class InspectorCommandPanel {
         } else if (componentInstanceEditable) {
             const instance = selectedNode.componentInstanceProperties!;
             if (instance.extensionType !== "ScrollBar") {
-                const summary = instance.extensionType === "ComboBox"
-                    ? `${instance.items?.length || 0} 项`
-                    : instance.extensionType === "ProgressBar" || instance.extensionType === "Slider"
-                        ? `${instance.value} / ${instance.max}`
-                        : "title" in instance
-                            ? instance.title || "无标题"
-                            : "";
+                const uamComponent = options.workingProject && options.selectedComponent
+                    ? findComponent(options.workingProject, {
+                        packageId: selectedPackage.id,
+                        componentResourceId: options.selectedComponent.id,
+                    })
+                    : null;
+                const controllers = (uamComponent?.controllers || []).map((ctrl) => ({
+                    name: String(ctrl.name || ""),
+                    pages: (ctrl.pages || []).map((page) => ({
+                        id: String(page.id || ""),
+                        name: String(page.name || ""),
+                    })),
+                })).filter((ctrl) => Boolean(ctrl.name));
+                const builtInstance = buildInlineComponentInstancePanel({
+                    selectedNode,
+                    controllers,
+                    editable: liveSession,
+                    lineWidth,
+                    eventOwner: this,
+                    onCommit: () => this.emit("command:apply"),
+                    onOpenDetails: () => this.emit("properties:componentInstance"),
+                    quickPresets: options.quickPresets,
+                });
                 const label = EXTENSION_TYPE_LABELS_ZH[instance.extensionType] || instance.extensionType;
-                this.appendActionSection("ComponentInstance", label, "实例属性", `${summary} · 编辑…`, "properties:componentInstance", liveSession, lineWidth);
+                if (builtInstance) {
+                    this.inlineDisposers.push(...builtInstance.disposers);
+                    this.fields.componentInstanceEditor = builtInstance.editor;
+                    this.appendSection("ComponentInstance", label, builtInstance.panel, lineWidth);
+                } else {
+                    this.appendActionSection("ComponentInstance", label, "实例属性", "编辑…", "properties:componentInstance", liveSession, lineWidth);
+                }
             }
         }
 

@@ -15,6 +15,9 @@ export const AUTHORING_PREVIEW_PROJECTION_MATRIX: Record<
     setDisplayNodeProps: "live-properties",
     setComponentProps: "live-model",
     setImageResourceProps: "publish-required",
+    setMovieClipResourceProps: "publish-required",
+    setFontResourceProps: "publish-required",
+    retargetResourceReferences: "publish-required",
     attachDisplayNode: "live-structure",
     detachDisplayNode: "live-structure",
     replaceResourceBytes: "publish-required",
@@ -78,7 +81,11 @@ export function planAuthoringPreviewProjection(
         const capability = AUTHORING_PREVIEW_PROJECTION_MATRIX[operation.kind];
         if (capability === "unaffected") continue;
 
-        if (operation.kind === "addResource") {
+        if (
+            operation.kind === "addResource"
+            || operation.kind === "setFontResourceProps"
+            || operation.kind === "retargetResourceReferences"
+        ) {
             mode = "model";
             runtimeStatus = "publish-required";
             continue;
@@ -98,6 +105,7 @@ export function planAuthoringPreviewProjection(
 
         if (
             operation.kind === "setImageResourceProps"
+            || operation.kind === "setMovieClipResourceProps"
             || operation.kind === "replaceResourceBytes"
             || operation.kind === "removeResource"
         ) {

@@ -296,6 +296,104 @@ const [
         assert.equal(approvedSummary.lastReloadDiff, null, "Enabling after reload must clear lastReloadDiff.");
         assert.equal(host.menuContributions().length, 1);
 
+        // 1E-1b (#81): Declarative componentExtensions validation, reload diff, activeComponentExtensions, and cross-plugin collision guard.
+        const extManifest = pluginHostModule.parseBrowserPluginManifest(validManifest({
+            id: "example.ext-plugin",
+            contributes: {
+                commands: [],
+                panels: [],
+                componentExtensions: [
+                    { id: "game.GlowButton", displayName: "Glow Button", baseExtensionType: "Button" },
+                    { id: "game.CardPanel", displayName: "Card Panel", baseExtensionType: "" },
+                ],
+            },
+            permissions: [],
+        }));
+        assert.equal(extManifest.contributes.componentExtensions.length, 2);
+        assert.throws(
+            () => pluginHostModule.parseBrowserPluginManifest(validManifest({
+                id: "example.bad-ext",
+                permissions: [],
+                contributes: {
+                    commands: [],
+                    panels: [],
+                    componentExtensions: [{ id: "Button", displayName: "Collision", baseExtensionType: "Button" }],
+                },
+            })),
+            /collides with a built-in extension type/,
+        );
+        assert.throws(
+            () => pluginHostModule.parseBrowserPluginManifest(validManifest({
+                id: "example.bad-ext2",
+                permissions: [],
+                contributes: {
+                    commands: [],
+                    panels: [],
+                    componentExtensions: [{ id: "1invalid", displayName: "Bad", baseExtensionType: "" }],
+                },
+            })),
+            /dot-separated ASCII identifier/,
+        );
+        const extDiff = pluginHostModule.diffBrowserPluginManifests(
+            { version: "1.0.0", permissions: [], contributes: { commands: [], panels: [] } },
+            extManifest,
+        );
+        assert.deepEqual(extDiff.addedContributions, [
+            "ext:game.CardPanel:",
+            "ext:game.GlowButton:Button",
+        ]);
+        const previousFetchForExt = globalThis.fetch;
+        try {
+            globalThis.fetch = async (url) => {
+                const href = String(url);
+                if (href.endsWith("ext-a.json")) {
+                    return { ok: true, status: 200, url: href, headers: new Headers(), text: async () => JSON.stringify(extManifest) };
+                }
+                if (href.endsWith("ext-b.json")) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        url: href,
+                        headers: new Headers(),
+                        text: async () => JSON.stringify({
+                            ...extManifest,
+                            id: "example.ext-plugin-dup",
+                        }),
+                    };
+                }
+                return { ok: true, status: 200, url: href, headers: new Headers(), text: async () => "export default {};" };
+            };
+            const extInstalledA = await host.install("https://trusted.example/ext-a.json", false);
+            assert.equal(extInstalledA.componentExtensions.length, 2);
+            assert.equal(host.activeComponentExtensions().length, 0, "Disabled plugin extensions must not be active.");
+            const enableExtA = host.setEnabled(extInstalledA.id, true);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const extFrame = appendedFrames.at(-1);
+            const extToken = JSON.parse(extFrame.srcdoc.match(/const token = ("[^"]+");/)[1]);
+            for (const fn of [...messageListeners]) {
+                fn({
+                    source: extFrame.contentWindow,
+                    data: { token: extToken, payload: { type: "ready", commands: [], panels: [], environment: { dom: false, opfs: false } } },
+                });
+            }
+            await enableExtA;
+            assert.deepEqual(
+                host.activeComponentExtensions().map((item) => `${item.id}:${item.baseExtensionType}`),
+                ["game.GlowButton:Button", "game.CardPanel:"],
+            );
+            const extInstalledB = await host.install("https://trusted.example/ext-b.json", false);
+            await assert.rejects(
+                host.setEnabled(extInstalledB.id, true),
+                /already registered by plugin/,
+                "Cross-plugin duplicate component extension IDs must be rejected before activation.",
+            );
+            host.uninstall(extInstalledB.id);
+            host.uninstall(extInstalledA.id);
+            assert.equal(host.activeComponentExtensions().length, 0);
+        } finally {
+            globalThis.fetch = previousFetchForExt;
+        }
+
         // 1E-2: Structured panel validation, row building, copy-all/copy-selected, and row limits.
         const structuredPanel = pluginHostModule.validateBrowserPluginInvokeResult({
             panel: {

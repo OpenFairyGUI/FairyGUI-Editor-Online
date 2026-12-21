@@ -203,6 +203,88 @@ assert(
 	`openSession returned an unexpected error: ${JSON.stringify(fileBackedOpen)}`,
 );
 
+// #81: Verify OpenFairyGUI 0.11.0 declarative componentExtensions registry in BackendRuntime
+const extDefs = [
+	{ id: 'game.GlowButton', displayName: 'Glow Button', baseExtensionType: 'Button' },
+];
+const extRuntime = new browserModule.BackendRuntime({ componentExtensions: extDefs });
+const extCaps = extRuntime.getCapabilities();
+assert.equal(extCaps.ok, true);
+assert.deepEqual(extCaps.data.authoring.componentExtensions, extDefs);
+const extProject = structuredClone(baseline.uamProject);
+const extPkg = extProject.packages.find((pkg) => pkg.id === baseline.target.packageId);
+assert(extPkg, 'Expected baseline package for #81 verification.');
+const extComp = extPkg.resources.find((res) => (
+	res.kind === 'component'
+	&& res.component
+	&& (res.component.properties?.extensionType || '') === 'Button'
+)) || extPkg.resources.find((res) => res.kind === 'component' && res.component);
+assert(extComp, 'Expected a component resource for #81 verification.');
+// Use a fresh unreferenced clone so baseExtensionType change has no incompatible instance refs.
+const customExtComp = structuredClone(extComp);
+customExtComp.id = 'p3_custom_ext_comp';
+customExtComp.name = 'P3CustomExtComp';
+customExtComp.fileName = 'P3CustomExtComp.xml';
+customExtComp.component.properties = {
+	...customExtComp.component.properties,
+	extensionType: 'Button',
+	customExtensionId: '',
+};
+extPkg.resources.push(customExtComp);
+const extOpened = extRuntime.openProjectSession({
+	project: extProject,
+	canonicalProjectPath: 'memory://verify-component-extensions',
+});
+assert.equal(extOpened.ok, true, JSON.stringify(extOpened));
+const extApplied = await extRuntime.applyTransaction({
+	sessionId: extOpened.data.sessionId,
+	expectedRevision: extOpened.data.revision,
+	operations: [{
+		kind: 'setComponentProps',
+		selector: { packageId: extPkg.id, componentResourceId: customExtComp.id },
+		props: {
+			properties: {
+				...customExtComp.component.properties,
+				extensionType: 'Button',
+				customExtensionId: 'game.GlowButton',
+			},
+		},
+	}],
+});
+assert.equal(extApplied.ok, true, JSON.stringify(extApplied));
+const extRejectedUnknown = await extRuntime.applyTransaction({
+	sessionId: extOpened.data.sessionId,
+	expectedRevision: extApplied.data.revision,
+	operations: [{
+		kind: 'setComponentProps',
+		selector: { packageId: extPkg.id, componentResourceId: customExtComp.id },
+		props: {
+			properties: {
+				...customExtComp.component.properties,
+				extensionType: 'Button',
+				customExtensionId: 'game.NotRegistered',
+			},
+		},
+	}],
+});
+assert.equal(extRejectedUnknown.ok, false, 'Unregistered customExtensionId must fail closed.');
+const extRejectedMismatch = await extRuntime.applyTransaction({
+	sessionId: extOpened.data.sessionId,
+	expectedRevision: extApplied.data.revision,
+	operations: [{
+		kind: 'setComponentProps',
+		selector: { packageId: extPkg.id, componentResourceId: customExtComp.id },
+		props: {
+			properties: {
+				...customExtComp.component.properties,
+				extensionType: 'Label',
+				customExtensionId: 'game.GlowButton',
+			},
+		},
+	}],
+});
+assert.equal(extRejectedMismatch.ok, false, 'Mismatched baseExtensionType must fail closed.');
+
 const summary = {
 	ok: browserImportGraphError === null,
 	packageName: packageJson.name,
@@ -218,6 +300,7 @@ const summary = {
 	transactionRevision: applied.data.revision,
 	saveWithoutFileSystem: saved.error.code,
 	fileBackedOpenWithoutAdapter: fileBackedOpen.error.requiredAdapter,
+	componentExtensionRegistryVerified: true,
 };
 
 const serializedSummary = JSON.stringify(summary, null, 2);

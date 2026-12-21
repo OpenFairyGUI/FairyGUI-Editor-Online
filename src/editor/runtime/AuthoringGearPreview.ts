@@ -27,6 +27,7 @@ export interface AuthoringNodeVisualOverride {
     fontSize?: number;
     frame?: number;
     playing?: boolean;
+    filterData?: string;
 }
 
 interface GearStateEntry {

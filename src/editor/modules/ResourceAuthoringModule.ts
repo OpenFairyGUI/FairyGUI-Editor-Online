@@ -140,8 +140,20 @@ export class EditorResourceAuthoring {
         return this.events?.getSelectedLibraryResourceSelectors() || [];
     }
 
-    repairResourceHealthIssue(issue: ResourceHealthIssue, entries: ResourceHealthEntry[]): void {
-        this.controller.repairResourceHealthIssue(issue, entries);
+    repairResourceHealthIssue(
+        issue: ResourceHealthIssue,
+        entries: ResourceHealthEntry[],
+        keeper?: ResourceHealthEntry,
+    ): void {
+        this.controller.repairResourceHealthIssue(issue, entries, keeper);
+    }
+
+    replaceResourceReferences(
+        from: EditorResourceSelector,
+        to: EditorResourceSelector | null,
+        options?: { paths?: string[]; onSuccess?: () => void },
+    ): void {
+        this.controller.replaceResourceReferences(from, to, options);
     }
 
     dispose(): void {

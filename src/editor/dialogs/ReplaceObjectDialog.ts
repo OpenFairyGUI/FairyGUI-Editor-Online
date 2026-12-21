@@ -3,6 +3,7 @@ import {
     type PrimitiveDisplayNodeKind,
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorResourceSelector } from "../model/EditorCommand";
+import { addDialogBackground, bindModalDialogLifecycle } from "../ui/EditorFormControls";
 
 const REPLACE_OBJECT_HISTORY_STORAGE_KEY = "fairygui-editor-online.replace-object-history.v1";
 
@@ -26,20 +27,21 @@ export function showReplaceObjectDialog(
     dialog.modal = true;
     dialog.name = "desktopReplaceObjectDialog";
     const content = fgui.UIPackage.createObject("Builder", "ReplaceObjectDialog").asCom;
+    addDialogBackground(content);
     dialog.contentPane = content;
     const input = content.getChild("target").asCom.getChild("title").asTextInput;
     input.text = initialTarget;
-    const builtIns: Array<[string, PrimitiveDisplayNodeKind]> = [
-        ["text", "text"],
-        ["richtext", "richText"],
-        ["inputtext", "textInput"],
-        ["graph", "graph"],
-        ["loader", "loader"],
-        ["loader3D", "loader3D"],
+    const builtIns: Array<[string, PrimitiveDisplayNodeKind, string]> = [
+        ["text", "text", "文本"],
+        ["richtext", "richText", "富文本"],
+        ["inputtext", "textInput", "输入文本"],
+        ["graph", "graph", "图形"],
+        ["loader", "loader", "装载器"],
+        ["loader3D", "loader3D", "3D 装载器"],
     ];
-    for (const [name, kind] of builtIns) {
+    for (const [name, kind, tooltip] of builtIns) {
         const button = content.getChild(name).asButton;
-        button.tooltips = kind;
+        button.tooltips = tooltip;
         button.onClick(context.eventOwner, () => { input.text = kind; });
     }
 
@@ -63,16 +65,18 @@ export function showReplaceObjectDialog(
         input.text = String(item.data || item.asButton.title || "");
     });
 
-    const close = (): void => {
-        dialog.dispose();
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
-    };
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: context.eventOwner,
+        getActiveDialog: context.getActiveDialog,
+        setActiveDialog: context.setActiveDialog,
+    });
+    const close = lifecycle.close;
     content.getChild("ok").asButton.onClick(context.eventOwner, () => {
         const value = input.text.trim();
         const primitive = builtIns.find(([, kind]) => kind === value)?.[1];
         const resource = primitive ? null : parseProjectResourceUrl(project, value);
         if (!primitive && !resource) {
-            context.setStatus("Replace target must be a built-in object kind or an existing ui:// resource URL.", "error");
+            context.setStatus("替换目标必须是内置元件类型或有效的 ui:// 资源 URL。", "error");
             return;
         }
         localStorage.setItem(
@@ -84,13 +88,11 @@ export function showReplaceObjectDialog(
     });
     content.getChild("cancel").asButton.onClick(context.eventOwner, () => {
         close();
-        context.setStatus("Replace cancelled.");
-    });
-    dialog.on(Laya.Event.UNDISPLAY, context.eventOwner, () => {
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
+        context.setStatus("已取消替换对象。");
     });
     context.setActiveDialog(dialog);
     dialog.show();
+    dialog.centerOn(fgui.GRoot.inst, true);
     context.setDebugAttribute("data-fairy-editor-replace-dialog", initialTarget);
-    context.setStatus(`Replace ${selectedCount} selected display node${selectedCount === 1 ? "" : "s"}.`);
+    context.setStatus(`正在替换已选中的 ${selectedCount} 个元件。`);
 }

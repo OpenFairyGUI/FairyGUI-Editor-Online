@@ -56,7 +56,7 @@ export function verifySaveTarget(
 }
 
 interface TransactionTargetState {
-    entity: "projectSettings" | "packageSettings" | "branches" | "package" | "component" | "resource" | "resourceFolder" | "resourceBytes" | "imageResource" | "displayNode" | "controller" | "transition" | "gear";
+    entity: "projectSettings" | "packageSettings" | "branches" | "package" | "component" | "resource" | "resourceFolder" | "resourceBytes" | "imageResource" | "movieClipResource" | "fontResource" | "resourceReferences" | "displayNode" | "controller" | "transition" | "gear";
     exists: boolean;
     value?: unknown;
 }
@@ -314,6 +314,38 @@ function getTransactionTargetState(
                 value: resource ? cloneJson(resource.image || null) : undefined,
             };
         }
+        case "setMovieClipResourceProps": {
+            const resource = findResource(project, operation.selector);
+            const movieClip = resource?.movieClip as Record<string, unknown> | undefined;
+            return {
+                entity: "movieClipResource",
+                exists: Boolean(resource),
+                value: resource ? {
+                    textureSetMode: String(movieClip?.textureSetMode || ""),
+                    smoothing: movieClip?.smoothing !== false,
+                } : undefined,
+            };
+        }
+        case "setFontResourceProps": {
+            const resource = findResource(project, operation.selector);
+            const metadata = resource?.metadata as Record<string, unknown> | undefined;
+            return {
+                entity: "fontResource",
+                exists: Boolean(resource),
+                value: resource ? {
+                    textureId: String(metadata?.textureId || ""),
+                    renderMode: String(metadata?.renderMode || ""),
+                    samplePointSize: Number(metadata?.samplePointSize || 0),
+                } : undefined,
+            };
+        }
+        case "retargetResourceReferences": {
+            return {
+                entity: "resourceReferences",
+                exists: Boolean(findResource(project, operation.to)) || Boolean(findResource(project, operation.from)),
+                value: summarizeResourceReferenceTargets(project, operation.from, operation.to),
+            };
+        }
         case "replaceResourceBytes": {
             const resource = findResource(project, operation.selector);
             return {
@@ -492,6 +524,97 @@ function summarizeResourceBytes(resource: Record<string, unknown>): unknown {
     };
 }
 
+function summarizeResourceReferenceTargets(
+    project: unknown,
+    from: { packageId: string; resourceId: string },
+    to: { packageId: string; resourceId: string },
+): unknown {
+    const candidate = project as { packages?: Array<Record<string, unknown>> };
+    const fromUrl = `ui://${from.packageId}${from.resourceId}`;
+    const toUrl = `ui://${to.packageId}${to.resourceId}`;
+    const occurrences: Array<[string, string]> = [];
+    const matchTargetSelector = (ownerPackageId: string, packageId: unknown, resourceId: unknown): string | null => {
+        if (typeof resourceId !== "string" || !resourceId) return null;
+        const effectivePackageId = typeof packageId === "string" && packageId ? packageId : ownerPackageId;
+        if (effectivePackageId === from.packageId && resourceId === from.resourceId) return `from:${effectivePackageId}:${resourceId}`;
+        if (effectivePackageId === to.packageId && resourceId === to.resourceId) return `to:${effectivePackageId}:${resourceId}`;
+        return null;
+    };
+    const visit = (ownerPackageId: string, path: string, value: unknown): void => {
+        if (value === null || value === undefined || value instanceof Uint8Array) return;
+        if (typeof value === "string") {
+            if (value.includes(fromUrl) || value.includes(toUrl)) {
+                occurrences.push([path, value]);
+            }
+            return;
+        }
+        if (Array.isArray(value)) {
+            value.forEach((item, index) => visit(ownerPackageId, `${path}[${index}]`, item));
+            return;
+        }
+        if (typeof value !== "object") return;
+        const record = value as Record<string, unknown>;
+        if (typeof record.resourceId === "string") {
+            const matched = matchTargetSelector(ownerPackageId, record.packageId, record.resourceId);
+            if (matched) occurrences.push([path, matched]);
+            return;
+        }
+        for (const [key, child] of Object.entries(record)) {
+            if (key === "sourcePath" || key === "binaryData" || key === "sourceBytes") continue;
+            if (key === "name" && (path.includes(".actions[") || path.includes(".gears["))) continue;
+            visit(ownerPackageId, `${path}.${key}`, child);
+        }
+    };
+    for (const pkg of candidate.packages || []) {
+        const pkgId = String(pkg.id || "");
+        const publish = pkg.publish as { excludedResourceIds?: unknown } | undefined;
+        if (Array.isArray(publish?.excludedResourceIds)) {
+            for (const excludedId of publish.excludedResourceIds) {
+                const matched = matchTargetSelector(pkgId, pkgId, excludedId);
+                if (matched) occurrences.push([`pkg:${pkgId}.excluded`, matched]);
+            }
+        }
+        const resources = Array.isArray(pkg.resources) ? pkg.resources as Array<Record<string, unknown>> : [];
+        for (const resource of resources) {
+            const resId = String(resource.id || "");
+            const basePath = `pkg:${pkgId}.res:${resId}`;
+            if (resource.kind === "font") {
+                const metadata = resource.metadata as { textureId?: unknown } | undefined;
+                const matched = matchTargetSelector(pkgId, pkgId, metadata?.textureId);
+                if (matched) occurrences.push([`${basePath}.metadata.textureId`, matched]);
+            }
+            if (resource.kind === "skeleton") {
+                const metadata = resource.metadata as { require?: unknown } | undefined;
+                const requires = Array.isArray(metadata?.require)
+                    ? metadata.require
+                    : typeof metadata?.require === "string"
+                        ? metadata.require.split(",").filter(Boolean)
+                        : [];
+                for (const reqId of requires) {
+                    const matched = matchTargetSelector(pkgId, pkgId, reqId);
+                    if (matched) occurrences.push([`${basePath}.metadata.require`, matched]);
+                }
+            }
+            if (resource.kind === "component" && resource.component && typeof resource.component === "object") {
+                const comp = resource.component as Record<string, unknown>;
+                const props = comp.properties as Record<string, unknown> | undefined;
+                if (typeof props?.hitTest === "string" && props.hitTest) {
+                    const hitTestId = props.hitTest.split(",")[0];
+                    const matched = matchTargetSelector(pkgId, pkgId, hitTestId);
+                    if (matched) occurrences.push([`${basePath}.properties.hitTest`, `${matched}:${props.hitTest}`]);
+                }
+                visit(pkgId, `${basePath}.component`, comp);
+            }
+        }
+    }
+    occurrences.sort((left, right) => left[0].localeCompare(right[0]) || left[1].localeCompare(right[1]));
+    return {
+        fromExists: Boolean(findResource(project, from)),
+        toExists: Boolean(findResource(project, to)),
+        occurrences,
+    };
+}
+
 function readResourceId(value: unknown): string {
     return String((value as { id?: unknown } | null)?.id || "");
 }
@@ -652,6 +775,9 @@ function describeTransactionOperation(operation: EditorCommandOperation): string
         case "removeResourceFolder": return `resource folder remove ${operation.selector.path}`;
         case "addResource": return `resource add ${readResourceId(operation.resource)}`;
         case "setImageResourceProps": return `image props ${operation.selector.resourceId}`;
+        case "setMovieClipResourceProps": return `movieClip props ${operation.selector.resourceId}`;
+        case "setFontResourceProps": return `font props ${operation.selector.resourceId}`;
+        case "retargetResourceReferences": return `retarget references ${operation.from.resourceId} -> ${operation.to.resourceId}`;
         case "replaceResourceBytes": return `resource bytes replace ${operation.selector.resourceId}`;
         case "removeResource": return `resource remove ${operation.selector.resourceId}`;
         case "attachDisplayNode": return `display-node attach ${readNodeId(operation.node)}`;

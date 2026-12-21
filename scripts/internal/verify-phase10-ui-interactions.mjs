@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { importTypeScriptModule } from "../import-typescript-module.mjs";
 
@@ -186,12 +186,14 @@ assert(resourcePreviewSource.includes("showComponent("));
 assert(resourcePreviewSource.includes("this.componentPreview?.dispose()"));
 assert(resourcePreviewSource.includes('menu.addItem("组件缩略图"'));
 assert(runtimePreview.includes("async createLibraryComponentPreview("));
-assert.equal((resourceEditorsSource.match(/addDialogBackground\(content\);/g) || []).length, 3);
+assert.equal((resourceEditorsSource.match(/addDialogBackground\(content\);/g) || []).length, 4);
 assert(resourceAuthoringControllerSource.includes('"CreateFontDialog"'));
 assert(resourceAuthoringControllerSource.includes('"CreateMovieClipDialog"'));
 assert(resourceAuthoringControllerSource.includes('textureSetMode: content.getChild("cb3")'));
-assert(publishSettingsEditorSource.includes("pendingImageAtlasModes"));
+assert(publishSettingsEditorSource.includes("pendingResourceAtlasModes"));
 assert(publishSettingsEditorSource.includes("prepareSetImageResourceProps"));
+assert(publishSettingsEditorSource.includes("prepareSetMovieClipResourceProps"));
+assert(resourceEditorsSource.includes("prepareSetFontResourceProps"));
 for (const snippet of [
     '"properties:image"',
     '"properties:movieClip"',
@@ -653,9 +655,20 @@ assert.equal(healthReport.scannedResources, 5);
 assert.equal(healthReport.duplicateGroups, 1);
 assert.equal(healthReport.unusedResources, 1);
 assert.equal(healthReport.conflictGroups, 1);
-assert.equal(healthReport.issues.find((issue) => issue.kind === "duplicate")?.repair, null);
+assert.equal(healthReport.issues.find((issue) => issue.kind === "duplicate")?.repair, "merge");
 assert.equal(healthReport.issues.find((issue) => issue.kind === "unused")?.repair, "remove");
 assert.equal(healthReport.issues.find((issue) => issue.kind === "conflict")?.repair, "rename");
+const crossBranchReport = await resourceHealthAudit.auditProjectResources({
+    packages: [{
+        id: "pkg",
+        name: "Fixture",
+        resources: [
+            { kind: "image", id: "b1", name: "same", path: "/", branch: "", sourceBytes: new Uint8Array([9, 8]) },
+            { kind: "image", id: "b2", name: "same", path: "/", branch: "en", sourceBytes: new Uint8Array([9, 8]) },
+        ],
+    }],
+}, () => 1);
+assert.equal(crossBranchReport.issues.find((issue) => issue.kind === "duplicate")?.repair, null);
 assert.deepEqual(
     publishedTestViewport.resolvePublishedTestViewport(testSettings, {
         adaptation: true,
@@ -778,7 +791,11 @@ const shellChecks = [
     '"Builder", "LoaderPropsPanel"',
     "props: { loaderProperties: updated }",
     "showLoader3DProperties(): void",
-    'appendActionSection("Loader3D", "3D 装载器"',
+    'this.appendSection("Loader3D", "3D 装载器", builtLoader3D.panel, lineWidth)',
+    'buildInlineMovieClipPanel({',
+    'buildInlineLoader3DPanel({',
+    'buildInlineTextInputPanel({',
+    'buildInlineComponentInstancePanel({',
     '"Builder", "Loader3DPropsPanel"',
     "props: { loader3DProperties: updated }",
     "data-fairy-editor-loader3d-properties",
@@ -997,7 +1014,8 @@ const shellChecks = [
     "private toggleTooltips(anchor: fgui.GObject): void",
     "resolvePublishedTestViewport(",
     "showResourceHealthDialog(dialogContext)",
-    "repairResourceHealthIssue(issue: ResourceHealthIssue, entries: ResourceHealthEntry[]): void",
+    "repairResourceHealthIssue(",
+    "prepareMergeDuplicateResources(",
     "prepareRemoveResources(project, entries)",
     "private prepareResourceHealthConflictRename(",
     'data-fairy-editor-resource-health',
@@ -2375,6 +2393,20 @@ for (const builderName of [
 for (const dockName of ["desktopLibraryDock", "desktopHierarchyDock", "desktopPreviewDock", "desktopInspectorDock", "desktopBottomDock"]) {
     assert(shellChromeSource.includes(dockName), `Missing native ViewGrid dock: ${dockName}`);
 }
+for (const dialogFile of readdirSync(path.join(root, "src/editor/dialogs")).filter((name) => name.endsWith(".ts"))) {
+    const dialogSource = readSource(`src/editor/dialogs/${dialogFile}`);
+    if (dialogSource.includes("new fgui.Window()")) {
+        assert(
+            dialogSource.includes("bindModalDialogLifecycle"),
+            `Dialog module ${dialogFile} creates modal fgui.Window without bindModalDialogLifecycle.`,
+        );
+    }
+}
+assert(editorShellSource.includes("toolbarCompacted"), "Toolbar must compact hidden tbPublishDesc gap.");
+assert(editorShellSource.includes("syncMenuBarStartSceneState"), "StartScene must sync workspace-only MenuBar visual state.");
+assert(shellChromeSource.includes("isSaving(): boolean"), "ShellChrome must expose saving state for status bar prefix.");
+assert(timelinePanelSource.includes("timelineRecordAction"), "Timeline panel must expose optional keyframe record toggle.");
+assert(editorShell.includes("recordCanvasKeyframe("), "ControllerTimeline must support recording canvas transform keyframes.");
 
 console.log(JSON.stringify({
     ok: true,

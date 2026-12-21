@@ -204,8 +204,10 @@ assert.equal(
 );
 
 const {
+    evaluateCustomEaseProgress,
     evaluateEaseProgress,
     evaluateTransitionAtFrame,
+    evaluateTransitionPathPoint,
     groupTimelineTracks,
 } = await importTypeScriptModule("src/editor/runtime/AuthoringTransitionPreview.ts");
 
@@ -273,6 +275,32 @@ assert.equal(frame5.visible, undefined, "Future keyframe at frame 6 must not aff
 const frame6 = evaluateTransitionAtFrame(previewTransition, 6, new Map()).get("n1");
 assert.equal(frame6.x, 60);
 assert.equal(frame6.visible, false);
+
+// P3: Cubic/Quadratic Bezier path evaluation, Custom ease (31), Elastic/Bounce easing, Shake (11), and ColorFilter (12)
+const cubicMid = evaluateTransitionPathPoint("2,0,0,0,100,100,100,1,0,100,0", 0.5);
+assert.ok(cubicMid && Math.abs(cubicMid[0] - 50) < 0.01 && Math.abs(cubicMid[1] - 75) < 0.01, "Cubic Bezier path must evaluate curve peak.");
+const quadMid = evaluateTransitionPathPoint("1,0,0,50,100,0,100,0", 0.5);
+assert.ok(quadMid && Math.abs(quadMid[0] - 50) < 0.01 && Math.abs(quadMid[1] - 50) < 0.01, "Quadratic Bezier path must evaluate control midpoint.");
+const customEaseMid = evaluateCustomEaseProgress("2,0,0,0.25,0.1,0.25,1,1,0,1,1", 0.5);
+assert.ok(customEaseMid !== null && customEaseMid > 0.7 && customEaseMid < 0.9, `Custom ease curve must evaluate CSS ease-out y(0.5), got ${customEaseMid}`);
+assert.equal(evaluateEaseProgress(31, 0.5, "2,0,0,0.25,0.1,0.25,1,1,0,1,1"), customEaseMid);
+assert.ok(evaluateEaseProgress(29, 0.5) > 0.5, "Bounce.Out easing must evaluate standard bounce curve.");
+assert.ok(Math.abs(evaluateEaseProgress(23, 1) - 1) < 0.001, "Elastic.Out easing must settle at 1.");
+
+const p3Transition = {
+    fps: 24,
+    items: [
+        { targetNodeId: "n1", actionType: 11, time: 0, duration: 0, tween: false, startValue: ["12", "0.5"], endValue: [] },
+        { targetNodeId: "n1", actionType: 12, time: 0, duration: 10, tween: true, startValue: ["0", "0", "0", "0"], endValue: ["0.5", "0.2", "-0.4", "1"], easeType: 0 },
+    ],
+};
+const baseNodeMap = new Map([["n1", { id: "n1", x: 100, y: 200 }]]);
+const p3Frame2 = evaluateTransitionAtFrame(p3Transition, 2, baseNodeMap).get("n1");
+assert.ok(p3Frame2.x !== 100 || p3Frame2.y !== 200, "Shake action must offset position while active.");
+assert.equal(p3Frame2.filterData, "0.1,0.04,-0.08,0.2", "ColorFilter tween must interpolate all 4 channels.");
+const p3Frame20 = evaluateTransitionAtFrame(p3Transition, 20, baseNodeMap).get("n1");
+assert.equal(p3Frame20.x, undefined, "Shake action must not offset position after duration expires.");
+assert.equal(p3Frame20.filterData, "0.5,0.2,-0.4,1");
 
 console.log(JSON.stringify({
     ok: true,

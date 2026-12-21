@@ -1,6 +1,6 @@
 import { prepareUpdateProjectSettings, type HighRiskTransactionPreparation } from "../commands/HighRiskAuthoringTransactions";
 import type { ProjectSnapshotPackage } from "../model/ProjectSnapshot";
-import { addDialogBackground } from "../ui/EditorFormControls";
+import { addDialogBackground, bindModalDialogLifecycle } from "../ui/EditorFormControls";
 import { requestNestedEditorTextInput } from "./EditorDialogs";
 
 export interface PackageGroupDefinition {
@@ -194,11 +194,13 @@ export function showPackageGroupsEditor(options: PackageGroupsEditorContext): vo
         }
         return applied;
     };
-    content.getChild("close").onClick(options.eventOwner, () => {
-        void save().then((saved) => { if (saved) dialog.dispose(); });
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
     });
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    content.getChild("close").onClick(options.eventOwner, () => {
+        void save().then((saved) => { if (saved) lifecycle.close(); });
     });
     renderGroups();
     dialog.contentPane = content;

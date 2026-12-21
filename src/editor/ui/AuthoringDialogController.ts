@@ -79,6 +79,7 @@ import type {
     ProjectSnapshotResource,
 } from "../model/ProjectSnapshot";
 import type { FairyPackageImportConflictStrategy } from "../services/FairyPackageTransfer";
+import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 
 export type ComponentTemplateKind =
     | "label"
@@ -93,6 +94,7 @@ export type ComponentTemplateKind =
 interface AuthoringDialogControllerOptions {
     eventOwner: object;
     getWorkingProject: () => unknown | null;
+    getRegisteredComponentExtensions?: () => readonly BrowserPluginComponentExtensionDefinition[];
     getProjectSnapshot: () => EditorProjectSnapshot | null;
     getSelectedPackage: () => ProjectSnapshotPackage | null;
     getSelectedComponent: () => ProjectSnapshotComponent | null;
@@ -325,6 +327,7 @@ export class AuthoringDialogController {
             getSelectedComponentSelector: this.options.getSelectedComponentSelector,
             getSelectedComponent: this.options.getSelectedComponent,
             getWorkingProject: this.options.getWorkingProject,
+            getRegisteredComponentExtensions: this.options.getRegisteredComponentExtensions,
             getActiveDialog: () => this.activeDialog,
             setActiveDialog: (dialog) => { this.activeDialog = dialog; },
             applyPreparation: this.options.applyPreparation,

@@ -157,11 +157,11 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
     scrollBarDisplay.values = ["0", "1", "2", "3"];
     scrollBarDisplay.selectedIndex = current.scrollBarDisplay;
     const bounceEffect = scrollPanel.getChild("scrollBounceBackEffect").asComboBox;
-    bounceEffect.items = ["Default", "Enabled", "Disabled"];
+    bounceEffect.items = ["默认", "启用", "禁用"];
     bounceEffect.values = ["0", "1", "2"];
     bounceEffect.selectedIndex = current.scrollBarFlags & 64 ? 1 : current.scrollBarFlags & 128 ? 2 : 0;
     const touchEffect = scrollPanel.getChild("scrollTouchEffect").asComboBox;
-    touchEffect.items = ["Default", "Enabled", "Disabled"];
+    touchEffect.items = ["默认", "启用", "禁用"];
     touchEffect.values = ["0", "1", "2"];
     touchEffect.selectedIndex = current.scrollBarFlags & 16 ? 1 : current.scrollBarFlags & 32 ? 2 : 0;
     label(scrollPanel, "vtScrollBarRes").title = current.vtScrollBarRes;
@@ -186,6 +186,9 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
     }
     scrollPanel.getChild("globalSettings").enabled = false;
 
+    const layoutEditBtn = panel.getChild("layoutEdit").asButton;
+    const treeOptionBtn = panel.getChild("treeOption").asButton;
+    const scrollEditBtn = panel.getChild("scrollEdit").asButton;
     const showDetails = (scroll: boolean): void => {
         layoutPanel.visible = !scroll;
         marginPanel.visible = !scroll;
@@ -193,11 +196,15 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
         controllerOverridesInput.parent.visible = !scroll;
         content.getChild("listControllerOverridesLabel").visible = !scroll;
         scrollPanel.visible = scroll;
+        layoutEditBtn.selected = !scroll;
+        treeOptionBtn.selected = !scroll && isTree;
+        scrollEditBtn.selected = scroll;
         options.setDebugAttribute("data-fairy-editor-list-properties-page", scroll ? "scroll" : "layout");
     };
-    panel.getChild("layoutEdit").onClick(options.eventOwner, () => showDetails(false));
-    panel.getChild("treeOption").onClick(options.eventOwner, () => showDetails(false));
-    panel.getChild("scrollEdit").onClick(options.eventOwner, () => showDetails(true));
+    layoutEditBtn.onClick(options.eventOwner, () => showDetails(false));
+    treeOptionBtn.onClick(options.eventOwner, () => showDetails(false));
+    scrollEditBtn.onClick(options.eventOwner, () => showDetails(true));
+    showDetails(false);
     panel.getChild("editItems").onClick(options.eventOwner, () => {
         showListItemsEditor(options, listItems, autoClearItems, isTree, (items, clearOnPublish) => {
             listItems = items;
@@ -312,7 +319,7 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
         if (!isTree) return properties;
         const indent = number(treePanel, "indent");
         if (!Number.isInteger(indent) || indent < 0) {
-            options.setStatus("Tree indent must be a non-negative integer.");
+            options.setStatus("树节点缩进必须是非负整数。");
             return null;
         }
         return {
@@ -330,7 +337,7 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
         const node = findLiveNode();
         if (!updated || (node?.kind !== "list" && node?.kind !== "tree")) return;
         if (JSON.stringify(readListProperties(node)) === JSON.stringify(updated)) {
-            options.setStatus(`${isTree ? "Tree" : "List"} properties are unchanged.`);
+            options.setStatus(`${isTree ? "树" : "列表"}属性未发生变更。`);
             if (close) dialog.dispose();
             return;
         }
@@ -371,7 +378,7 @@ export function showListPropertiesEditor(options: PropertyEditorContext): void {
     dialog.centerOn(fgui.GRoot.inst, true);
     options.setActiveDialog(dialog);
     options.setDebugAttribute("data-fairy-editor-list-properties-editor", selector.displayNodeId);
-    options.setStatus(`Editing ${isTree ? "tree" : "list"} properties for ${selectedNode.name || selectedNode.id}.`);
+    options.setStatus(`正在编辑“${selectedNode.name || selectedNode.id}”的${isTree ? "树" : "列表"}属性。`);
 }
 
 function showListItemsEditor(
@@ -401,7 +408,7 @@ function showListItemsEditor(
             const row = list.getChildAt(index).asCom;
             const level = Number(row.getChild("level").asLabel.title.trim() || "0");
             if (!Number.isInteger(level) || level < 0) {
-                options.setStatus(`List item ${index + 1} level must be a non-negative integer.`);
+                options.setStatus(`列表第 ${index + 1} 项的层级必须是非负整数。`);
                 return false;
             }
             items[index] = {

@@ -248,8 +248,13 @@ export class ProjectTreeInteractionController {
             const loader = sign.asLoader;
             loader.fill = fgui.LoaderFillType.Scale;
             loader.shrinkOnly = true;
-            loader.url = data?.kind === "component"
-                && this.context.isComponentExported(data.packageId, data.componentId)
+            const exportResourceId = data?.kind === "component"
+                ? data.componentId
+                : data?.kind === "resource"
+                    ? data.resourceId
+                    : "";
+            loader.url = exportResourceId
+                && this.context.isComponentExported(data!.packageId, exportResourceId)
                 ? fgui.UIPackage.getItemURL("Builder", "bullet_red")
                 : "";
         }

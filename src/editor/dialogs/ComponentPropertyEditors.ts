@@ -11,6 +11,7 @@ import type {
     EditorComponentSelector,
 } from "../model/EditorCommand";
 import type { ProjectSnapshotComponent } from "../model/ProjectSnapshot";
+import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import {
     addInspectorLine,
     addDialogBackground,
@@ -27,6 +28,7 @@ export type ComponentPropertyEditorContext = {
     getSelectedComponentSelector(): EditorComponentSelector | null;
     getSelectedComponent(): ProjectSnapshotComponent | null;
     getWorkingProject(): unknown | null;
+    getRegisteredComponentExtensions?: () => readonly BrowserPluginComponentExtensionDefinition[];
     getActiveDialog(): fgui.Window | null;
     setActiveDialog(dialog: fgui.Window | null): void;
     applyPreparation(preparation: HighRiskTransactionPreparation): Promise<boolean>;
@@ -241,11 +243,41 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     overflow.selectedIndex = current.overflow === 2 ? current.scrollType + 2 : current.overflow;
 
     const extensionType = panel.getChild("extentionId").asComboBox;
-    extensionType.items = [current.extensionType || "None"];
-    extensionType.values = [current.extensionType];
-    extensionType.selectedIndex = 0;
-    extensionType.enabled = false;
-    extensionType.tooltips = "Changing a component extension type requires a structural migration; its current value is preserved.";
+    const registeredExtensions = options.getRegisteredComponentExtensions?.() || [];
+    const builtInLabelMap: Record<string, string> = {
+        "": "无（普通组件）",
+        Button: "按钮 (Button)",
+        Label: "标签 (Label)",
+        ComboBox: "下拉框 (ComboBox)",
+        ProgressBar: "进度条 (ProgressBar)",
+        Slider: "滑动条 (Slider)",
+        ScrollBar: "滚动条 (ScrollBar)",
+    };
+    const extItems: string[] = [builtInLabelMap[current.extensionType] || current.extensionType || "无（普通组件）"];
+    const extValues: string[] = [`base:${current.extensionType}`];
+    const sortedExtensions = [...registeredExtensions].sort((left, right) => (
+        Number(right.baseExtensionType === current.extensionType) - Number(left.baseExtensionType === current.extensionType)
+        || left.displayName.localeCompare(right.displayName)
+    ));
+    for (const ext of sortedExtensions) {
+        const baseLabel = ext.baseExtensionType || "Component";
+        extItems.push(`${ext.displayName} [${ext.id} · ${baseLabel}]`);
+        extValues.push(`custom:${ext.id}`);
+    }
+    if (current.customExtensionId && !extValues.includes(`custom:${current.customExtensionId}`)) {
+        extItems.push(`${current.customExtensionId}（未注册）`);
+        extValues.push(`custom:${current.customExtensionId}`);
+    }
+    extensionType.items = extItems;
+    extensionType.values = extValues;
+    const initialExtValue = current.customExtensionId
+        ? `custom:${current.customExtensionId}`
+        : `base:${current.extensionType}`;
+    extensionType.selectedIndex = Math.max(0, extValues.indexOf(initialExtValue));
+    extensionType.enabled = registeredExtensions.length > 0 || Boolean(current.customExtensionId);
+    extensionType.tooltips = registeredExtensions.length > 0 || Boolean(current.customExtensionId)
+        ? "选择浏览器插件注册的自定义组件扩展（自动同步其内置基类 extensionType）。"
+        : "内置扩展类型在创建时确定；安装并启用声明 componentExtensions 的浏览器插件后可选择自定义扩展。";
     let pivotPresetMenu: fgui.PopupMenu | null = null;
     const pivotPreset = panel.getChild("n92").asButton;
     pivotPreset.enabled = true;
@@ -520,6 +552,18 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
             options.setStatus("Advanced component properties must be numeric.");
             return null;
         }
+        const selectedExtRaw = extensionType.value || `base:${current.extensionType}`;
+        let nextCustomExtensionId = current.customExtensionId;
+        let nextExtensionType = current.extensionType;
+        if (selectedExtRaw.startsWith("base:")) {
+            nextCustomExtensionId = "";
+            nextExtensionType = selectedExtRaw.slice(5);
+        } else if (selectedExtRaw.startsWith("custom:")) {
+            const customId = selectedExtRaw.slice(7);
+            const matchedExt = registeredExtensions.find((ext) => ext.id === customId);
+            nextCustomExtensionId = customId;
+            nextExtensionType = matchedExt ? matchedExt.baseExtensionType : current.extensionType;
+        }
         return {
             size: {
                 width: readNumber("width"),
@@ -527,6 +571,8 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
             },
             properties: {
                 ...scrollDraft,
+                customExtensionId: nextCustomExtensionId,
+                extensionType: nextExtensionType,
                 minSize: { width: readNumber("minWidth"), height: readNumber("minHeight") },
                 maxSize: { width: readNumber("maxWidth"), height: readNumber("maxHeight") },
                 pivot: { x: readNumber("pivotX"), y: readNumber("pivotY") },

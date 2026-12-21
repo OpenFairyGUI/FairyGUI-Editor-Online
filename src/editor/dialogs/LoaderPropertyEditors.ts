@@ -8,7 +8,10 @@ import type {
     LoaderEditableProperties,
 } from "../model/EditorCommand";
 import {
+    addDialogBackground,
     addInspectorLine,
+    bindColorInputWithPreset,
+    bindModalDialogLifecycle,
     createInspectorButton,
     createInspectorTextInput,
     openBrowserColorPicker,
@@ -23,7 +26,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
         : null;
     const liveNode = findLiveNode();
     if (!selector || !selectedNode || liveNode?.kind !== "loader") {
-        options.setStatus("Loader properties unavailable: select a GLoader node.");
+        options.setStatus("装载器属性不可用：请先选中一个装载器元件。");
         return;
     }
 
@@ -34,8 +37,9 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     dialog.name = "desktopLoaderPropertiesDialog";
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     content.setSize(310, 450);
+    addDialogBackground(content);
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - Loader`;
+    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} · 装载器`;
     content.getChild("n2").visible = false;
 
     const panel = fgui.UIPackage.createObject("Builder", "LoaderPropsPanel").asCom;
@@ -47,7 +51,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     panel.getChild("clearOnPublish").asButton.selected = current.clearOnPublish;
     panel.getChild("autoSize").asButton.selected = current.autoSize;
     const fill = panel.getChild("fill").asComboBox;
-    fill.items = ["None", "Scale", "Match height", "Match width", "Free", "No border"];
+    fill.items = ["无", "等比缩放", "等比缩放匹配高", "等比缩放匹配宽", "自由缩放", "等比缩放无黑边"];
     fill.selectedIndex = current.fill;
     panel.getChild("shrinkOnly").asButton.selected = current.shrinkOnly;
     panel.getController("align").selectedIndex = current.align;
@@ -92,7 +96,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
         disposeColorPicker = dispose;
     });
     const fillMethod = panel.getChild("fillMethod").asComboBox;
-    fillMethod.items = ["None", "Horizontal", "Vertical", "Radial 90", "Radial 180", "Radial 360"];
+    fillMethod.items = ["无", "水平", "垂直", "90° 扇形", "180° 扇形", "360° 扇形"];
     fillMethod.selectedIndex = current.fillMethod;
     const fillOrigin = panel.getChild("fillOrigin").asComboBox;
     const fillClockwise = panel.getChild("fillClockwise").asButton;
@@ -101,14 +105,14 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     const configureOrigin = (selectedIndex: number): void => {
         const method = fillMethod.selectedIndex;
         fillOrigin.items = method === 1
-            ? ["Left", "Right"]
+            ? ["左", "右"]
             : method === 2
-                ? ["Top", "Bottom"]
+                ? ["上", "下"]
                 : method === 3
-                    ? ["Top left", "Top right", "Bottom left", "Bottom right"]
+                    ? ["左上", "右上", "左下", "右下"]
                     : method >= 4
-                        ? ["Top", "Bottom", "Left", "Right"]
-                        : ["Default"];
+                        ? ["上", "下", "左", "右"]
+                        : ["默认"];
         fillOrigin.selectedIndex = Math.min(Math.max(0, selectedIndex), fillOrigin.items.length - 1);
         fillClockwise.enabled = method >= 3;
     };
@@ -177,7 +181,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
             || amountPercent < 0
             || amountPercent > 100
         ) {
-            options.setStatus("Loader fill, alignment, frame, color, or fill amount is invalid.");
+            options.setStatus("装载器的填充、对齐、帧号、颜色或填充比例无效。");
             return null;
         }
         return properties;
@@ -190,7 +194,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
         const node = findLiveNode();
         if (!updated || node?.kind !== "loader") return;
         if (JSON.stringify(readLoaderProperties(node)) === JSON.stringify(updated)) {
-            options.setStatus("Loader properties are unchanged.");
+            options.setStatus("装载器属性未发生变更。");
             if (close) dialog.dispose();
             return;
         }
@@ -211,24 +215,27 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        disposeColorPicker?.();
-        disposeColorPicker = null;
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const loaderLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: () => {
+            disposeColorPicker?.();
+            disposeColorPicker = null;
+        },
+    });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
-        options.setStatus("Loader properties edit cancelled.");
-        dialog.dispose();
+        options.setStatus("已取消编辑装载器属性。");
+        loaderLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
     options.setActiveDialog(dialog);
     options.setDebugAttribute("data-fairy-editor-loader-properties-editor", selector.displayNodeId);
-    options.setStatus(`Editing loader properties for ${selectedNode.name || selectedNode.id}.`);
+    options.setStatus(`正在编辑“${selectedNode.name || selectedNode.id}”的装载器属性。`);
 }
 
 export function showLoader3DPropertiesEditor(options: PropertyEditorContext): void {
@@ -239,7 +246,7 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
         : null;
     const liveNode = findLiveNode();
     if (!selector || !selectedNode || liveNode?.kind !== "loader3D") {
-        options.setStatus("Loader3D properties unavailable: select a GLoader3D node.");
+        options.setStatus("3D 装载器属性不可用：请先选中一个 3D 装载器元件。");
         return;
     }
 
@@ -250,29 +257,38 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
     dialog.name = "desktopLoader3DPropertiesDialog";
     const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     content.setSize(310, 348);
+    addDialogBackground(content);
     const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - Loader3D`;
+    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} · 3D 装载器`;
     content.getChild("n2").visible = false;
 
     const panel = fgui.UIPackage.createObject("Builder", "Loader3DPropsPanel").asCom;
     panel.name = "loader3DPropertiesPanel";
     panel.setXY(20, 34);
     content.addChild(panel);
+    const urlLabel = panel.getChild("url").asLabel;
+    urlLabel.title = current.url;
     panel.getChild("clearOnPublish").asButton.selected = current.clearOnPublish;
     panel.getChild("autoSize").asButton.selected = current.autoSize;
     const fill = panel.getChild("fill").asComboBox;
-    fill.items = ["None", "Scale", "Match height", "Match width", "Free", "No border"];
+    fill.items = ["无", "等比缩放", "等比缩放匹配高", "等比缩放匹配宽", "自由缩放", "等比缩放无黑边"];
     fill.selectedIndex = current.fill;
     panel.getChild("shrinkOnly").asButton.selected = current.shrinkOnly;
     panel.getController("align").selectedIndex = current.align;
     panel.getController("verticalAlign").selectedIndex = current.vAlign;
     panel.getChild("playing").asButton.selected = current.playing;
     panel.getChild("loop").asButton.selected = current.loop;
-    for (const name of ["url", "color", "animationName", "frame", "skinName"]) {
+    let colorValue = current.color || "#FFFFFF";
+    const disposeColor = bindColorInputWithPreset(panel.getChild("color"), {
+        eventOwner: options.eventOwner,
+        getColor: () => colorValue,
+        setColor: (hex) => { colorValue = hex; },
+        ariaLabel: "3D 装载器颜色",
+        tooltipsPrefix: "颜色",
+    });
+    for (const name of ["animationName", "frame", "skinName"]) {
         panel.getChild(name).visible = false;
     }
-    const urlInput = createInspectorTextInput(content, "loader3DUrl", 107, 41, 152, current.url, true);
-    const colorInput = createInspectorTextInput(content, "loader3DColor", 107, 172, 152, current.color, true);
     const animationInput = createInspectorTextInput(
         content,
         "loader3DAnimationName",
@@ -299,7 +315,7 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
 
     const readProperties = (): Loader3DEditableProperties | null => {
         const properties: Loader3DEditableProperties = {
-            url: urlInput.text.trim(),
+            url: urlLabel.title.trim(),
             fill: fill.selectedIndex,
             shrinkOnly: panel.getChild("shrinkOnly").asButton.selected,
             autoSize: panel.getChild("autoSize").asButton.selected,
@@ -310,7 +326,7 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
             playing: panel.getChild("playing").asButton.selected,
             frame: Number(frameInput.text.trim()),
             loop: panel.getChild("loop").asButton.selected,
-            color: colorInput.text.trim(),
+            color: colorValue.trim(),
             clearOnPublish: panel.getChild("clearOnPublish").asButton.selected,
         };
         if (
@@ -321,7 +337,7 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
             || properties.frame < 0
             || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(properties.color)
         ) {
-            options.setStatus("Loader3D fill, alignment, frame, or color is invalid.");
+            options.setStatus("3D 装载器的填充、对齐、帧号或颜色无效。");
             return null;
         }
         return properties;
@@ -334,7 +350,7 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
         const node = findLiveNode();
         if (!updated || node?.kind !== "loader3D") return;
         if (JSON.stringify(readLoader3DProperties(node)) === JSON.stringify(updated)) {
-            options.setStatus("Loader3D properties are unchanged.");
+            options.setStatus("3D 装载器属性未发生变更。");
             if (close) dialog.dispose();
             return;
         }
@@ -355,20 +371,22 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
             busy = false;
         }
     };
-    const cleanup = (): void => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
-    };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, cleanup);
+    const loader3DLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+        onDispose: disposeColor,
+    });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
-        options.setStatus("Loader3D properties edit cancelled.");
-        dialog.dispose();
+        options.setStatus("已取消编辑 3D 装载器属性。");
+        loader3DLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
     options.setActiveDialog(dialog);
     options.setDebugAttribute("data-fairy-editor-loader3d-properties-editor", selector.displayNodeId);
-    options.setStatus(`Editing Loader3D properties for ${selectedNode.name || selectedNode.id}.`);
+    options.setStatus(`正在编辑“${selectedNode.name || selectedNode.id}”的 3D 装载器属性。`);
 }

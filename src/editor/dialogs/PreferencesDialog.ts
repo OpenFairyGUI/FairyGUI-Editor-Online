@@ -7,7 +7,13 @@ import {
     type EditorPreferences,
     type EditorShortcutId,
 } from "../runtime/EditorPreferences";
-import { addDialogBackground, addInspectorLine, createInspectorButton } from "../ui/EditorFormControls";
+import {
+    addDialogBackground,
+    addInspectorLine,
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    setActionEnabled,
+} from "../ui/EditorFormControls";
 
 export interface HotKeyDefineDialogOptions {
     id: EditorShortcutId;
@@ -182,6 +188,7 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
     const language = content.getChild("language").asComboBox;
     language.items = ["跟随浏览器", "简体中文", "English"];
     language.values = ["system", "zh-CN", "en"];
+    language.tooltips = "当前在线版固定使用简体中文界面，此选项仅保存语言偏好标识";
     const preview = content.getChild("checkNewVersion").asComboBox;
     content.getChild("n39").text = "组件缩略预览";
     preview.items = ["启用", "停用"];
@@ -197,6 +204,15 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
     const shortcutList = content.getChild("functionList").asList;
     const resetShortcuts = content.getChild("resetHotkeys").asButton;
     resetShortcuts.title = "恢复默认快捷键";
+    const recordSelectedShortcut = createInspectorButton(
+        content,
+        "recordSelectedHotkey",
+        "录制快捷键",
+        Math.max(70, resetShortcuts.x - 188),
+        resetShortcuts.y,
+        88,
+    );
+    recordSelectedShortcut.tooltips = "为当前选中的命令录制新快捷键（也可双击列表项）";
     const resetSelectedShortcut = createInspectorButton(
         content,
         "resetSelectedHotkey",
@@ -206,11 +222,41 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
         88,
     );
     resetSelectedShortcut.tooltips = "仅恢复当前选中的快捷键为默认值";
+    const syncSelectedShortcutActions = (): void => {
+        const hasSelection = shortcutList.selectedIndex >= 0 && shortcutList.selectedIndex < EDITOR_SHORTCUTS.length;
+        setActionEnabled(recordSelectedShortcut, hasSelection);
+        setActionEnabled(resetSelectedShortcut, hasSelection);
+    };
     const syncSelectedResetVisibility = (): void => {
-        resetSelectedShortcut.visible = pageController.selectedIndex === 1;
+        const visible = pageController.selectedIndex === 1;
+        recordSelectedShortcut.visible = visible;
+        resetSelectedShortcut.visible = visible;
+        if (visible) syncSelectedShortcutActions();
     };
     pageController.on(fgui.Events.STATE_CHANGED, context.eventOwner, syncSelectedResetVisibility);
     syncSelectedResetVisibility();
+    const openRecorderForIndex = (selectedIndex: number): void => {
+        const entry = selectedIndex >= 0 ? EDITOR_SHORTCUTS[selectedIndex] : null;
+        if (!entry) {
+            context.setStatus("请先在快捷键列表中选择一项。");
+            return;
+        }
+        const current = context.getPreferences();
+        void context.requestShortcut(entry.id, current.shortcuts[entry.id]).then((value) => {
+            if (value === null) return;
+            const shortcut = normalizeEditorShortcut(value);
+            if (value.trim() && !shortcut) {
+                context.setStatus("快捷键必须包含一个非修饰键。");
+                return;
+            }
+            context.updatePreferences({
+                ...current,
+                shortcuts: { ...current.shortcuts, [entry.id]: shortcut },
+            });
+            render();
+        });
+    };
+    recordSelectedShortcut.onClick(context.eventOwner, () => openRecorderForIndex(shortcutList.selectedIndex));
     resetSelectedShortcut.onClick(context.eventOwner, () => {
         const selectedIndex = shortcutList.selectedIndex;
         const entry = selectedIndex >= 0 ? EDITOR_SHORTCUTS[selectedIndex] : null;
@@ -246,8 +292,9 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
         publishAction.value = preferences.publishAction;
         saveBeforePublish.value = preferences.saveBeforePublish ? "yes" : "no";
         editorFont.text = preferences.uiFont;
+        const previousIndex = shortcutList.selectedIndex;
         shortcutList.removeChildrenToPool();
-        for (const entry of EDITOR_SHORTCUTS) {
+        for (const [index, entry] of EDITOR_SHORTCUTS.entries()) {
             const item = shortcutList.addItemFromPool().asButton;
             const shortcut = preferences.shortcuts[entry.id];
             const conflict = conflicts.find((candidate) => candidate.shortcut === shortcut);
@@ -256,8 +303,14 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
                 ? `[color=#e06c75]${shortcut || "未分配"} · 冲突[/color]`
                 : shortcut || "[color=#a0a0a0]未分配[/color]";
             item.data = entry.id;
-            item.tooltips = conflict ? conflict.labels.join(" / ") : "点击编辑";
+            item.tooltips = conflict ? `${conflict.labels.join(" / ")}（双击修改）` : "单击选中，双击或点击“录制快捷键”修改";
+            item.off(Laya.Event.DOUBLE_CLICK, context.eventOwner, openRecorderForIndex);
+            item.on(Laya.Event.DOUBLE_CLICK, context.eventOwner, openRecorderForIndex, [index]);
         }
+        if (previousIndex >= 0 && previousIndex < EDITOR_SHORTCUTS.length) {
+            shortcutList.selectedIndex = previousIndex;
+        }
+        syncSelectedShortcutActions();
         context.setDebugAttribute(
             "data-fairy-editor-preferences",
             `language=${preferences.language},font=${preferences.uiFont},saveBeforePublish=${preferences.saveBeforePublish},publish=${preferences.publishAction},preview=${preferences.componentPreviewEnabled ? "enabled" : "disabled"},conflicts=${conflicts.length}`,
@@ -292,23 +345,8 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
         context.updatePreferences({ ...context.getPreferences(), uiFont });
         render();
     });
-    shortcutList.on(fgui.Events.CLICK_ITEM, context.eventOwner, (itemObject: fgui.GObject) => {
-        const id = itemObject.data as EditorShortcutId | null;
-        if (!id) return;
-        const current = context.getPreferences();
-        void context.requestShortcut(id, current.shortcuts[id]).then((value) => {
-            if (value === null) return;
-            const shortcut = normalizeEditorShortcut(value);
-            if (value.trim() && !shortcut) {
-                context.setStatus("快捷键必须包含一个非修饰键。");
-                return;
-            }
-            context.updatePreferences({
-                ...current,
-                shortcuts: { ...current.shortcuts, [id]: shortcut },
-            });
-            render();
-        });
+    shortcutList.on(fgui.Events.CLICK_ITEM, context.eventOwner, () => {
+        syncSelectedShortcutActions();
     });
     resetShortcuts.onClick(context.eventOwner, () => {
         const current = context.getPreferences();
@@ -320,10 +358,12 @@ export function showPreferencesDialog(context: PreferencesDialogContext): void {
         context.resetLayout();
         context.setDebugAttribute("data-fairy-editor-layout-reset", "default");
     });
-    content.getChild("cancel").asButton.onClick(context.eventOwner, () => dialog.dispose());
-    dialog.on(Laya.Event.UNDISPLAY, context.eventOwner, () => {
-        if (context.getActiveDialog() === dialog) context.setActiveDialog(null);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: context.eventOwner,
+        getActiveDialog: context.getActiveDialog,
+        setActiveDialog: context.setActiveDialog,
     });
+    content.getChild("cancel").asButton.onClick(context.eventOwner, lifecycle.close);
 
     render();
     syncPageVisibility();

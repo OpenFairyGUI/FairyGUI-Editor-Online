@@ -195,10 +195,12 @@ export class EditorWorkspaceLifecycle {
     }
 
     private async saveNow(): Promise<void> {
+        this.chrome.setSaving(true);
         this.chrome.setStatus("正在保存浏览器工作区…");
         try {
             const outcome = await this.session.saveWorkspaceNow(this.createSaveTarget());
             if (outcome.kind === "unaligned") {
+                this.chrome.setSaving(false);
                 this.chrome.setStatus(
                     "保存已阻止：请先重新连接浏览器编辑会话后再保存。",
                     "error",
@@ -207,6 +209,7 @@ export class EditorWorkspaceLifecycle {
             }
             const { result } = outcome;
             this.recordSaveResult(result);
+            this.chrome.setSaving(false);
             if (outcome.newerEdits) {
                 this.chrome.setStatus("保存已完成，但检测到更新的编辑更改，请再次保存。", "error");
                 return;
@@ -225,12 +228,13 @@ export class EditorWorkspaceLifecycle {
                 && result.writeback?.status === "conflict"
             ) {
                 this.chrome.setStatus(
-                    "Browser workspace saved; Folder write-back was blocked by external changes. Re-import Folder or Export ZIP.",
+                    "浏览器工作区已保存；目标文件夹存在外部改动已阻止写回，请重新导入文件夹或导出 ZIP。",
+                    "warning",
                 );
                 return;
             }
             const failure = getBrowserSaveFailure(result);
-            this.chrome.setStatus(`Browser workspace save failed: ${failure}.`);
+            this.chrome.setStatus(`浏览器工作区保存失败：${failure}。`, "error");
             const guidance = classifyWorkspaceIssue({
                 errorMessage: failure,
                 workspaceName: this.activeWorkspaceName(),
@@ -242,8 +246,9 @@ export class EditorWorkspaceLifecycle {
                 this.host?.showWorkspaceIssueGuidance?.(guidance);
             }
         } catch (error) {
+            this.chrome.setSaving(false);
             const message = error instanceof Error ? error.message : String(error);
-            this.chrome.setStatus(`Browser workspace save failed: ${message}`, "error");
+            this.chrome.setStatus(`浏览器工作区保存失败：${message}`, "error");
             const guidance = classifyWorkspaceIssue({
                 errorMessage: message,
                 workspaceName: this.activeWorkspaceName(),
@@ -254,6 +259,8 @@ export class EditorWorkspaceLifecycle {
                 this.host?.showWorkspaceIssueGuidance?.(guidance);
             }
             console.error("[Workspace] save failed", error);
+        } finally {
+            this.chrome.setSaving(false);
         }
     }
 
@@ -336,10 +343,10 @@ export class EditorWorkspaceLifecycle {
                 "data-fairy-editor-workspace-reauthorize",
                 state.directoryWriteback?.status || "none",
             );
-            this.chrome.setStatus(state.directoryWriteback?.message || "No Folder binding is attached.");
+            this.chrome.setStatus(state.directoryWriteback?.message || "当前工作区未绑定本地文件夹。");
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            this.chrome.setStatus(`Folder reauthorization failed: ${message}`, "error");
+            this.chrome.setStatus(`文件夹重新授权失败：${message}`, "error");
         }
     }
 
@@ -352,11 +359,11 @@ export class EditorWorkspaceLifecycle {
                 String(result.conflictCount || 0),
             );
             this.chrome.setStatus(
-                result.message || (result.ok ? "No external changes detected." : "External changes detected."),
+                result.message || (result.ok ? "未检测到外部改动。" : "检测到本地文件夹存在外部改动。"),
             );
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            this.chrome.setStatus(`External-change check failed: ${message}`, "error");
+            this.chrome.setStatus(`外部变化检查失败：${message}`, "error");
         }
     }
 
@@ -367,11 +374,11 @@ export class EditorWorkspaceLifecycle {
     ): Promise<boolean> {
         if (this.registry.activeId !== workspaceId) {
             this.chrome.setDebugAttribute("data-fairy-editor-workspace-import", "cancelled-workspace-changed");
-            this.chrome.setStatus("Workspace import cancelled because the active workspace changed.", "warning");
+            this.chrome.setStatus("当前活动工作区已切换，已取消项目导入。", "warning");
             return false;
         }
         if (!this.guardTransition("import", "data-fairy-editor-workspace-import")) return false;
-        this.chrome.setStatus(`Project ${label} import started.`);
+        this.chrome.setStatus(`已开始${label}导入项目…`);
         const identity = this.session.liveSessionBridge.captureSessionIdentity();
         this.invalidateRuntime();
         try {
@@ -394,7 +401,7 @@ export class EditorWorkspaceLifecycle {
                 } else {
                     this.document.refreshPreview();
                 }
-                this.chrome.setStatus(`Project ${label} import failed: ${getWorkspaceLifecycleFailure(result)}.`);
+                this.chrome.setStatus(`项目${label}导入失败：${getWorkspaceLifecycleFailure(result)}。`, "error");
                 return false;
             }
             this.session.clearSnapshot();
@@ -425,7 +432,7 @@ export class EditorWorkspaceLifecycle {
                 );
             }
             this.chrome.setDebugAttribute("data-fairy-editor-workspace-quarantined", "");
-            this.chrome.setStatus(`Project ${label} imported: files ${result.storage.fileCount}.`);
+            this.chrome.setStatus(`项目${label}导入完成：共 ${result.storage.fileCount} 个文件。`);
             return true;
         } catch (error) {
             if (!identity || !this.session.liveSessionBridge.isSessionIdentityCurrent(identity)) {
@@ -434,7 +441,7 @@ export class EditorWorkspaceLifecycle {
                 this.document.refreshPreview();
             }
             const message = error instanceof Error ? error.message : String(error);
-            this.chrome.setStatus(`Project ${label} import failed: ${message}`, "error");
+            this.chrome.setStatus(`项目${label}导入失败：${message}`, "error");
             console.error(`[Workspace] project ${label} import failed`, error);
             return false;
         }
@@ -545,7 +552,7 @@ export class EditorWorkspaceLifecycle {
         if (!this.session.commandAdapter.getSessionState().dirty) return true;
         this.chrome.setDebugAttribute(debugAttribute, "blocked-dirty");
         this.chrome.setDebugAttribute("data-fairy-editor-workspace-transition", `${action}:blocked-dirty`);
-        this.chrome.setStatus(`Workspace ${action} blocked: Save or Undo the active workspace first.`);
+        this.chrome.setStatus(`工作区操作（${action}）已阻止：请先保存或撤销当前工作区的未保存更改。`);
         return false;
     }
 

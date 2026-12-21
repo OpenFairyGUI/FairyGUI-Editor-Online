@@ -107,6 +107,7 @@ export class Main extends Laya.Script {
         fgui.GRoot.inst.removeChildren(0, -1, true);
         const mainView = fgui.UIPackage.createObject("Builder", "MainView").asCom;
         mainView.makeFullScreen();
+        mainView.addRelation(fgui.GRoot.inst, fgui.RelationType.Size);
         fgui.GRoot.inst.addChild(mainView);
         const workbench = createFairyGuiEditorWorkbench(mainView);
         this.editorWorkbench = workbench;

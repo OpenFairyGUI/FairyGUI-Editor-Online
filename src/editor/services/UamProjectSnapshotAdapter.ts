@@ -93,6 +93,9 @@ interface UamComponentLike {
         extensionType?: string;
         bgColor?: string;
         bgColorEnabled?: boolean;
+        overflow?: number;
+        mask?: string;
+        reversedMask?: boolean;
         customProperties?: ComponentCustomPropertyDefinition[];
     };
 }
@@ -312,6 +315,9 @@ function mapComponent(
         transitionCount: component?.transitions?.length || 0,
         bgColor: String(component?.properties?.bgColor || ""),
         bgColorEnabled: component?.properties?.bgColorEnabled === true,
+        overflow: toNumber(component?.properties?.overflow, 0),
+        mask: String(component?.properties?.mask || ""),
+        reversedMask: component?.properties?.reversedMask === true,
         customProperties: (component?.properties?.customProperties || []).map((property) => ({ ...property })),
         children,
     };
@@ -421,6 +427,7 @@ function mapDisplayNode(
             y: toNumber(node.skew?.y, 0),
         },
         src: String(node.resource?.resourceId || ""),
+        srcPackageId: String(node.resource?.packageId || ""),
         visible: node.visible !== false,
         touchable: node.touchable !== false,
         grayed: node.grayed === true,

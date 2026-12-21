@@ -706,7 +706,7 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
             const publishButton = chrome.toolbar.getChild("tbPublish");
             const settingsButton = chrome.toolbar.getChild("tbPublishSettings");
             publishButton.visible = true;
-            publishButton.tooltips = "发布当前项目 (Ctrl+Shift+P)";
+            publishButton.tooltips = "发布当前项目 (F9 / Ctrl+Shift+P)";
             settingsButton.visible = true;
             settingsButton.tooltips = "发布设置";
             return async () => {

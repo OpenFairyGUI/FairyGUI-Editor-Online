@@ -19,8 +19,26 @@ const MAX_PANEL_TOTAL_ROWS = 400;
 const MAX_PANEL_LINE_LENGTH = 500;
 const MAX_PANEL_SUMMARY_LENGTH = 240;
 const PERMISSIONS = ["project.read", "project.write", "ui.menu", "ui.panel"] as const;
+export const BUILTIN_COMPONENT_EXTENSION_TYPES = [
+    "Button",
+    "Label",
+    "ComboBox",
+    "ProgressBar",
+    "Slider",
+    "ScrollBar",
+] as const;
+const BUILTIN_COMPONENT_EXTENSION_SET = new Set<string>(BUILTIN_COMPONENT_EXTENSION_TYPES);
+const COMPONENT_EXTENSION_ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const MAX_COMPONENT_EXTENSIONS_PER_PLUGIN = 32;
 
 export type BrowserPluginPermission = typeof PERMISSIONS[number];
+export type BrowserPluginComponentExtensionBaseType = "" | typeof BUILTIN_COMPONENT_EXTENSION_TYPES[number];
+
+export interface BrowserPluginComponentExtensionDefinition {
+    id: string;
+    displayName: string;
+    baseExtensionType: BrowserPluginComponentExtensionBaseType;
+}
 
 export interface BrowserPluginContribution {
     id: string;
@@ -38,6 +56,7 @@ export interface BrowserPluginManifest {
     contributes: {
         commands: BrowserPluginContribution[];
         panels: BrowserPluginContribution[];
+        componentExtensions?: BrowserPluginComponentExtensionDefinition[];
     };
 }
 
@@ -63,6 +82,7 @@ export interface BrowserPluginSummary {
     permissions: BrowserPluginPermission[];
     commands: BrowserPluginContribution[];
     panels: BrowserPluginContribution[];
+    componentExtensions: BrowserPluginComponentExtensionDefinition[];
     enabled: boolean;
     state: "disabled" | "ready" | "error";
     environment: { dom: boolean; opfs: boolean } | null;
@@ -157,6 +177,66 @@ function contribution(value: unknown, pluginId: string): BrowserPluginContributi
     return { id, title: shortText(item.title, "contribution.title", 96) };
 }
 
+export function validateBrowserPluginComponentExtensions(definitions: unknown): string[] {
+    const issues: string[] = [];
+    if (!Array.isArray(definitions)) {
+        return ["componentExtensions must be an array of definitions."];
+    }
+    if (definitions.length > MAX_COMPONENT_EXTENSIONS_PER_PLUGIN) {
+        issues.push(`Plugin componentExtensions are limited to ${MAX_COMPONENT_EXTENSIONS_PER_PLUGIN} entries.`);
+    }
+    const seenIds = new Set<string>();
+    for (const [index, entry] of definitions.entries()) {
+        const entryPath = `componentExtensions[${index}]`;
+        if (!isRecord(entry)) {
+            issues.push(`${entryPath} must be an object.`);
+            continue;
+        }
+        for (const key of Object.keys(entry)) {
+            if (key !== "id" && key !== "displayName" && key !== "baseExtensionType") {
+                issues.push(`${entryPath}.${key} is not an allowed component extension field.`);
+            }
+        }
+        const id = entry.id;
+        if (typeof id !== "string" || id.length === 0 || id.length > 128 || !COMPONENT_EXTENSION_ID_PATTERN.test(id)) {
+            issues.push(`${entryPath}.id must be dot-separated ASCII identifier segments (max 128 chars).`);
+        } else if (BUILTIN_COMPONENT_EXTENSION_SET.has(id)) {
+            issues.push(`${entryPath}.id "${id}" collides with a built-in extension type.`);
+        } else if (seenIds.has(id)) {
+            issues.push(`Duplicate component extension id "${id}".`);
+        } else {
+            seenIds.add(id);
+        }
+        const displayName = entry.displayName;
+        if (typeof displayName !== "string" || displayName.trim().length === 0 || displayName.length > 128) {
+            issues.push(`${entryPath}.displayName must be a non-empty string (max 128 chars).`);
+        }
+        const baseExtensionType = entry.baseExtensionType;
+        if (
+            typeof baseExtensionType !== "string"
+            || (baseExtensionType !== "" && !BUILTIN_COMPONENT_EXTENSION_SET.has(baseExtensionType))
+        ) {
+            issues.push(
+                `${entryPath}.baseExtensionType must be "" or one of ${BUILTIN_COMPONENT_EXTENSION_TYPES.join(", ")}.`,
+            );
+        }
+    }
+    return issues;
+}
+
+function parseComponentExtensions(value: unknown): BrowserPluginComponentExtensionDefinition[] {
+    if (value === undefined) return [];
+    const issues = validateBrowserPluginComponentExtensions(value);
+    if (issues.length > 0) {
+        throw new Error(`Invalid componentExtensions: ${issues[0]}`);
+    }
+    return (value as Array<Record<string, unknown>>).map((entry) => ({
+        id: String(entry.id),
+        displayName: String(entry.displayName).trim(),
+        baseExtensionType: String(entry.baseExtensionType) as BrowserPluginComponentExtensionBaseType,
+    }));
+}
+
 export function parseBrowserPluginManifest(value: unknown): BrowserPluginManifest {
     const manifest = object(value);
     if (manifest.schemaVersion !== 1) throw new Error("Only browser plugin schemaVersion 1 is supported.");
@@ -173,6 +253,7 @@ export function parseBrowserPluginManifest(value: unknown): BrowserPluginManifes
     const contributes = object(manifest.contributes || {});
     const commands = (Array.isArray(contributes.commands) ? contributes.commands : []).map((item) => contribution(item, id));
     const panels = (Array.isArray(contributes.panels) ? contributes.panels : []).map((item) => contribution(item, id));
+    const componentExtensions = parseComponentExtensions(contributes.componentExtensions);
     const contributionIds = [...commands, ...panels].map((item) => item.id);
     if (contributionIds.length > 32 || new Set(contributionIds).size !== contributionIds.length) {
         throw new Error("Plugin contributions must be unique and limited to 32 entries.");
@@ -187,7 +268,11 @@ export function parseBrowserPluginManifest(value: unknown): BrowserPluginManifes
         description: typeof manifest.description === "string" ? manifest.description.slice(0, 500) : "",
         entry: shortText(manifest.entry, "entry", 256),
         permissions: [...new Set(permissions)],
-        contributes: { commands, panels },
+        contributes: {
+            commands,
+            panels,
+            ...(componentExtensions.length > 0 ? { componentExtensions } : {}),
+        },
     };
 }
 
@@ -209,10 +294,12 @@ export function diffBrowserPluginManifests(
     const previousContributionIds = new Set([
         ...previous.contributes.commands.map((item) => item.id),
         ...previous.contributes.panels.map((item) => item.id),
+        ...(previous.contributes.componentExtensions || []).map((ext) => `ext:${ext.id}:${ext.baseExtensionType}`),
     ]);
     const nextContributionIds = new Set([
         ...next.contributes.commands.map((item) => item.id),
         ...next.contributes.panels.map((item) => item.id),
+        ...(next.contributes.componentExtensions || []).map((ext) => `ext:${ext.id}:${ext.baseExtensionType}`),
     ]);
     const addedContributions = [...nextContributionIds].filter((id) => !previousContributionIds.has(id)).sort();
     const removedContributions = [...previousContributionIds].filter((id) => !nextContributionIds.has(id)).sort();
@@ -433,6 +520,7 @@ export class BrowserPluginHost {
             permissions: plugin.manifest.permissions.slice(),
             commands: plugin.manifest.contributes.commands.slice(),
             panels: plugin.manifest.contributes.panels.slice(),
+            componentExtensions: (plugin.manifest.contributes.componentExtensions || []).map((ext) => ({ ...ext })),
             enabled: plugin.enabled,
             state: plugin.state,
             environment: plugin.environment,
@@ -457,6 +545,20 @@ export class BrowserPluginHost {
                 ...plugin.panels.map((item) => ({ ...item, pluginId: plugin.id, kind: "panel" as const })),
             ]
             : []);
+    }
+
+    activeComponentExtensions(): BrowserPluginComponentExtensionDefinition[] {
+        const result: BrowserPluginComponentExtensionDefinition[] = [];
+        const seenIds = new Set<string>();
+        for (const plugin of this.plugins.values()) {
+            if (!plugin.enabled || plugin.state !== "ready") continue;
+            for (const ext of plugin.manifest.contributes.componentExtensions || []) {
+                if (seenIds.has(ext.id)) continue;
+                seenIds.add(ext.id);
+                result.push({ ...ext });
+            }
+        }
+        return result;
     }
 
     async install(manifestUrl: string, enabled = false): Promise<BrowserPluginSummary> {
@@ -606,6 +708,19 @@ export class BrowserPluginHost {
         plugin.sandbox = null;
         plugin.error = "";
         try {
+            const declaredExtensions = plugin.manifest.contributes.componentExtensions || [];
+            if (declaredExtensions.length > 0) {
+                for (const other of this.plugins.values()) {
+                    if (other === plugin || !other.enabled || other.state !== "ready") continue;
+                    const otherIds = new Set((other.manifest.contributes.componentExtensions || []).map((ext) => ext.id));
+                    const collision = declaredExtensions.find((ext) => otherIds.has(ext.id));
+                    if (collision) {
+                        throw new Error(
+                            `Component extension "${collision.id}" is already registered by plugin "${other.manifest.id}".`,
+                        );
+                    }
+                }
+            }
             const sandbox = await BrowserPluginSandbox.create(plugin.source, plugin.manifest);
             if (
                 this.disposed

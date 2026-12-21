@@ -10,13 +10,17 @@ import {
 } from "../commands/HighRiskAuthoringTransactions";
 import type {
     ComponentEditableProperties,
+    ComponentInstanceEditableProperties,
     EditorComponentSelector,
     EditorDisplayNodeSelector,
     GraphEditableProperties,
     GroupEditableProperties,
     ImageEditableProperties,
     ListEditableProperties,
+    Loader3DEditableProperties,
     LoaderEditableProperties,
+    MovieClipEditableProperties,
+    TextInputEditableProperties,
     TreeEditableProperties,
 } from "../model/EditorCommand";
 import type {
@@ -24,10 +28,12 @@ import type {
     ProjectSnapshotDisplayNode,
 } from "../model/ProjectSnapshot";
 import { EDITOR_NUMERIC_COMMIT_EVENT } from "../runtime/DesktopNumericStep";
+import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
 import type { ProjectQuickPresets } from "../runtime/ProjectSettingsQuickPresets";
 import {
     bindColorInputWithPreset,
     bindDropdownPickerButton,
+    bindFontSizeInput,
     createTimelineComboBox,
     disposePopupMenu,
     setActionEnabled,
@@ -59,6 +65,22 @@ export interface InlineLoaderEditorFields {
 
 export interface InlineListEditorFields {
     read(current: ListEditableProperties | TreeEditableProperties): ListEditableProperties | TreeEditableProperties | null;
+}
+
+export interface InlineMovieClipEditorFields {
+    read(current: MovieClipEditableProperties): MovieClipEditableProperties;
+}
+
+export interface InlineLoader3DEditorFields {
+    read(current: Loader3DEditableProperties): Loader3DEditableProperties | null;
+}
+
+export interface InlineTextInputEditorFields {
+    read(current: TextInputEditableProperties): TextInputEditableProperties;
+}
+
+export interface InlineComponentInstanceEditorFields {
+    read(current: ComponentInstanceEditableProperties): ComponentInstanceEditableProperties | null;
 }
 
 export interface InlinePanelBuildResult<T = undefined> {
@@ -157,6 +179,47 @@ function configureInlineTextInput(
         });
     }
     return field;
+}
+
+function configureInlineToggle(
+    panel: fgui.GComponent,
+    name: string,
+    selected: boolean,
+    editable: boolean,
+    eventOwner: object,
+    onCommit: () => void,
+): fgui.GButton {
+    const button = panel.getChild(name).asButton;
+    button.selected = selected;
+    button.touchable = editable;
+    button.grayed = !editable;
+    if (editable) {
+        button.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+    }
+    return button;
+}
+
+function configureInlineCombo(
+    panel: fgui.GComponent,
+    name: string,
+    items: string[],
+    values: string[],
+    selectedValue: string,
+    editable: boolean,
+    eventOwner: object,
+    onCommit: () => void,
+): fgui.GComboBox {
+    const combo = panel.getChild(name).asComboBox;
+    combo.items = items;
+    combo.values = values;
+    const index = values.indexOf(selectedValue);
+    combo.selectedIndex = index >= 0 ? index : 0;
+    combo.touchable = editable;
+    combo.grayed = !editable;
+    if (editable) {
+        combo.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+    }
+    return combo;
 }
 
 function getFillOriginItems(method: number): string[] {
@@ -903,6 +966,7 @@ export function buildInlineComponentPanels(options: {
     onOpenFullComponentDialog: () => void;
     onOpenCustomProperties: () => void;
     quickPresets?: ProjectQuickPresets;
+    componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
 }): {
     propsPanel: fgui.GComponent;
     designPanel: fgui.GComponent;
@@ -921,6 +985,7 @@ export function buildInlineComponentPanels(options: {
         onOpenFullComponentDialog,
         onOpenCustomProperties,
         quickPresets,
+        componentExtensions = [],
     } = options;
     const resource = findResource(workingProject, {
         packageId: selector.packageId,
@@ -969,10 +1034,24 @@ export function buildInlineComponentPanels(options: {
         }
         const selectedOverflow = overflowCombo.selectedIndex;
         const bgEnabled = bgColorEnabled.selected;
+        const selectedExtRaw = extCombo.value || `base:${current.extensionType}`;
+        let nextCustomExtensionId = current.customExtensionId;
+        let nextExtensionType = current.extensionType;
+        if (selectedExtRaw.startsWith("base:")) {
+            nextCustomExtensionId = "";
+            nextExtensionType = selectedExtRaw.slice(5);
+        } else if (selectedExtRaw.startsWith("custom:")) {
+            const customId = selectedExtRaw.slice(7);
+            const matchedExt = componentExtensions.find((ext) => ext.id === customId);
+            nextCustomExtensionId = customId;
+            nextExtensionType = matchedExt ? matchedExt.baseExtensionType : current.extensionType;
+        }
         onCommitComponent(
             { width: w, height: h },
             {
                 ...current,
+                customExtensionId: nextCustomExtensionId,
+                extensionType: nextExtensionType,
                 minSize: { width: Math.max(0, minW), height: Math.max(0, minH) },
                 maxSize: { width: Math.max(0, maxW), height: Math.max(0, maxH) },
                 pivot: { x: px, y: py },
@@ -1125,11 +1204,28 @@ export function buildInlineComponentPanels(options: {
         Slider: "滑动条 (Slider)",
         ScrollBar: "滚动条 (ScrollBar)",
     };
-    extCombo.items = [extLabels[current.extensionType] || current.extensionType || "无"];
-    extCombo.values = [current.extensionType];
-    extCombo.selectedIndex = 0;
-    extCombo.enabled = false;
-    extCombo.tooltips = "组件扩展类型在创建时确定。";
+    const inlineExtItems: string[] = [extLabels[current.extensionType] || current.extensionType || "无"];
+    const inlineExtValues: string[] = [`base:${current.extensionType}`];
+    for (const ext of componentExtensions) {
+        const baseLabel = ext.baseExtensionType || "Component";
+        inlineExtItems.push(`${ext.displayName} [${ext.id} · ${baseLabel}]`);
+        inlineExtValues.push(`custom:${ext.id}`);
+    }
+    if (current.customExtensionId && !inlineExtValues.includes(`custom:${current.customExtensionId}`)) {
+        inlineExtItems.push(`${current.customExtensionId}（未注册）`);
+        inlineExtValues.push(`custom:${current.customExtensionId}`);
+    }
+    const inlineExtInitial = current.customExtensionId
+        ? `custom:${current.customExtensionId}`
+        : `base:${current.extensionType}`;
+    extCombo.items = inlineExtItems;
+    extCombo.values = inlineExtValues;
+    extCombo.selectedIndex = Math.max(0, inlineExtValues.indexOf(inlineExtInitial));
+    const extSelectable = editable && (componentExtensions.length > 0 || Boolean(current.customExtensionId));
+    extCombo.enabled = extSelectable;
+    extCombo.tooltips = componentExtensions.length > 0 || Boolean(current.customExtensionId)
+        ? "选择浏览器插件注册的自定义组件扩展（自动同步其内置基类 extensionType）。"
+        : "组件扩展类型在创建时确定；安装并启用声明 componentExtensions 的浏览器插件后可选择自定义扩展。";
 
     const bgColorEnabled = propsPanel.getChild("bgColorEnabled").asButton;
     bgColorEnabled.selected = current.bgColorEnabled;
@@ -1185,6 +1281,9 @@ export function buildInlineComponentPanels(options: {
     if (editable) {
         for (const control of [anchorCheck, opaqueCheck, bgColorEnabled, hitTestCombo, reversedMaskCheck, designForTest]) {
             control.on(fgui.Events.STATE_CHANGED, eventOwner, commitAll);
+        }
+        if (extSelectable) {
+            extCombo.on(fgui.Events.STATE_CHANGED, eventOwner, commitAll);
         }
         overflowCombo.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
             setActionEnabled(scrollEditBtn, overflowCombo.selectedIndex >= 2);
@@ -1489,4 +1588,661 @@ export function buildInlineGearPanel(options: {
     }
 
     return { panel, editor: undefined, disposers };
+}
+
+export function buildInlineMovieClipPanel(options: {
+    selectedNode: ProjectSnapshotDisplayNode;
+    editable: boolean;
+    lineWidth: number;
+    eventOwner: object;
+    onCommit: () => void;
+    quickPresets?: ProjectQuickPresets;
+}): InlinePanelBuildResult<InlineMovieClipEditorFields> {
+    const { selectedNode, editable, lineWidth, eventOwner, onCommit, quickPresets } = options;
+    const props = selectedNode.movieClipProperties!;
+    const disposers: Array<() => void> = [];
+    const panel = fgui.UIPackage.createObject("Builder", "MovieClipPropsPanel").asCom;
+    panel.name = "commandMovieClipPanel";
+
+    const frameInput = configureInlineNumeric(
+        panel,
+        "frame",
+        props.frame,
+        editable,
+        eventOwner,
+        onCommit,
+        { integer: true, min: 0 },
+    );
+    const playingToggle = configureInlineToggle(panel, "playing", props.playing, editable, eventOwner, onCommit);
+
+    let currentColor = props.color || "#FFFFFF";
+    const colorControl = panel.getChild("color");
+    if (colorControl) {
+        colorControl.touchable = editable;
+        colorControl.grayed = !editable;
+        disposers.push(bindColorInputWithPreset(colorControl, {
+            eventOwner,
+            getColor: () => currentColor,
+            setColor: (hex) => { currentColor = hex; },
+            ariaLabel: "动画颜色",
+            presets: quickPresets?.colors,
+            tooltipsPrefix: "动画颜色",
+            onCommit: () => onCommit(),
+        }));
+    }
+
+    // Hide unsupported brightness row so no dead numeric control remains visible.
+    const brightnessLabel = panel.getChild("n73");
+    const brightnessInput = panel.getChild("brightness");
+    if (brightnessLabel) brightnessLabel.visible = false;
+    if (brightnessInput) brightnessInput.visible = false;
+    panel.setSize(lineWidth, 64);
+
+    return {
+        panel,
+        editor: {
+            read: () => ({
+                playing: playingToggle.selected,
+                frame: Math.max(0, Math.round(frameInput.numberValue)),
+                color: currentColor,
+            }),
+        },
+        disposers,
+    };
+}
+
+export function buildInlineLoader3DPanel(options: {
+    selectedNode: ProjectSnapshotDisplayNode;
+    editable: boolean;
+    lineWidth: number;
+    eventOwner: object;
+    onCommit: () => void;
+    onOpenDetails?: () => void;
+    quickPresets?: ProjectQuickPresets;
+}): InlinePanelBuildResult<InlineLoader3DEditorFields> {
+    const { selectedNode, editable, lineWidth, eventOwner, onCommit, onOpenDetails, quickPresets } = options;
+    const props = selectedNode.loader3DProperties!;
+    const disposers: Array<() => void> = [];
+    const panel = fgui.UIPackage.createObject("Builder", "Loader3DPropsPanel").asCom;
+    panel.name = "commandLoader3DPanel";
+
+    const urlInput = configureInlineTextInput(panel, "url", props.url, editable, eventOwner, onCommit);
+    const clearOnPublish = configureInlineToggle(panel, "clearOnPublish", props.clearOnPublish, editable, eventOwner, onCommit);
+    const autoSize = configureInlineToggle(panel, "autoSize", props.autoSize, editable, eventOwner, onCommit);
+    const fillCombo = configureInlineCombo(
+        panel,
+        "fill",
+        ["无", "按比例缩放", "按比例缩放并填满", "自由缩放", "按比例缩放并保持内容不裁切"],
+        ["0", "1", "2", "3", "4"],
+        String(props.fill),
+        editable,
+        eventOwner,
+        onCommit,
+    );
+    const shrinkOnly = configureInlineToggle(panel, "shrinkOnly", props.shrinkOnly, editable, eventOwner, onCommit);
+
+    const alignCtrl = panel.getController("align");
+    const vAlignCtrl = panel.getController("verticalAlign");
+    alignCtrl.selectedIndex = Math.max(0, Math.min(2, props.align));
+    vAlignCtrl.selectedIndex = Math.max(0, Math.min(2, props.vAlign));
+    for (const btnName of ["align", "btnAlignCenter", "btnAlignRight", "verticalAlign", "btnAlignMiddle", "btnAlignBottom"]) {
+        const btn = panel.getChild(btnName);
+        if (btn) {
+            btn.touchable = editable;
+            btn.grayed = !editable;
+        }
+    }
+    if (editable) {
+        alignCtrl.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+        vAlignCtrl.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+        disposers.push(() => {
+            alignCtrl.off(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+            vAlignCtrl.off(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+        });
+    }
+
+    let currentColor = props.color || "#FFFFFF";
+    const colorControl = panel.getChild("color");
+    if (colorControl) {
+        colorControl.touchable = editable;
+        colorControl.grayed = !editable;
+        disposers.push(bindColorInputWithPreset(colorControl, {
+            eventOwner,
+            getColor: () => currentColor,
+            setColor: (hex) => { currentColor = hex; },
+            ariaLabel: "3D 装载器颜色",
+            presets: quickPresets?.colors,
+            tooltipsPrefix: "颜色",
+            onCommit: () => onCommit(),
+        }));
+    }
+
+    const animItems = props.animationName ? [props.animationName, ""] : [""];
+    const animLabels = props.animationName ? [props.animationName, "(空)"] : ["(空)"];
+    if (onOpenDetails) {
+        animLabels.push("编辑名称…");
+        animItems.push("__edit__");
+    }
+    const animCombo = configureInlineCombo(
+        panel,
+        "animationName",
+        animLabels,
+        animItems,
+        props.animationName,
+        editable,
+        eventOwner,
+        () => {
+            if (animCombo.value === "__edit__") {
+                animCombo.value = props.animationName;
+                onOpenDetails?.();
+                return;
+            }
+            onCommit();
+        },
+    );
+
+    const frameInput = configureInlineNumeric(panel, "frame", props.frame, editable, eventOwner, onCommit, { integer: true, min: 0 });
+    const playingToggle = configureInlineToggle(panel, "playing", props.playing, editable, eventOwner, onCommit);
+    const loopToggle = configureInlineToggle(panel, "loop", props.loop, editable, eventOwner, onCommit);
+
+    const skinItems = props.skinName ? [props.skinName, ""] : [""];
+    const skinLabels = props.skinName ? [props.skinName, "(空)"] : ["(空)"];
+    if (onOpenDetails) {
+        skinLabels.push("编辑名称…");
+        skinItems.push("__edit__");
+    }
+    const skinCombo = configureInlineCombo(
+        panel,
+        "skinName",
+        skinLabels,
+        skinItems,
+        props.skinName,
+        editable,
+        eventOwner,
+        () => {
+            if (skinCombo.value === "__edit__") {
+                skinCombo.value = props.skinName;
+                onOpenDetails?.();
+                return;
+            }
+            onCommit();
+        },
+    );
+    panel.setSize(lineWidth, 256);
+
+    return {
+        panel,
+        editor: {
+            read: (current) => ({
+                ...current,
+                url: urlInput.text.trim(),
+                clearOnPublish: clearOnPublish.selected,
+                autoSize: autoSize.selected,
+                fill: Number(fillCombo.value || 0),
+                shrinkOnly: shrinkOnly.selected,
+                align: alignCtrl.selectedIndex,
+                vAlign: vAlignCtrl.selectedIndex,
+                color: currentColor,
+                animationName: animCombo.value === "__edit__" ? current.animationName : animCombo.value,
+                frame: Math.max(0, Math.round(frameInput.numberValue)),
+                playing: playingToggle.selected,
+                loop: loopToggle.selected,
+                skinName: skinCombo.value === "__edit__" ? current.skinName : skinCombo.value,
+            }),
+        },
+        disposers,
+    };
+}
+
+export function buildInlineTextInputPanel(options: {
+    selectedNode: ProjectSnapshotDisplayNode;
+    editable: boolean;
+    lineWidth: number;
+    eventOwner: object;
+    onCommit: () => void;
+}): InlinePanelBuildResult<InlineTextInputEditorFields> {
+    const { selectedNode, editable, lineWidth, eventOwner, onCommit } = options;
+    const props = selectedNode.textInputProperties!;
+    const disposers: Array<() => void> = [];
+    const panel = fgui.UIPackage.createObject("Builder", "InputPropsPanel").asCom;
+    panel.name = "commandTextInputPanel";
+    const bg = panel.getChild("n0");
+    if (bg) bg.visible = false;
+
+    const maxLength = configureInlineNumeric(
+        panel,
+        "maxLength",
+        props.maxLength,
+        editable,
+        eventOwner,
+        onCommit,
+        { integer: true, min: 0 },
+    );
+    const password = configureInlineToggle(panel, "password", props.password, editable, eventOwner, onCommit);
+    const restrict = configureInlineTextInput(panel, "restrict", props.restrict, editable, eventOwner, onCommit);
+    const keyboardType = configureInlineCombo(
+        panel,
+        "keyboardType",
+        ["默认", "ASCII", "数字与符号", "URL", "数字键盘", "电话", "邮箱"],
+        ["0", "1", "2", "3", "4", "5", "6"],
+        String(props.keyboardType),
+        editable,
+        eventOwner,
+        onCommit,
+    );
+    const promptText = configureInlineTextInput(panel, "promptText", props.promptText, editable, eventOwner, onCommit);
+    panel.setSize(lineWidth, 184);
+
+    return {
+        panel,
+        editor: {
+            read: () => ({
+                maxLength: Math.max(0, Math.round(maxLength.numberValue)),
+                password: password.selected,
+                restrict: restrict.text,
+                keyboardType: Number(keyboardType.value || 0),
+                promptText: promptText.text,
+            }),
+        },
+        disposers,
+    };
+}
+
+export function buildInlineComponentInstancePanel(options: {
+    selectedNode: ProjectSnapshotDisplayNode;
+    controllers: Array<{ name: string; pages: Array<{ id: string; name: string }> }>;
+    editable: boolean;
+    lineWidth: number;
+    eventOwner: object;
+    onCommit: () => void;
+    onOpenDetails: () => void;
+    quickPresets?: ProjectQuickPresets;
+}): InlinePanelBuildResult<InlineComponentInstanceEditorFields> | null {
+    const { selectedNode, controllers, editable, lineWidth, eventOwner, onCommit, onOpenDetails, quickPresets } = options;
+    const instance = selectedNode.componentInstanceProperties;
+    if (!instance || instance.extensionType === "ScrollBar") return null;
+    const disposers: Array<() => void> = [];
+    const colorPresets = quickPresets?.colors;
+    const fontSizePresets = quickPresets?.fontSizes
+        .map((entry) => Number(entry.value))
+        .filter((size) => Number.isFinite(size) && size > 0);
+
+    if (instance.extensionType === "Button") {
+        const panel = fgui.UIPackage.createObject("Builder", "ButtonPropsPanel").asCom;
+        panel.name = "commandButtonInstancePanel";
+        const selected = configureInlineToggle(panel, "selected", instance.checked, editable, eventOwner, onCommit);
+        const title = configureInlineTextInput(panel, "title", instance.title, editable, eventOwner, onCommit);
+        const selectedTitle = configureInlineTextInput(panel, "selectedTitle", instance.selectedTitle, editable, eventOwner, onCommit);
+        const titleColorSet = configureInlineToggle(panel, "titleColorSet", Boolean(instance.titleColor), editable, eventOwner, () => {
+            if (titleColorControl) {
+                titleColorControl.touchable = editable && titleColorSet.selected;
+                titleColorControl.grayed = !editable || !titleColorSet.selected;
+            }
+            onCommit();
+        });
+        titleColorSet.title = "";
+        let currentTitleColor = instance.titleColor || "#000000";
+        const titleColorControl = panel.getChild("titleColor");
+        if (titleColorControl) {
+            titleColorControl.touchable = editable && titleColorSet.selected;
+            titleColorControl.grayed = !editable || !titleColorSet.selected;
+            disposers.push(bindColorInputWithPreset(titleColorControl, {
+                eventOwner,
+                getColor: () => currentTitleColor,
+                setColor: (hex) => { currentTitleColor = hex; },
+                ariaLabel: "按钮标题颜色",
+                presets: colorPresets,
+                tooltipsPrefix: "标题颜色",
+                onCommit: () => onCommit(),
+            }));
+        }
+        const titleFontSizeSet = configureInlineToggle(panel, "titleFontSizeSet", instance.titleFontSize > 0, editable, eventOwner, () => {
+            onCommit();
+        });
+        titleFontSizeSet.title = "";
+        const fontSizeBinding = bindFontSizeInput(panel.getChild("titleFontSize"), {
+            eventOwner,
+            value: instance.titleFontSize > 0 ? instance.titleFontSize : 12,
+            editable: editable && titleFontSizeSet.selected,
+            presets: fontSizePresets,
+            onCommit: () => onCommit(),
+        });
+        disposers.push(fontSizeBinding.dispose);
+        const icon = configureInlineTextInput(panel, "icon", instance.icon, editable, eventOwner, onCommit);
+        const selectedIcon = configureInlineTextInput(panel, "selectedIcon", instance.selectedIcon, editable, eventOwner, onCommit);
+        const soundSet = configureInlineToggle(panel, "soundSet", Boolean(instance.sound), editable, eventOwner, onCommit);
+        soundSet.title = "";
+        const sound = configureInlineTextInput(panel, "sound", instance.sound, editable, eventOwner, onCommit);
+        const volume = configureInlineNumeric(
+            panel,
+            "volume",
+            Math.round((instance.soundVolumeScale ?? 1) * 100),
+            editable,
+            eventOwner,
+            onCommit,
+            { integer: true, min: 0, max: 100 },
+        );
+
+        let selectedController = instance.controller || "";
+        let selectedPage = instance.page || "";
+        const controllerHost = panel.getChild("controller");
+        const pageHost = panel.getChild("page");
+        if (controllerHost) {
+            controllerHost.touchable = editable;
+            controllerHost.grayed = !editable;
+        }
+        if (pageHost) {
+            pageHost.touchable = editable;
+            pageHost.grayed = !editable;
+        }
+        disposers.push(bindDropdownPickerButton(pageHost, {
+            eventOwner,
+            emptyLabel: "无页面",
+            getValue: () => selectedPage,
+            getOptions: () => {
+                const ctrl = controllers.find((entry) => entry.name === selectedController);
+                return [
+                    { label: "(无)", value: "" },
+                    ...(ctrl?.pages || []).map((page, index) => ({
+                        label: `${index}:${page.name || page.id}`,
+                        value: page.id,
+                    })),
+                ];
+            },
+            onSelect: (next) => {
+                selectedPage = next;
+                onCommit();
+            },
+        }));
+        disposers.push(bindDropdownPickerButton(controllerHost, {
+            eventOwner,
+            emptyLabel: "无控制器",
+            getValue: () => selectedController,
+            getOptions: () => [
+                { label: "(无)", value: "" },
+                ...controllers.map((ctrl) => ({ label: ctrl.name, value: ctrl.name })),
+            ],
+            onSelect: (next) => {
+                selectedController = next;
+                const ctrl = controllers.find((entry) => entry.name === next);
+                if (!ctrl || !ctrl.pages.some((page) => page.id === selectedPage)) {
+                    selectedPage = ctrl?.pages[0]?.id || "";
+                }
+                if (pageHost) pageHost.text = selectedPage || "无页面";
+                onCommit();
+            },
+        }));
+        panel.setSize(lineWidth, 286);
+
+        return {
+            panel,
+            editor: {
+                read: (current) => current.extensionType === "Button"
+                    ? {
+                        ...current,
+                        checked: selected.selected,
+                        title: title.text,
+                        selectedTitle: selectedTitle.text,
+                        titleColor: titleColorSet.selected ? currentTitleColor : "",
+                        titleFontSize: titleFontSizeSet.selected ? fontSizeBinding.getValue() : 0,
+                        icon: icon.text.trim(),
+                        selectedIcon: selectedIcon.text.trim(),
+                        sound: soundSet.selected ? sound.text.trim() : "",
+                        soundVolumeScale: Math.max(0, Math.min(1, volume.numberValue / 100)),
+                        controller: selectedController,
+                        page: selectedController ? selectedPage : "",
+                    }
+                    : null,
+            },
+            disposers,
+        };
+    }
+
+    if (instance.extensionType === "Label") {
+        const panel = fgui.UIPackage.createObject("Builder", "LabelPropsPanel").asCom;
+        panel.name = "commandLabelInstancePanel";
+        const title = configureInlineTextInput(panel, "title", instance.title, editable, eventOwner, onCommit);
+        const titleColorSet = configureInlineToggle(panel, "titleColorSet", Boolean(instance.titleColor), editable, eventOwner, () => {
+            if (titleColorControl) {
+                titleColorControl.touchable = editable && titleColorSet.selected;
+                titleColorControl.grayed = !editable || !titleColorSet.selected;
+            }
+            onCommit();
+        });
+        titleColorSet.title = "";
+        let currentTitleColor = instance.titleColor || "#000000";
+        const titleColorControl = panel.getChild("titleColor");
+        if (titleColorControl) {
+            titleColorControl.touchable = editable && titleColorSet.selected;
+            titleColorControl.grayed = !editable || !titleColorSet.selected;
+            disposers.push(bindColorInputWithPreset(titleColorControl, {
+                eventOwner,
+                getColor: () => currentTitleColor,
+                setColor: (hex) => { currentTitleColor = hex; },
+                ariaLabel: "标签标题颜色",
+                presets: colorPresets,
+                tooltipsPrefix: "标题颜色",
+                onCommit: () => onCommit(),
+            }));
+        }
+        const titleFontSizeSet = configureInlineToggle(panel, "titleFontSizeSet", instance.titleFontSize > 0, editable, eventOwner, () => {
+            onCommit();
+        });
+        titleFontSizeSet.title = "";
+        const fontSizeBinding = bindFontSizeInput(panel.getChild("titleFontSize"), {
+            eventOwner,
+            value: instance.titleFontSize > 0 ? instance.titleFontSize : 12,
+            editable: editable && titleFontSizeSet.selected,
+            presets: fontSizePresets,
+            onCommit: () => onCommit(),
+        });
+        disposers.push(fontSizeBinding.dispose);
+        const icon = configureInlineTextInput(panel, "icon", instance.icon, editable, eventOwner, onCommit);
+        const inputEdit = panel.getChild("inputEdit")?.asButton;
+        if (inputEdit) {
+            inputEdit.tooltips = "编辑标签输入设置";
+            setActionEnabled(inputEdit, editable);
+            if (editable) {
+                inputEdit.onClick(eventOwner, onOpenDetails);
+                disposers.push(() => inputEdit.offClick(eventOwner, onOpenDetails));
+            }
+        }
+        const sound = configureInlineTextInput(panel, "sound", instance.sound, editable, eventOwner, onCommit);
+        const volume = configureInlineNumeric(
+            panel,
+            "volume",
+            Math.round((instance.soundVolumeScale ?? 1) * 100),
+            editable,
+            eventOwner,
+            onCommit,
+            { integer: true, min: 0, max: 100 },
+        );
+        panel.setSize(lineWidth, 184);
+
+        return {
+            panel,
+            editor: {
+                read: (current) => current.extensionType === "Label"
+                    ? {
+                        ...current,
+                        title: title.text,
+                        titleColor: titleColorSet.selected ? currentTitleColor : "",
+                        titleFontSize: titleFontSizeSet.selected ? fontSizeBinding.getValue() : 0,
+                        icon: icon.text.trim(),
+                        sound: sound.text.trim(),
+                        soundVolumeScale: Math.max(0, Math.min(1, volume.numberValue / 100)),
+                    }
+                    : null,
+            },
+            disposers,
+        };
+    }
+
+    if (instance.extensionType === "Slider") {
+        const panel = fgui.UIPackage.createObject("Builder", "SliderPropsPanel").asCom;
+        panel.name = "commandSliderInstancePanel";
+        const min = configureInlineNumeric(panel, "min", instance.min, editable, eventOwner, onCommit);
+        const max = configureInlineNumeric(panel, "max", instance.max, editable, eventOwner, onCommit);
+        const value = configureInlineNumeric(panel, "value", instance.value, editable, eventOwner, onCommit);
+        panel.setSize(lineWidth, 94);
+        return {
+            panel,
+            editor: {
+                read: (current) => current.extensionType === "Slider"
+                    ? {
+                        ...current,
+                        min: min.numberValue,
+                        max: max.numberValue,
+                        value: value.numberValue,
+                    }
+                    : null,
+            },
+            disposers,
+        };
+    }
+
+    if (instance.extensionType === "ProgressBar") {
+        const panel = fgui.UIPackage.createObject("Builder", "ProgressBarPropsPanel").asCom;
+        panel.name = "commandProgressBarInstancePanel";
+        const min = configureInlineNumeric(panel, "min", instance.min, editable, eventOwner, onCommit);
+        const max = configureInlineNumeric(panel, "max", instance.max, editable, eventOwner, onCommit);
+        const value = configureInlineNumeric(panel, "value", instance.value, editable, eventOwner, onCommit);
+        const sound = configureInlineTextInput(panel, "sound", instance.sound, editable, eventOwner, onCommit);
+        const volume = configureInlineNumeric(
+            panel,
+            "volume",
+            Math.round((instance.soundVolumeScale ?? 1) * 100),
+            editable,
+            eventOwner,
+            onCommit,
+            { integer: true, min: 0, max: 100 },
+        );
+        panel.setSize(lineWidth, 146);
+        return {
+            panel,
+            editor: {
+                read: (current) => current.extensionType === "ProgressBar"
+                    ? {
+                        ...current,
+                        min: min.numberValue,
+                        max: max.numberValue,
+                        value: value.numberValue,
+                        sound: sound.text.trim(),
+                        soundVolumeScale: Math.max(0, Math.min(1, volume.numberValue / 100)),
+                    }
+                    : null,
+            },
+            disposers,
+        };
+    }
+
+    if (instance.extensionType === "ComboBox") {
+        const panel = fgui.UIPackage.createObject("Builder", "ComboBoxPropsPanel").asCom;
+        panel.name = "commandComboBoxInstancePanel";
+        const title = configureInlineTextInput(panel, "title", instance.title, editable, eventOwner, onCommit);
+        const titleColorSet = configureInlineToggle(panel, "titleColorSet", Boolean(instance.titleColor), editable, eventOwner, () => {
+            if (titleColorControl) {
+                titleColorControl.touchable = editable && titleColorSet.selected;
+                titleColorControl.grayed = !editable || !titleColorSet.selected;
+            }
+            onCommit();
+        });
+        let currentTitleColor = instance.titleColor || "#000000";
+        const titleColorControl = panel.getChild("titleColor");
+        if (titleColorControl) {
+            titleColorControl.touchable = editable && titleColorSet.selected;
+            titleColorControl.grayed = !editable || !titleColorSet.selected;
+            disposers.push(bindColorInputWithPreset(titleColorControl, {
+                eventOwner,
+                getColor: () => currentTitleColor,
+                setColor: (hex) => { currentTitleColor = hex; },
+                ariaLabel: "下拉框标题颜色",
+                presets: colorPresets,
+                tooltipsPrefix: "标题颜色",
+                onCommit: () => onCommit(),
+            }));
+        }
+        const icon = configureInlineTextInput(panel, "icon", instance.icon, editable, eventOwner, onCommit);
+        const visibleItemCount = configureInlineNumeric(
+            panel,
+            "visibleItemCount",
+            instance.visibleItemCount,
+            editable,
+            eventOwner,
+            onCommit,
+            { integer: true, min: 0 },
+        );
+        const direction = configureInlineCombo(
+            panel,
+            "direction",
+            ["自动", "向下", "向上"],
+            ["0", "1", "2"],
+            String(instance.popupDirection),
+            editable,
+            eventOwner,
+            onCommit,
+        );
+        const sound = configureInlineTextInput(panel, "sound", instance.sound, editable, eventOwner, onCommit);
+        const volume = configureInlineNumeric(
+            panel,
+            "volume",
+            Math.round((instance.soundVolumeScale ?? 1) * 100),
+            editable,
+            eventOwner,
+            onCommit,
+            { integer: true, min: 0, max: 100 },
+        );
+        let selectedCtrl = instance.selectionController || "";
+        const selectionCtrlHost = panel.getChild("selectionController");
+        if (selectionCtrlHost) {
+            selectionCtrlHost.touchable = editable;
+            selectionCtrlHost.grayed = !editable;
+        }
+        disposers.push(bindDropdownPickerButton(selectionCtrlHost, {
+            eventOwner,
+            emptyLabel: "无控制器",
+            getValue: () => selectedCtrl,
+            getOptions: () => [
+                { label: "(无)", value: "" },
+                ...controllers.map((ctrl) => ({ label: ctrl.name, value: ctrl.name })),
+            ],
+            onSelect: (next) => {
+                selectedCtrl = next;
+                onCommit();
+            },
+        }));
+
+        const editItemsBtn = panel.getChild("n77")?.asButton;
+        if (editItemsBtn) {
+            editItemsBtn.title = `编辑列表项目 (${instance.items?.length || 0})`;
+            setActionEnabled(editItemsBtn, editable);
+            if (editable) {
+                editItemsBtn.onClick(eventOwner, onOpenDetails);
+                disposers.push(() => editItemsBtn.offClick(eventOwner, onOpenDetails));
+            }
+        }
+        panel.setSize(lineWidth, 272);
+
+        return {
+            panel,
+            editor: {
+                read: (current) => current.extensionType === "ComboBox"
+                    ? {
+                        ...current,
+                        title: title.text,
+                        titleColor: titleColorSet.selected ? currentTitleColor : "",
+                        icon: icon.text.trim(),
+                        visibleItemCount: Math.max(0, Math.round(visibleItemCount.numberValue)),
+                        popupDirection: Number(direction.value || 0),
+                        sound: sound.text.trim(),
+                        soundVolumeScale: Math.max(0, Math.min(1, volume.numberValue / 100)),
+                        selectionController: selectedCtrl,
+                    }
+                    : null,
+            },
+            disposers,
+        };
+    }
+
+    return null;
 }

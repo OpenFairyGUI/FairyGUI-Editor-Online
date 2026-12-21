@@ -581,9 +581,18 @@ export class EditorConsoleItem extends fgui.GButton {
     }
 
     render(entry: DesktopConsoleEntry, index: number, width: number): void {
-        this.title = entry.message;
+        const singleLineMessage = entry.message.replace(/\s+/g, " ").trim();
+        this.title = singleLineMessage;
+        this.tooltips = entry.message;
         this.data = entry;
         this.setSize(width, 22);
+        const titleField = this.getTextField?.();
+        if (titleField) {
+            titleField.singleLine = true;
+            if (titleField.displayObject && typeof Laya !== "undefined" && Laya.Text?.ELLIPSIS) {
+                titleField.displayObject.overflow = Laya.Text.ELLIPSIS;
+            }
+        }
         this.typeController.selectedIndex = CONSOLE_LEVEL_INDEX[entry.level];
         this.backgroundController.selectedIndex = index % 2;
     }

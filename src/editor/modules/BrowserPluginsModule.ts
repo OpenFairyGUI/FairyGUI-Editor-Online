@@ -82,6 +82,25 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                 eventOwner: pluginHost,
             };
 
+            const syncComponentExtensions = async (allowReconnect = true): Promise<void> => {
+                const extensions = active ? pluginHost.activeComponentExtensions() : [];
+                const changed = session.liveSessionBridge.setComponentExtensions?.(extensions) ?? false;
+                ui.setDebugAttribute(
+                    "data-fairy-editor-plugin-component-extensions",
+                    extensions.map((ext) => `${ext.id}:${ext.baseExtensionType}`).join("|"),
+                );
+                if (!active || !changed || !allowReconnect) return;
+                if (session.liveSessionBridge.getState?.()?.status !== "connected") return;
+                if (session.commandAdapter.getSessionState().dirty) {
+                    ui.setStatus("自定义组件扩展注册表已更新；当前存在未保存修改，保存或重新载入工作区后将同步至后端会话。");
+                    return;
+                }
+                await session.runExclusive(async () => {
+                    if (!active || session.commandAdapter.getSessionState().dirty) return;
+                    await session.liveSessionBridge.connect();
+                });
+            };
+
             const refreshDebugState = (): void => {
                 const plugins = pluginHost.list();
                 const ready = plugins.filter((plugin) => plugin.enabled && plugin.state === "ready");
@@ -168,6 +187,7 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                     pluginHost.failPlugin(contribution.pluginId, error);
                     if (!active) return;
                     refreshDebugState();
+                    void syncComponentExtensions();
                     ui.setDebugAttribute(
                         "data-fairy-editor-plugin-invoke",
                         `${contribution.pluginId}:${contribution.id}:failed`,
@@ -209,6 +229,7 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                             try {
                                 await pluginHost.setEnabled(plugin.id, true);
                                 if (!active) return;
+                                await syncComponentExtensions();
                                 refreshDebugState();
                                 ui.setDebugAttribute("data-fairy-editor-plugin-reload-diff", "approved");
                                 ui.setStatus(`插件已启用：${plugin.name}。`);
@@ -249,6 +270,7 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                         try {
                             const removed = pluginHost.uninstall(plugin.id);
                             refreshDebugState();
+                            void syncComponentExtensions();
                             ui.setDebugAttribute("data-fairy-editor-plugin-uninstall", removed.id);
                             ui.setStatus(`浏览器插件 ${removed.name} 已卸载。`);
                             showManager();
@@ -269,6 +291,7 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                     reload: async (pluginId) => {
                         const reloaded = await pluginHost.reload(pluginId);
                         if (active) {
+                            await syncComponentExtensions();
                             refreshDebugState();
                             const diff = reloaded.lastReloadDiff;
                             ui.setDebugAttribute(
@@ -282,7 +305,10 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
                     },
                     setEnabled: async (pluginId, enabled) => {
                         await pluginHost.setEnabled(pluginId, enabled);
-                        if (active) refreshDebugState();
+                        if (active) {
+                            await syncComponentExtensions();
+                            refreshDebugState();
+                        }
                     },
                     confirmEscalatedEnable,
                     uninstall: confirmUninstallPlugin,
@@ -318,9 +344,11 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
             };
 
             context.onDeactivate(() => {
+                session.liveSessionBridge.setComponentExtensions?.([]);
                 ui.setDebugAttribute("data-fairy-editor-plugin-host", "detached");
                 ui.setDebugAttribute("data-fairy-editor-plugin-ready", "0");
                 ui.setDebugAttribute("data-fairy-editor-plugin-sandbox", "");
+                ui.setDebugAttribute("data-fairy-editor-plugin-component-extensions", "");
             });
             context.onDeactivate(async () => { await Promise.allSettled([...inFlight]); });
             context.onDeactivate(() => pluginHost.dispose());
@@ -357,7 +385,10 @@ export function createBrowserPluginsModule(): EditorModule<FairyGuiEditorWorkben
             )));
             try {
                 await pluginHost.initialize();
-                if (active) refreshDebugState();
+                if (active) {
+                    await syncComponentExtensions();
+                    refreshDebugState();
+                }
             } catch (error) {
                 if (!active) return;
                 ui.setDebugAttribute("data-fairy-editor-plugin-host", "error");

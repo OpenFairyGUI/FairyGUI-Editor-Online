@@ -13,6 +13,7 @@ import {
     prepareImportMovieClipResource,
     prepareImportMovieClipSpriteSheetResource,
     prepareImportSoundResource,
+    prepareMergeDuplicateResources,
     prepareMoveComponent,
     prepareMoveResourceFolder,
     prepareRemoveAssetResource,
@@ -26,6 +27,7 @@ import {
     prepareReplaceBinaryResource,
     prepareResourceMove,
     prepareResourceRename,
+    prepareRetargetResourceReferences,
     prepareSetResourceExported,
     prepareSetResourceFavorite,
     prepareSetResourceFolderAtlas,
@@ -67,7 +69,14 @@ import {
     pickBrowserFiles,
 } from "../services/BrowserProjectImport";
 import type { AuthoringDialogController } from "./AuthoringDialogController";
-import { bindModalDialogLifecycle, setActionEnabled } from "./EditorFormControls";
+import {
+    addDialogBackground,
+    addInspectorLine,
+    bindModalDialogLifecycle,
+    createInspectorButton,
+    createTimelineComboBox,
+    setActionEnabled,
+} from "./EditorFormControls";
 import type { LibraryResourceFolderSelector } from "./LibraryController";
 import type { LibraryItemData } from "./ProjectTreeInteractionController";
 import type { EditorActionId } from "../EditorShellConfig";
@@ -1727,13 +1736,49 @@ export class ResourceAuthoringController {
         );
     }
 
-    repairResourceHealthIssue(issue: ResourceHealthIssue, entries: ResourceHealthEntry[]): void {
+    repairResourceHealthIssue(
+        issue: ResourceHealthIssue,
+        entries: ResourceHealthEntry[],
+        keeper?: ResourceHealthEntry,
+    ): void {
         const project = this.liveSessionBridge.getWorkingProject();
+        const targetKeeper = issue.repair === "merge"
+            ? (keeper
+                || issue.entries.find((candidate) => !entries.some((selected) => (
+                    selected.packageId === candidate.packageId && selected.resourceId === candidate.resourceId
+                )))
+                || issue.entries[0])
+            : undefined;
+        const duplicates = targetKeeper
+            ? entries.filter((entry) => (
+                !(entry.packageId === targetKeeper.packageId && entry.resourceId === targetKeeper.resourceId)
+            ))
+            : [];
         const preparation = issue.repair === "remove"
             ? prepareRemoveResources(project, entries)
             : issue.repair === "rename"
                 ? this.prepareResourceHealthConflictRename(project, entries)
-                : null;
+                : issue.repair === "merge"
+                    ? (targetKeeper
+                        ? prepareMergeDuplicateResources(
+                            project,
+                            targetKeeper,
+                            duplicates,
+                            (proj, selector) => (
+                                this.liveSessionBridge.collectInboundResourceReferences(proj, selector)
+                                || this.liveSessionBridge.queryResourceReferences(selector)
+                            ),
+                        )
+                        : { ok: false as const, code: "duplicate_merge_empty", message: "未找到可用的保留资源。" })
+                    : null;
+        const actionLabel = issue.repair === "remove"
+            ? "删除"
+            : issue.repair === "merge"
+                ? "合并"
+                : "重命名";
+        const detailSuffix = issue.repair === "merge" && targetKeeper
+            ? `保留资源：${targetKeeper.packageName}/${targetKeeper.name}\n待合并移除：${duplicates.length} 项重复资源\n所有入向引用将原子改写至保留资源，并作为一个可完整撤销的历史记录提交。`
+            : `已明确选择 ${entries.length} 项资源，本次操作将作为一个原子历史记录提交。`;
         const preparationIdentity = this.liveSessionBridge.captureSessionIdentity();
         if (!preparation) {
             this.setStatus("该资源健康问题仅供查看，暂无安全的自动修复方式。");
@@ -1746,12 +1791,151 @@ export class ResourceAuthoringController {
         this.authoringDialogs.showConfirmation(
             "resourceHealthRepairDialog",
             "资源健康修复",
-            `${preparation.transaction.summary}\n\n已明确选择 ${entries.length} 项资源，本次操作将作为一个原子历史记录提交。`,
-            issue.repair === "remove" ? "删除" : "重命名",
+            `${preparation.transaction.summary}\n\n${detailSuffix}`,
+            actionLabel,
             "data-fairy-editor-resource-health-repair",
             "请确认资源健康修复操作。",
             "已取消资源健康修复。",
             () => void this.applyAuthoringPreparation(preparation, preparationIdentity),
+        );
+    }
+
+    replaceResourceReferences(
+        from: EditorResourceSelector,
+        to: EditorResourceSelector | null,
+        options: { paths?: string[]; onSuccess?: () => void } = {},
+    ): void {
+        const project = this.liveSessionBridge.getWorkingProject();
+        const fromResource = findResource(project, from);
+        if (!fromResource) {
+            this.setStatus("引用替换不可用：未找到源资源。");
+            return;
+        }
+        if (to) {
+            this.confirmReplaceResourceReferences(from, to, options);
+            return;
+        }
+        const candidates: Array<{ selector: EditorResourceSelector; label: string }> = [];
+        const fromBranch = String(fromResource.branch || "");
+        const uamProject = project as {
+            packages?: Array<{
+                id?: string;
+                name?: string;
+                resources?: Array<{ id?: string; name?: string; kind?: string; branch?: string; path?: string }>;
+            }>;
+        } | null;
+        for (const pkg of uamProject?.packages || []) {
+            if (!pkg.id) continue;
+            for (const candidate of pkg.resources || []) {
+                if (!candidate.id) continue;
+                if (pkg.id === from.packageId && candidate.id === from.resourceId) continue;
+                if (candidate.kind !== fromResource.kind) continue;
+                if (String(candidate.branch || "") !== fromBranch) continue;
+                const pkgLabel = pkg.name || pkg.id;
+                const pathPrefix = candidate.path && candidate.path !== "/" ? candidate.path : "/";
+                candidates.push({
+                    selector: { packageId: pkg.id, resourceId: candidate.id },
+                    label: `${pkgLabel}${pathPrefix}${candidate.name || candidate.id}`,
+                });
+            }
+        }
+        if (candidates.length === 0) {
+            this.setStatus("当前工程中没有同类型同分支的可替换目标资源。");
+            return;
+        }
+        this.authoringDialogs.getActiveDialog()?.dispose();
+        const dialog = new fgui.Window();
+        dialog.modal = true;
+        dialog.name = "desktopReplaceReferenceTargetDialog";
+        const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+        content.setSize(440, 196);
+        addDialogBackground(content);
+        dialog.contentPane = content;
+        content.getChild("frame").asLabel.title = "选择替换目标资源";
+        content.getChild("n1").visible = false;
+        content.getChild("n2").visible = false;
+        content.getChild("n3").visible = false;
+        addInspectorLine(
+            content,
+            "replaceRefSourceInfo",
+            `源资源：${fromResource.name || from.resourceId} (${fromResource.kind})`,
+            18,
+            40,
+            404,
+            "#d5d5d5",
+        );
+        addInspectorLine(content, "replaceRefTargetLbl", "替换为", 18, 76, 68, "#bdbdbd");
+        const targetCombo = createTimelineComboBox(
+            content,
+            "replaceRefTargetCombo",
+            88,
+            74,
+            334,
+            candidates.map((item) => item.label),
+            candidates.map((_, index) => String(index)),
+            0,
+        );
+        addInspectorLine(
+            content,
+            "replaceRefScopeInfo",
+            options.paths?.length
+                ? `仅替换选中的 ${options.paths.length} 处入向引用（支持一键撤销）。`
+                : "替换该资源的全部入向引用（支持一键撤销）。",
+            18,
+            112,
+            404,
+            "#9ea7b3",
+        );
+        const okButton = createInspectorButton(content, "replaceRefTargetOk", "下一步", 254, 152, 78);
+        const cancelButton = createInspectorButton(content, "replaceRefTargetCancel", "取消", 342, 152, 78);
+        const lifecycle = bindModalDialogLifecycle(dialog, {
+            eventOwner: this,
+            getActiveDialog: () => this.authoringDialogs.getActiveDialog(),
+            setActiveDialog: (next) => this.authoringDialogs.setActiveDialog(next),
+        });
+        okButton.onClick(this, () => {
+            const picked = candidates[Number(targetCombo.value || "0")];
+            lifecycle.close();
+            if (picked) this.confirmReplaceResourceReferences(from, picked.selector, options);
+        });
+        cancelButton.onClick(this, () => lifecycle.close());
+        this.authoringDialogs.setActiveDialog(dialog);
+        dialog.show();
+        dialog.centerOn(fgui.GRoot.inst, true);
+    }
+
+    private confirmReplaceResourceReferences(
+        from: EditorResourceSelector,
+        to: EditorResourceSelector,
+        options: { paths?: string[]; onSuccess?: () => void },
+    ): void {
+        const project = this.liveSessionBridge.getWorkingProject();
+        const inbound = this.liveSessionBridge.queryResourceReferences(from)
+            || this.liveSessionBridge.collectInboundResourceReferences(project, from);
+        const preparation = prepareRetargetResourceReferences(
+            project,
+            from,
+            to,
+            inbound,
+            options.paths?.length ? { paths: options.paths } : {},
+        );
+        const preparationIdentity = this.liveSessionBridge.captureSessionIdentity();
+        if (preparation.ok === false) {
+            this.setStatus(`引用替换不可用：${preparation.code}。${preparation.message}`);
+            return;
+        }
+        this.authoringDialogs.showConfirmation(
+            "resourceReferenceReplaceDialog",
+            "替换资源引用",
+            `${preparation.transaction.summary}\n\n${options.paths?.length ? `作用域：已选中的 ${options.paths.length} 处引用。` : "作用域：全部入向引用。"}\n本次替换将作为一个可精确撤销的原子历史记录提交。`,
+            "替换",
+            "data-fairy-editor-resource-reference-replace",
+            "请确认替换资源引用操作。",
+            "已取消资源引用替换。",
+            () => void (async () => {
+                const applied = await this.applyAuthoringPreparation(preparation, preparationIdentity);
+                if (applied) options.onSuccess?.();
+            })(),
         );
     }
 

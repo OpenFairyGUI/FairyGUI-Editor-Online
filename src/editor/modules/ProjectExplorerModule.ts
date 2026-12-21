@@ -85,6 +85,11 @@ export type ProjectExplorerEvents = {
     deactivateTimelineKeyboard(): void;
     showLeftPanel(mode: ProjectExplorerPanelMode, ensureVisible: boolean): void;
     showReferencePanel(): void;
+    replaceResourceReferences?: (
+        from: EditorResourceSelector,
+        to: EditorResourceSelector | null,
+        options?: { paths?: string[]; onSuccess?: () => void },
+    ) => void;
     setTransientStatus(message: string): void;
 };
 
@@ -105,6 +110,7 @@ export class EditorProjectExplorer {
     private unbindSnapshotReset: (() => void) | null = null;
     private hierarchyExpandedState = true;
     private hierarchySearchQuery = "";
+    private lastHierarchyDocumentKey = "";
     private readonly hierarchyHiddenNodes = new Map<string, Set<string>>();
     private readonly hierarchyShowAllInvisibles = new Set<string>();
     private libraryLinked = false;
@@ -244,6 +250,16 @@ export class EditorProjectExplorer {
     }
 
     populateHierarchy(): void {
+        const currentKey = this.getHierarchyDocumentKey();
+        if (currentKey !== this.lastHierarchyDocumentKey) {
+            this.lastHierarchyDocumentKey = currentKey;
+            if (this.hierarchySearchQuery) {
+                this.hierarchySearchQuery = "";
+                const searchBar = this.chrome.panels.hierarchy.getChild("searchBar");
+                if (searchBar) searchBar.visible = false;
+                this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-search", "");
+            }
+        }
         const tree = this.chrome.panels.hierarchy.getChild("list").asTree;
         this.treeInteraction.resetTree(tree);
         this.treeInteraction.configureHierarchyTree(tree);
@@ -427,11 +443,18 @@ export class EditorProjectExplorer {
         this.listenEvent(this.chrome.searchInput, Laya.Event.KEY_DOWN, this.onSearchKeywordKeyDown);
         this.listenEvent(this.chrome.searchView.getChild("list"), fgui.Events.CLICK_ITEM, this.onSearchResultClick);
         this.listenClick(this.chrome.referenceView.getChild("find"), this.refreshProjectReferences);
+        this.listenClick(this.chrome.referenceView.getChild("replace"), this.onReferenceReplaceClick);
         this.listenEvent(this.chrome.referenceInput, Laya.Event.KEY_DOWN, this.onReferenceInputKeyDown);
+        this.listenEvent(this.chrome.referenceReplaceInput, Laya.Event.KEY_DOWN, this.onReferenceReplaceKeyDown);
         this.listenEvent(
             this.chrome.referenceView.getController("queryType"),
             fgui.Events.STATE_CHANGED,
             this.refreshProjectReferences,
+        );
+        this.listenEvent(
+            this.chrome.referenceView.getController("c1"),
+            fgui.Events.STATE_CHANGED,
+            this.onReferenceReplaceToggleChanged,
         );
         this.listenEvent(this.chrome.referenceView.getChild("list"), fgui.Events.CLICK_ITEM, this.onReferenceResultClick);
     }
@@ -552,17 +575,144 @@ export class EditorProjectExplorer {
         this.refreshProjectReferences();
     }
 
+    private onReferenceReplaceKeyDown(event: Laya.Event): void {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.onReferenceReplaceClick();
+    }
+
+    private onReferenceReplaceToggleChanged(): void {
+        this.chrome.requestLayout();
+    }
+
+    private onReferenceReplaceClick(): void {
+        const project = this.session.liveSessionBridge.getWorkingProject();
+        const from = parseProjectResourceUrl(project, this.chrome.referenceInput.text);
+        if (!from) {
+            this.setTransientStatus("引用替换不可用：请先在上方输入有效的源资源 URL。");
+            return;
+        }
+        const rawTarget = this.chrome.referenceReplaceInput.text.trim();
+        const to = rawTarget ? parseProjectResourceUrl(project, rawTarget) : null;
+        if (rawTarget && !to) {
+            this.setTransientStatus("引用替换不可用：未找到目标资源 URL。");
+            return;
+        }
+        const list = this.chrome.referenceView.getChild("list").asList;
+        const selectedPaths: string[] = [];
+        for (const index of list.getSelection([])) {
+            const data = list.getChildAt(index)?.data as (ProjectResourceReference & { paths?: string[] }) | null;
+            if (Array.isArray(data?.paths)) selectedPaths.push(...data.paths);
+        }
+        this.events?.replaceResourceReferences?.(from, to, {
+            ...(selectedPaths.length > 0 ? { paths: selectedPaths } : {}),
+            onSuccess: () => {
+                this.refreshProjectReferences();
+            },
+        });
+    }
+
     refreshProjectReferences(): void {
         const project = this.session.liveSessionBridge.getWorkingProject();
         const source = parseProjectResourceUrl(project, this.chrome.referenceInput.text);
         const direction = this.chrome.referenceView.getController("queryType").selectedIndex === 0
             ? "incoming"
             : "outgoing";
+        const list = this.chrome.referenceView.getChild("list").asList;
+        list.removeChildrenToPool();
+        if (source && direction === "incoming") {
+            const inbound = this.session.liveSessionBridge.queryResourceReferences(source);
+            if (inbound) {
+                const uam = project as {
+                    packages?: Array<{
+                        id?: string;
+                        name?: string;
+                        resources?: Array<{ id?: string; name?: string; kind?: string; path?: string }>;
+                    }>;
+                } | null;
+                const grouped = new Map<string, ProjectResourceReference & {
+                    paths: string[];
+                    blockedCount: number;
+                }>();
+                for (const ref of inbound.references) {
+                    const ownerPkg = uam?.packages?.find((pkg) => pkg.id === ref.ownerPackageId);
+                    const ownerRes = ref.ownerResourceId
+                        ? ownerPkg?.resources?.find((res) => res.id === ref.ownerResourceId)
+                        : undefined;
+                    const key = `${ref.ownerPackageId}\0${ref.ownerResourceId || ref.kind}`;
+                    let entry = grouped.get(key);
+                    if (!entry) {
+                        const pkgName = ownerPkg?.name || ref.ownerPackageId || "Project";
+                        const label = ownerRes
+                            ? `${pkgName}${ownerRes.path || "/"}${ownerRes.name || ownerRes.id}`
+                            : ref.kind === "projectCommonSetting"
+                                ? "项目设置 / 公共配置"
+                                : `${pkgName}（包设置）`;
+                        const created: ProjectResourceReference & {
+                            paths: string[];
+                            blockedCount: number;
+                        } = {
+                            kind: ref.kind === "projectCommonSetting"
+                                ? "projectSettings"
+                                : "resource",
+                            packageId: ref.ownerPackageId,
+                            resourceId: ref.ownerResourceId || "",
+                            resourceKind: ownerRes?.kind || (ref.kind === "projectCommonSetting" ? "projectSettings" : "package"),
+                            label,
+                            count: 0,
+                            paths: [],
+                            blockedCount: 0,
+                        };
+                        grouped.set(key, created);
+                        entry = created;
+                    }
+                    entry.count += 1;
+                    entry.paths.push(ref.path);
+                    if (!ref.retargetable) entry.blockedCount += 1;
+                }
+                const rows = [...grouped.values()];
+                for (const reference of rows) {
+                    const item = list.addItemFromPool().asButton;
+                    const iconName = reference.kind === "projectSettings" || reference.resourceKind === "package"
+                        ? "icon_package"
+                        : reference.resourceKind === "component"
+                            ? "icon_component"
+                            : reference.resourceKind === "image"
+                                ? "icon_image"
+                                : reference.resourceKind === "movieClip"
+                                    ? "icon_movieclip"
+                                    : reference.resourceKind === "font"
+                                        ? "icon_font"
+                                        : reference.resourceKind === "sound"
+                                            ? "icon_sound"
+                                            : "icon_misc";
+                    item.icon = fgui.UIPackage.getItemURL("Builder", iconName) || "";
+                    const blockedTag = reference.blockedCount > 0 ? " [只读]" : "";
+                    setOverflowButtonTitle(item, `${reference.label} · ${reference.count}${blockedTag}`);
+                    item.data = reference;
+                    item.tooltips = `${reference.label}（${reference.count} 个引用${reference.blockedCount > 0 ? `，含 ${reference.blockedCount} 处不可自动改写` : ""}）`;
+                }
+                const totalCount = inbound.totalMatched ?? inbound.references.length;
+                const blockedTotal = inbound.references.filter((ref) => !ref.retargetable).length;
+                const warnParts: string[] = [];
+                if (blockedTotal > 0) warnParts.push(`${blockedTotal} 处不可自动改写`);
+                if (inbound.uninspectedBitmapFonts.length > 0) {
+                    warnParts.push(`${inbound.uninspectedBitmapFonts.length} 个未水合位图字体`);
+                }
+                if (inbound.truncated) warnParts.push("结果已截断");
+                this.chrome.referenceView.getChild("result").text = warnParts.length > 0
+                    ? `${totalCount} 个引用，${rows.length} 个位置（${warnParts.join("；")}）`
+                    : `${totalCount} 个引用，分布在 ${rows.length} 个文件中`;
+                this.chrome.setDebugAttribute("data-fairy-editor-reference-direction", direction);
+                this.chrome.setDebugAttribute("data-fairy-editor-reference-source", this.chrome.referenceInput.text.trim());
+                this.chrome.setDebugAttribute("data-fairy-editor-reference-count", String(rows.length));
+                return;
+            }
+        }
         const references = source
             ? queryProjectResourceReferences(project, source, direction)
             : [];
-        const list = this.chrome.referenceView.getChild("list").asList;
-        list.removeChildrenToPool();
         for (const reference of references) {
             const item = list.addItemFromPool().asButton;
             const iconName = reference.kind === "projectSettings"
@@ -703,7 +853,7 @@ export class EditorProjectExplorer {
         this.document.preview.setEditorHiddenNodeIds(hidden);
         this.populateHierarchy();
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-hidden", [...hidden].join(","));
-        this.setTransientStatus(`${hidden.has(data.nodeId) ? "Hidden" : "Shown"} ${data.nodeId} in the editor.`);
+        this.setTransientStatus(`${hidden.has(data.nodeId) ? "已在画布隐藏" : "已在画布显示"}元件 ${data.nodeId}。`);
     }
 
     private toggleAllHierarchyVisibility(): void {
@@ -717,7 +867,7 @@ export class EditorProjectExplorer {
         this.document.preview.setEditorHiddenNodeIds(next);
         this.populateHierarchy();
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-hidden", [...next].join(","));
-        this.setTransientStatus(next.size > 0 ? "All display nodes hidden in the editor." : "All display nodes shown in the editor.");
+        this.setTransientStatus(next.size > 0 ? "已在编辑器中隐藏全部显示对象。" : "已在编辑器中显示全部显示对象。");
     }
 
     private onHierarchyShowAllInvisiblesChanged(): void {
@@ -727,7 +877,7 @@ export class EditorProjectExplorer {
         selected ? this.hierarchyShowAllInvisibles.add(key) : this.hierarchyShowAllInvisibles.delete(key);
         this.document.preview.setShowAllInvisibleNodes(selected);
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-show-invisibles", String(selected));
-        this.setTransientStatus(`${selected ? "Showing" : "Respecting"} invisible display nodes in the editor.`);
+        this.setTransientStatus(selected ? "已开启显示所有不可见元件。" : "已恢复按元件可见性显示。");
     }
 
     private getHierarchySearchVisibleIds(
@@ -786,6 +936,8 @@ export class EditorProjectExplorer {
         relationDisabledButton.enabled = false;
         relationDisabledButton.grayed = true;
         hierarchy.getChild("btnShowAllInvisibles").asButton.selected = this.hierarchyShowAllInvisibles.has(key);
+        const expandButton = hierarchy.getChild("expand")?.asButton;
+        if (expandButton) expandButton.selected = this.hierarchyExpandedState;
 
         const duplicateNames = new Set<string>();
         const seenNames = new Set<string>();
@@ -815,7 +967,7 @@ export class EditorProjectExplorer {
         this.document.setSelection(duplicate[1], duplicate[1][0]);
         this.events?.documentSelectionChanged();
         this.populateHierarchy();
-        this.setTransientStatus(`Selected duplicate display name: ${duplicate[0]}.`);
+        this.setTransientStatus(`已选中重名元件：${duplicate[0]}。`);
     }
 
     private appendHierarchyNodes(

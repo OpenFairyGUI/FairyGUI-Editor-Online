@@ -9,6 +9,7 @@ const {
     prepareImportBitmapFontResources,
     prepareRemoveAssetResource,
     prepareRemoveBinaryResource,
+    prepareSetFontResourceProps,
 } = await importTypeScriptModule(
     "src/editor/commands/HighRiskAuthoringTransactions.ts",
 );
@@ -221,6 +222,78 @@ const formattedFnt = resourceHelpers.formatBitmapFontDocument({
 assert(formattedFnt.includes("info creator=UIBuilder size=32 resizable=true"));
 assert(formattedFnt.includes("common xadvance=24"));
 assert(formattedFnt.includes("char id=57 img=img_9 xoffset=1 yoffset=-2 xadvance=24"));
+
+// #183: setFontResourceProps for bitmap fonts (textureId) and external fonts (renderMode / samplePointSize)
+const clearTexturePrep = prepareSetFontResourceProps(
+    projectedImport,
+    { packageId: "pkg", resourceId: font.id },
+    { textureId: "" },
+);
+assert.equal(clearTexturePrep.ok, true, JSON.stringify(clearTexturePrep));
+if (!clearTexturePrep.ok) throw new Error(clearTexturePrep.message);
+const fontCleared = applyUamTransaction(projectedImport, [clearTexturePrep.transaction.operation]);
+const clearedFontResource = fontCleared.packages[0].resources.find((candidate) => candidate.id === font.id);
+assert.equal(String(clearedFontResource?.metadata?.textureId || ""), "");
+const clearSaveTarget = createTransactionSaveTarget(fontCleared, [clearTexturePrep.transaction.operation]);
+assert.equal(clearSaveTarget.kind, "transaction");
+assert.equal(clearSaveTarget.expected.entity, "fontResource");
+assert.equal(clearSaveTarget.expected.value.textureId, "");
+const fontRebound = applyUamTransaction(fontCleared, [clearTexturePrep.transaction.inverseOperation]);
+const reboundFontResource = fontRebound.packages[0].resources.find((candidate) => candidate.id === font.id);
+assert.equal(reboundFontResource?.metadata?.textureId, image.id);
+
+const rejectRenderModeOnBitmap = prepareSetFontResourceProps(
+    projectedImport,
+    { packageId: "pkg", resourceId: font.id },
+    { renderMode: "sdfaa" },
+);
+assert.equal(rejectRenderModeOnBitmap.ok, false);
+assert.equal(rejectRenderModeOnBitmap.code, "invalid_font_properties");
+
+const rejectMissingTexture = prepareSetFontResourceProps(
+    projectedImport,
+    { packageId: "pkg", resourceId: font.id },
+    { textureId: "missing_img" },
+);
+assert.equal(rejectMissingTexture.ok, false);
+assert.equal(rejectMissingTexture.code, "font_texture_not_found");
+
+const withExternalFont = structuredClone(projectionProject);
+withExternalFont.packages[0].resources.push({
+    kind: "font",
+    id: "ext_ttf",
+    name: "Roboto.ttf",
+    path: "/fonts/",
+    fileName: "Roboto.ttf",
+    exported: true,
+    favorite: false,
+    branch: "",
+    branchItemIds: [],
+    metadata: {},
+    sourceBytes: new Uint8Array([0, 1, 0, 0]),
+});
+const externalFontPrep = prepareSetFontResourceProps(
+    withExternalFont,
+    { packageId: "pkg", resourceId: "ext_ttf" },
+    { renderMode: "sdfaa", samplePointSize: 48 },
+);
+assert.equal(externalFontPrep.ok, true, JSON.stringify(externalFontPrep));
+if (!externalFontPrep.ok) throw new Error(externalFontPrep.message);
+const externalFontUpdated = applyUamTransaction(withExternalFont, [externalFontPrep.transaction.operation]);
+const updatedExt = externalFontUpdated.packages[0].resources.find((candidate) => candidate.id === "ext_ttf");
+assert.equal(updatedExt?.metadata?.renderMode, "sdfaa");
+assert.equal(updatedExt?.metadata?.samplePointSize, 48);
+const externalFontRestored = applyUamTransaction(externalFontUpdated, [externalFontPrep.transaction.inverseOperation]);
+const restoredExt = externalFontRestored.packages[0].resources.find((candidate) => candidate.id === "ext_ttf");
+assert.equal(String(restoredExt?.metadata?.renderMode || ""), "");
+assert.equal(Number(restoredExt?.metadata?.samplePointSize || 0), 0);
+const rejectTextureOnExternal = prepareSetFontResourceProps(
+    withExternalFont,
+    { packageId: "pkg", resourceId: "ext_ttf" },
+    { textureId: "any" },
+);
+assert.equal(rejectTextureOnExternal.ok, false);
+assert.equal(rejectTextureOnExternal.code, "invalid_font_properties");
 
 console.log(JSON.stringify({
     ok: true,
