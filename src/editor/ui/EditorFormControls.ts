@@ -149,11 +149,29 @@ export function createDialogButton(
 export function setOverflowText(target: fgui.GTextField, value: string): void {
     const maybeLabel = target as unknown as { getTextField?: () => fgui.GTextField };
     const textField = typeof maybeLabel.getTextField === "function" ? maybeLabel.getTextField() : target;
-    if (target.text !== value) target.text = value;
-    if (!textField.singleLine) textField.singleLine = true;
-    if (textField.displayObject.overflow !== Laya.Text.ELLIPSIS) {
-        textField.displayObject.overflow = Laya.Text.ELLIPSIS;
+    const fixedWidth = textField.width;
+    const fixedHeight = textField.height;
+    if (
+        typeof fgui !== "undefined"
+        && typeof fgui.AutoSizeType?.None === "number"
+        && fixedWidth > 0
+        && (
+            textField.autoSize === fgui.AutoSizeType.Both
+            || textField.autoSize === fgui.AutoSizeType.Height
+        )
+    ) {
+        textField.autoSize = fgui.AutoSizeType.None;
+        if (fixedHeight > 0 && typeof textField.setSize === "function") {
+            textField.setSize(fixedWidth, fixedHeight);
+        }
     }
+    if (!textField.singleLine) textField.singleLine = true;
+    if (textField.displayObject && typeof Laya !== "undefined" && Laya.Text?.ELLIPSIS) {
+        if (textField.displayObject.overflow !== Laya.Text.ELLIPSIS) {
+            textField.displayObject.overflow = Laya.Text.ELLIPSIS;
+        }
+    }
+    if (target.text !== value) target.text = value;
     target.tooltips = value;
 }
 

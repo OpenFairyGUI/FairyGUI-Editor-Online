@@ -9,11 +9,28 @@ import {
 	resolveExpectedOpenFairyGuiVersion,
 } from '../verification-helpers.mjs';
 
-const VERSIONED_RUNTIME_ASSETS = [
+const REQUIRED_VERSIONED_RUNTIME_ASSETS = [
+	'laya/laya.core.js',
+	'laya/laya.webgl_2D.js',
+	'fairygui/fairygui.js',
+	'fairygui/rawinflate.min.js',
+	'resources/ui/Basic.fui',
+	'resources/ui/Basic_atlas0.png',
+	'resources/ui/Builder.fui',
+	'resources/ui/Builder_atlas0.png',
+	'resources/editor/authoring-runtime/manifest.json',
+	'resources/editor/authoring-runtime/Basics.fui',
+	'resources/editor/authoring-runtime/Basics_atlas0.png',
 	'resources/editor/project-snapshot.json',
 	'resources/editor/runtime/uam-baseline.json',
 	'resources/editor/runtime/openfairygui-backend-browser.js',
 	'resources/editor/runtime/image-validation-worker.js',
+];
+
+const VERSIONED_INDEX_HTML_SCRIPTS = [
+	'laya/laya.core.js',
+	'laya/laya.webgl_2D.js',
+	'fairygui/fairygui.js',
 ];
 
 const MAX_CHUNK_BYTES = 500 * 1024;
@@ -22,6 +39,25 @@ const MAX_WORKER_BUNDLE_BYTES = 150_000;
 
 function sha256Hex(buffer) {
 	return createHash('sha256').update(buffer).digest('hex');
+}
+
+function walkRuntimePublicAssets(rootDir, currentDir = rootDir, results = []) {
+	for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+		const fullPath = path.join(currentDir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name.startsWith('.')) continue;
+			walkRuntimePublicAssets(rootDir, fullPath, results);
+		} else if (
+			entry.isFile()
+			&& !entry.name.startsWith('.')
+			&& entry.name !== 'Thumbs.db'
+			&& entry.name !== 'desktop.ini'
+			&& !/\.(meta|map)$|\.d\.ts$/.test(entry.name)
+		) {
+			results.push(path.relative(rootDir, fullPath).replaceAll(path.sep, '/'));
+		}
+	}
+	return results;
 }
 
 function walkFiles(dir, results = []) {
@@ -143,6 +179,22 @@ assert(
 	'ProjectSnapshotLoader.ts must append runtime asset versions.',
 );
 
+const mainSource = readFileSync('src/Main.ts', 'utf8');
+assert(
+	mainSource.includes('installRuntimeAssetUrlFormatter()'),
+	'Main.ts must install Laya.URL static asset versioning before loading UI packages.',
+);
+assert(
+	mainSource.includes('withRuntimeAssetVersion("fairygui/rawinflate.min.js")'),
+	'Main.ts must version fairygui/rawinflate.min.js.',
+);
+
+const runtimeLoaderSource = readFileSync('src/editor/runtime/AuthoringRuntimePackageLoader.ts', 'utf8');
+assert(
+	runtimeLoaderSource.includes('withRuntimeAssetVersion'),
+	'AuthoringRuntimePackageLoader.ts must append runtime asset versions to static manifest and package descriptors.',
+);
+
 // 4. Built vite-dist hygiene
 const viteDistDir = path.resolve('vite-dist');
 const viteDistAssetsDir = path.join(viteDistDir, 'assets');
@@ -183,9 +235,21 @@ for (const chunk of jsChunks) {
 	);
 }
 
+function escapeRegExp(value) {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 const combinedChunks = jsChunks.map((chunk) => chunk.source).join('\n');
+const indexHtmlSource = readFileSync(path.join(viteDistDir, 'index.html'), 'utf8');
+const runtimePublicAssets = walkRuntimePublicAssets(path.resolve('assets')).sort();
+for (const requiredRelPath of REQUIRED_VERSIONED_RUNTIME_ASSETS) {
+	assert(
+		runtimePublicAssets.includes(requiredRelPath),
+		`Missing required static runtime asset under assets/: ${requiredRelPath}`,
+	);
+}
 const runtimeAssetVersions = {};
-for (const relPath of VERSIONED_RUNTIME_ASSETS) {
+for (const relPath of runtimePublicAssets) {
 	const srcPath = path.resolve('assets', relPath);
 	const distPath = path.resolve(viteDistDir, relPath);
 	assert(existsSync(srcPath), `Missing source runtime asset: ${srcPath}`);
@@ -195,9 +259,17 @@ for (const relPath of VERSIONED_RUNTIME_ASSETS) {
 	assert.equal(distHash, srcHash, `vite-dist/${relPath} is out of sync with assets/${relPath}; rerun npm run build.`);
 	const shortVersion = srcHash.slice(0, 12);
 	runtimeAssetVersions[relPath] = shortVersion;
+	const entryPattern = new RegExp(`['"\`]${escapeRegExp(relPath)}['"\`]\\s*:\\s*['"\`]${shortVersion}['"\`]`);
 	assert(
-		combinedChunks.includes(shortVersion),
-		`Built JS chunks are missing version hash ${shortVersion} for ${relPath}.`,
+		entryPattern.test(combinedChunks),
+		`Built JS chunks are missing version entry ${relPath} -> ${shortVersion}.`,
+	);
+}
+for (const scriptRelPath of VERSIONED_INDEX_HTML_SCRIPTS) {
+	const shortVersion = runtimeAssetVersions[scriptRelPath];
+	assert(
+		indexHtmlSource.includes(`./${scriptRelPath}?v=${shortVersion}`),
+		`vite-dist/index.html must reference ./${scriptRelPath}?v=${shortVersion} to prevent stale engine cache skew.`,
 	);
 }
 
@@ -211,6 +283,6 @@ console.log(
 		maxChunkBytes,
 		backendBundleBytes,
 		workerBundleBytes,
-		runtimeAssetVersions,
+		versionedRuntimeAssetCount: runtimePublicAssets.length,
 	}),
 );

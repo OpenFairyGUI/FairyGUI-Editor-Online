@@ -1,3 +1,8 @@
+import {
+    getRuntimeAssetVersion,
+    withRuntimeAssetVersion,
+} from "../services/RuntimeAssetUrls";
+
 export type AuthoringRuntimePackageLoadStatus = "loaded" | "unavailable" | "failed";
 export type AuthoringRuntimePackageSource = "workspace" | "static";
 
@@ -443,6 +448,7 @@ export class AuthoringRuntimePackageLoader {
             fgui.UIPackage.removePackage(lease.token);
         }
         for (const blobUrl of lease.blobUrls) {
+            this.clearLoaderResource(blobUrl);
             URL.revokeObjectURL(blobUrl);
         }
         this.packageLoads.delete(lease.sourceKey);
@@ -459,6 +465,7 @@ export class AuthoringRuntimePackageLoader {
             fgui.UIPackage.removePackage(pkg.name);
         }
         for (const blobUrl of blobUrls.splice(0)) {
+            this.clearLoaderResource(blobUrl);
             URL.revokeObjectURL(blobUrl);
         }
     }
@@ -506,8 +513,11 @@ export class AuthoringRuntimePackageLoader {
 
     private async fetchStaticManifest(): Promise<AuthoringRuntimePackageManifest> {
         const failures: string[] = [];
-        for (const url of MANIFEST_URLS) {
-            const response = await fetch(url, { cache: "no-cache" });
+        for (const rawUrl of MANIFEST_URLS) {
+            const url = withRuntimeAssetVersion(rawUrl);
+            const response = await fetch(url, {
+                cache: getRuntimeAssetVersion(rawUrl) ? "default" : "no-cache",
+            });
             if (!response.ok) {
                 failures.push(`${url}: ${response.status} ${response.statusText}`);
                 continue;
@@ -523,11 +533,24 @@ export class AuthoringRuntimePackageLoader {
         const candidates = [resourceKey, `assets/${resourceKey}`];
         const failures: string[] = [];
         for (const candidate of candidates) {
-            const response = await fetch(`${candidate}.fui`, { cache: "no-cache" });
+            const rawDescriptorUrl = `${candidate}.fui`;
+            const descriptorUrl = withRuntimeAssetVersion(rawDescriptorUrl);
+            const response = await fetch(descriptorUrl, {
+                cache: getRuntimeAssetVersion(rawDescriptorUrl) ? "default" : "no-cache",
+            });
             if (response.ok) return candidate;
-            failures.push(`${candidate}.fui: ${response.status} ${response.statusText}`);
+            failures.push(`${descriptorUrl}: ${response.status} ${response.statusText}`);
         }
         throw new Error(`Runtime package descriptor is unavailable. Tried ${failures.join("; ")}.`);
+    }
+
+    private clearLoaderResource(url: string): void {
+        if (typeof Laya === "undefined" || typeof Laya.loader?.clearRes !== "function") return;
+        try {
+            Laya.loader.clearRes(url);
+        } catch {
+            // Ignore loader cache cleanup failures during package teardown.
+        }
     }
 
     private assertManifest(manifest: AuthoringRuntimePackageManifest): void {

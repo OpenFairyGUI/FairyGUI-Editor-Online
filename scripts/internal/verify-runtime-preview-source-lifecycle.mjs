@@ -38,6 +38,11 @@ const {
     AUTHORING_RUNTIME_WORKSPACE_MANIFEST_PATH,
     AuthoringRuntimePackageLoader,
 } = await importTypeScriptModule("src/editor/runtime/AuthoringRuntimePackageLoader.ts");
+const {
+    getRuntimeAssetVersion,
+    installRuntimeAssetUrlFormatter,
+    withRuntimeAssetVersion,
+} = await importTypeScriptModule("src/editor/services/RuntimeAssetUrls.ts");
 
 const manifest = JSON.stringify({
     schemaVersion: 1,
@@ -247,6 +252,103 @@ loader.reset();
             assert.equal(secondStatic.ok, true, `Static manifest must retry after prior failure, got: ${secondStatic.message}`);
             staticLoader.reset();
         } finally {
+            globalThis.fetch = originalFetch;
+        }
+
+        // Regression 4: Static runtime assets and Laya.URL.customFormat must apply content hashes atomically
+        // and avoid asymmetrical cache: "no-cache" revalidation on versioned .fui descriptors.
+        const previousVersions = globalThis.__FAIRYGUI_RUNTIME_ASSET_VERSIONS__;
+        const previousLayaUrl = globalThis.Laya.URL;
+        const versionedFetches = [];
+        globalThis.__FAIRYGUI_RUNTIME_ASSET_VERSIONS__ = {
+            "resources/ui/Builder.fui": "111111111111",
+            "resources/ui/Builder_atlas0.png": "222222222222",
+            "resources/editor/authoring-runtime/manifest.json": "333333333333",
+            "resources/editor/authoring-runtime/Bag.fui": "444444444444",
+            "resources/editor/authoring-runtime/Bag_atlas0.png": "555555555555",
+        };
+        const previousFormatterCalls = [];
+        globalThis.Laya.URL = {
+            customFormat(url) {
+                previousFormatterCalls.push(url);
+                return url;
+            },
+        };
+        globalThis.fetch = async (url, init) => {
+            versionedFetches.push({ url: String(url), cache: init?.cache });
+            if (String(url).includes("manifest.json")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => JSON.parse(JSON.stringify({
+                        schemaVersion: 1,
+                        source: { projectId: "project" },
+                        packages: [{
+                            packageId: "package",
+                            packageName: "Bag",
+                            publishName: "Bag",
+                            resourceKey: "resources/editor/authoring-runtime/Bag",
+                            files: ["Bag.fui", "Bag_atlas0.png"],
+                        }],
+                    })),
+                };
+            }
+            return { ok: true, status: 200, statusText: "OK" };
+        };
+        try {
+            assert.equal(getRuntimeAssetVersion("./resources/ui/Builder.fui"), "111111111111");
+            assert.equal(
+                withRuntimeAssetVersion("assets/resources/ui/Builder_atlas0.png"),
+                "assets/resources/ui/Builder_atlas0.png?v=222222222222",
+            );
+            assert.equal(
+                withRuntimeAssetVersion("resources/ui/Builder.fui?v=existing"),
+                "resources/ui/Builder.fui?v=existing",
+            );
+            assert.equal(
+                withRuntimeAssetVersion("blob:https://example.github.io/abc"),
+                "blob:https://example.github.io/abc",
+            );
+
+            assert.equal(installRuntimeAssetUrlFormatter(), true);
+            assert.equal(installRuntimeAssetUrlFormatter(), true, "Formatter installation must be idempotent.");
+            assert.equal(
+                globalThis.Laya.URL.customFormat("resources/ui/Builder_atlas0.png"),
+                "resources/ui/Builder_atlas0.png?v=222222222222",
+            );
+            assert.equal(
+                globalThis.Laya.URL.customFormat("resources/editor/authoring-runtime/Bag_atlas0.png"),
+                "resources/editor/authoring-runtime/Bag_atlas0.png?v=555555555555",
+            );
+            assert.equal(
+                globalThis.Laya.URL.customFormat("resources/editor/authoring-runtime/Bag_atlas0.png?v=555555555555"),
+                "resources/editor/authoring-runtime/Bag_atlas0.png?v=555555555555",
+            );
+            assert.equal(
+                globalThis.Laya.URL.customFormat("blob:https://example.github.io/atlas"),
+                "blob:https://example.github.io/atlas",
+            );
+            assert.equal(previousFormatterCalls.length, 4, "Previous Laya.URL.customFormat must stay chained once.");
+
+            const versionedStaticLoader = new AuthoringRuntimePackageLoader(() => null);
+            const loadedVersioned = await versionedStaticLoader.ensureLoaded("project", "Bag");
+            assert.equal(loadedVersioned.ok, true, `Versioned static package load must succeed, got: ${loadedVersioned.message}`);
+            assert.deepEqual(versionedFetches, [
+                {
+                    url: "resources/editor/authoring-runtime/manifest.json?v=333333333333",
+                    cache: "default",
+                },
+                {
+                    url: "resources/editor/authoring-runtime/Bag.fui?v=444444444444",
+                    cache: "default",
+                },
+            ]);
+            versionedStaticLoader.reset();
+        } finally {
+            if (previousVersions === undefined) delete globalThis.__FAIRYGUI_RUNTIME_ASSET_VERSIONS__;
+            else globalThis.__FAIRYGUI_RUNTIME_ASSET_VERSIONS__ = previousVersions;
+            globalThis.Laya.URL = previousLayaUrl;
             globalThis.fetch = originalFetch;
         }
     } finally {

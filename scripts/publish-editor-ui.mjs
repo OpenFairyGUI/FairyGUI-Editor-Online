@@ -23,6 +23,7 @@ const publish = spawnSync(process.execPath, [
     "layabox",
     "--packages",
     packageNames.join(","),
+    "--no-high-resolution",
 ], { stdio: "inherit" });
 
 if (publish.error) throw publish.error;

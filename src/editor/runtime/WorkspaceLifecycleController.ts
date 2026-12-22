@@ -53,6 +53,10 @@ export class WorkspaceLifecycleController {
         return this.importer.pickDirectoryProject();
     }
 
+    pickDirectoryProjectCompat(): Promise<BrowserProjectImportResult> {
+        return this.importer.pickDirectoryProjectCompat();
+    }
+
     pickZipProject(): Promise<BrowserProjectImportResult> {
         return this.importer.pickZipProject();
     }

@@ -661,6 +661,116 @@ const [
         );
         assert.equal(appendedElements.at(-1).removed, true, "Cancelled file input must be removed from DOM.");
         assert.equal(windowFocusListeners.size, 0, "Cancelled file input must remove window focus listener.");
+
+        // 2E: readDirectoryFiles skips .git/.objs/.DS_Store and broken symlink entries without aborting import.
+        const projectBytes = new TextEncoder().encode("<projectDescription id=\"p1\" type=\"Layabox\" />");
+        globalThis.window.showDirectoryPicker = async () => ({
+            name: "my-614-project",
+            keys() {
+                const entries = [".git", ".objs", ".DS_Store", "broken-link", "Demo.fairy"];
+                let idx = 0;
+                return {
+                    async next() {
+                        if (idx >= entries.length) return { done: true, value: undefined };
+                        return { done: false, value: entries[idx++] };
+                    },
+                };
+            },
+            async getFileHandle(name) {
+                if (name === "Demo.fairy") {
+                    return {
+                        async getFile() {
+                            return { size: projectBytes.byteLength, arrayBuffer: async () => projectBytes.buffer };
+                        },
+                    };
+                }
+                const err = new Error(`not a file: ${name}`);
+                err.name = "TypeMismatchError";
+                throw err;
+            },
+            async getDirectoryHandle(name) {
+                const err = new Error(`not a directory: ${name}`);
+                err.name = "TypeMismatchError";
+                throw err;
+            },
+        });
+        const cleanedFolder = await importer.pickDirectoryProject();
+        assert.equal(cleanedFolder.imported.fairyPath, "Demo.fairy");
+        assert.deepEqual(cleanedFolder.files.map((file) => file.path), ["Demo.fairy"]);
+
+        // 2F: Modern inputs supporting native "cancel" ("oncancel" in input) must NOT attach window.focus timers,
+        // avoiding false "ZIP import was cancelled." when window focus returns before onchange fires.
+        let latestModernInput = null;
+        const originalCreateElement = globalThis.document.createElement;
+        globalThis.document.createElement = (tag) => {
+            if (tag === "input") {
+                const listeners = new Map();
+                const el = {
+                    type: "",
+                    accept: "",
+                    multiple: false,
+                    webkitdirectory: false,
+                    directory: false,
+                    oncancel: null,
+                    files: [],
+                    dataset: {},
+                    style: {},
+                    removed: false,
+                    addEventListener(type, fn) {
+                        if (!listeners.has(type)) listeners.set(type, new Set());
+                        listeners.get(type).add(fn);
+                    },
+                    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+                    dispatch(type) { for (const fn of [...(listeners.get(type) || [])]) fn(); },
+                    remove() { this.removed = true; },
+                    click() {},
+                };
+                latestModernInput = el;
+                return el;
+            }
+            return originalCreateElement(tag);
+        };
+        const fakeZip = { name: "project.zip", size: 4 };
+        const delayedPick = projectImportModule.pickBrowserFiles(".zip", "ZIP import was cancelled.", "zip-project", false);
+        assert.equal(windowFocusListeners.size, 0, "Modern inputs with oncancel must not attach window.focus race timers.");
+        latestModernInput.files = [fakeZip];
+        latestModernInput.onchange();
+        const pickedFiles = await delayedPick;
+        assert.equal(pickedFiles.length, 1);
+        assert.equal(pickedFiles[0].name, "project.zip");
+        assert.equal(latestModernInput.removed, true);
+
+        // 2G: pickDirectoryProjectCompat bypasses showDirectoryPicker and filters ignored noise files.
+        let pickerCalledForCompat = false;
+        globalThis.window.showDirectoryPicker = async () => {
+            pickerCalledForCompat = true;
+            throw new Error("should not call showDirectoryPicker in compat mode");
+        };
+        const compatPromise = importer.pickDirectoryProjectCompat();
+        assert.equal(pickerCalledForCompat, false, "Compat directory import must bypass showDirectoryPicker.");
+        assert.equal(latestModernInput.webkitdirectory, true);
+        latestModernInput.files = [
+            { name: "HEAD", webkitRelativePath: "Demo/.git/HEAD", size: 12, arrayBuffer: async () => new ArrayBuffer(12) },
+            { name: "thumb.png", webkitRelativePath: "Demo/.objs/thumb.png", size: 12, arrayBuffer: async () => new ArrayBuffer(12) },
+            { name: ".DS_Store", webkitRelativePath: "Demo/.DS_Store", size: 8, arrayBuffer: async () => new ArrayBuffer(8) },
+            { name: "Demo.fairy", webkitRelativePath: "Demo/Demo.fairy", size: projectBytes.byteLength, arrayBuffer: async () => projectBytes.buffer },
+        ];
+        latestModernInput.onchange();
+        const compatResult = await compatPromise;
+        assert.equal(compatResult.directoryHandle, undefined);
+        assert.equal(compatResult.imported.fairyPath, "Demo.fairy");
+        assert.deepEqual(compatResult.files.map((file) => file.path), ["Demo.fairy"]);
+
+        // 2H: Starting a new file pick supersedes and removes any unsettled previous hidden <input>.
+        const firstPendingPick = projectImportModule.pickBrowserFiles(".zip", "ZIP import was cancelled.", "zip-1", false);
+        const firstInput = latestModernInput;
+        const secondPendingPick = projectImportModule.pickBrowserFiles(".zip", "ZIP import was cancelled.", "zip-2", false);
+        const secondInput = latestModernInput;
+        await assert.rejects(firstPendingPick, /ZIP import was cancelled/);
+        assert.equal(firstInput.removed, true, "Superseded file input must be removed from DOM.");
+        secondInput.dispatch("cancel");
+        await assert.rejects(secondPendingPick, /ZIP import was cancelled/);
+        assert.equal(secondInput.removed, true);
     } finally {
         globalThis.window = originalWindow;
         globalThis.document = originalDocument;
@@ -753,6 +863,7 @@ const [
         Text: { ELLIPSIS: "ellipsis" },
     };
     globalThis.fgui = {
+        AutoSizeType: { None: 0, Both: 1, Height: 2, Shrink: 3, Ellipsis: 4 },
         Window: LifecycleWindow,
         GRoot: {
             inst: {
@@ -763,9 +874,29 @@ const [
             },
         },
         GTextField: class {
+            constructor() {
+                this.name = "";
+                this.width = 0;
+                this.height = 0;
+                this.autoSize = 1; // AutoSizeType.Both (matches fairygui.js default)
+                this.singleLine = false;
+                this.tooltips = "";
+                this._text = "";
+                this.displayObject = {};
+            }
             setXY() {}
-            setSize() {}
-            displayObject = {};
+            setSize(w, h) {
+                this.width = w;
+                this.height = h;
+            }
+            get asTextField() { return this; }
+            get text() { return this._text; }
+            set text(value) {
+                this._text = value;
+                if (this.autoSize === 1) {
+                    this.width = String(value).length * 8;
+                }
+            }
         },
         UIPackage: {
             createObject() {
@@ -781,6 +912,9 @@ const [
                     editable: false,
                     color: "",
                     tooltips: "",
+                    width: 0,
+                    height: 0,
+                    autoSize: 0,
                     displayObject: {},
                     get asCom() { return this; },
                     get asButton() { return this; },
@@ -788,9 +922,9 @@ const [
                     get asTextField() { return this; },
                     get asTextInput() { return this; },
                     setXY() {},
-                    setSize() {},
-                    addChild() {},
-                    onClick() {},
+                    setSize(w, h) { this.width = w; this.height = h; },
+                    addChild(c) { if (c?.name) map.set(c.name, c); },
+                    onClick(owner, fn) { this._click = { owner, fn }; },
                     getChild(k) {
                         if (!map.has(k)) map.set(k, globalThis.fgui.UIPackage.createObject());
                         return map.get(k);
@@ -956,6 +1090,64 @@ const [
         rejectPick(new Error("late cancel after dialog close"));
         await new Promise((resolve) => setTimeout(resolve, 10));
         assert.equal(importErrors.length, 0, "Stale pick() rejection after close() must not fire callbacks.onError.");
+
+        // 4F: setOverflowText locks AutoSizeType.Both -> None BEFORE writing .text so fixed width never expands.
+        const fixedField = new globalThis.fgui.GTextField();
+        fixedField.setSize(396, 18);
+        const longError = "选择失败：Failed to execute 'showDirectoryPicker' on 'Window': The user aborted a request.";
+        formControlsModule.setOverflowText(fixedField, longError);
+        assert.equal(fixedField.autoSize, globalThis.fgui.AutoSizeType.None);
+        assert.equal(fixedField.width, 396, "setOverflowText must keep fixed width instead of letting AutoSizeType.Both overflow the dialog.");
+        assert.equal(fixedField.displayObject.overflow, "ellipsis");
+        assert.equal(fixedField.tooltips, longError);
+
+        // 4G: ProjectImportDialog handles AbortError & ZIP cancel gracefully with Chinese guidance + compat directory button,
+        // while still routing genuine validation errors to callbacks.onError.
+        const dialogStatuses = [];
+        const dialogErrors = [];
+        let compatPickCalls = 0;
+        const abortError = new Error("Failed to execute 'showDirectoryPicker' on 'Window': The user aborted a request.");
+        abortError.name = "AbortError";
+        const dialog2 = new importDialogModule.ProjectImportDialog(mainView, {
+            applyImport: async () => true,
+            onError: (label, err) => dialogErrors.push({ label, err }),
+            pickDirectory: async () => { throw abortError; },
+            pickDirectoryCompat: async () => {
+                compatPickCalls += 1;
+                throw new Error("Imported files do not contain a .fairy project file.");
+            },
+            pickZip: async () => { throw new Error("ZIP import was cancelled."); },
+            setDebugAttribute() {},
+            setStatus: (msg) => dialogStatuses.push(msg),
+            showWorkspace() {},
+        });
+        dialog2.show();
+        const preview0 = dialog2.dialogContent.getChild("projectImportPreview0");
+        const preview2 = dialog2.dialogContent.getChild("projectImportPreview2");
+        const compatBtn = dialog2.dialogContent.getChild("projectImportCompatDir");
+        assert.equal(compatBtn.title, "兼容目录", "ProjectImportDialog must expose compat directory fallback button.");
+        assert.equal(preview0.autoSize, globalThis.fgui.AutoSizeType.None);
+        assert.equal(preview0.width, 396);
+
+        dialog2.pickDirectory();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(dialogErrors.length, 0, "Directory picker AbortError must not report a fatal console error.");
+        assert.match(preview0.text, /已取消文件夹选择/);
+        assert.match(preview2.text, /兼容目录/);
+        assert.equal(preview0.width, 396, "Long guidance text must stay clamped within 396px.");
+
+        dialog2.pickZip();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(dialogErrors.length, 0, "ZIP picker cancel must not report a fatal console error.");
+        assert.match(preview0.text, /已取消 ZIP 选择/);
+
+        dialog2.pickDirectoryCompat();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(compatPickCalls, 1);
+        assert.equal(dialogErrors.length, 1, "Genuine import failures must still report through callbacks.onError.");
+        assert.match(preview0.text, /选择失败：Imported files do not contain a \.fairy project file\./);
+        assert.equal(preview0.width, 396, "Long failure text must stay clamped within 396px.");
+        dialog2.close();
     } finally {
         globalThis.Laya = originalLaya;
         globalThis.fgui = originalFgui;
@@ -968,11 +1160,12 @@ console.log(JSON.stringify({
     verified: [
         "plugin host enforces HTTPS (localhost exception), same-origin entry, streaming byte limits, and disables plugin on reload",
         "plugin host enforces ui.panel permission, hardens worker sandbox, and never wipes localStorage on dispose-during-activation",
-        "folder import propagates validation errors without fallback, enforces file/depth limits, and cleans up cancelled file pickers",
+        "folder import propagates validation errors without fallback, skips .git/.objs/broken entries, enforces limits, avoids focus-timer false cancels on modern inputs, and supports compat directory fallback",
         "browser download delays Blob URL revocation",
         "bindModalDialogLifecycle disposes windows on titlebar hide without re-entrant double dispose",
         "disposePopupMenu hides popup before dispose",
         "openBrowserColorPicker removes DOM element and listeners on cancel",
-        "ProjectImportDialog uses modal fgui.Window and suppresses stale pick rejections after close",
+        "setOverflowText locks fixed width before assigning text so long messages ellipsize cleanly",
+        "ProjectImportDialog uses modal fgui.Window, exposes compat directory fallback, handles picker cancel cleanly, and suppresses stale pick rejections after close",
     ],
 }));

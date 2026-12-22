@@ -123,6 +123,10 @@ export class EditorWorkspaceLifecycle {
         return this.session.workspaceLifecycle.pickDirectoryProject();
     }
 
+    pickDirectoryProjectCompat(): Promise<BrowserProjectImportResult> {
+        return this.session.workspaceLifecycle.pickDirectoryProjectCompat();
+    }
+
     pickZipProject(): Promise<BrowserProjectImportResult> {
         return this.session.workspaceLifecycle.pickZipProject();
     }

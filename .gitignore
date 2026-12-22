@@ -11,3 +11,5 @@ reference
 AGENTS.md
 .objs
 /verification/reports/
+pnpm-lock.yaml
+pnpm-workspace.yaml

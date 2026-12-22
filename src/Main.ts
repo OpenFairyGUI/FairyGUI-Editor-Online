@@ -1,4 +1,8 @@
 import { createFairyGuiEditorWorkbench } from "./editor/product/FairyGuiEditorProduct";
+import {
+    installRuntimeAssetUrlFormatter,
+    withRuntimeAssetVersion,
+} from "./editor/services/RuntimeAssetUrls";
 import { registerEditorUiExtensions } from "./editor/ui/EditorUiExtensions";
 import type { EditorWorkbench } from "./editor/workbench/EditorWorkbench";
 import type { FairyGuiEditorWorkbenchHost } from "./editor/workbench/EditorShellModuleHost";
@@ -41,6 +45,7 @@ export class Main extends Laya.Script {
             Laya.stage.addChild(fgui.GRoot.inst.displayObject);
         }
 
+        installRuntimeAssetUrlFormatter();
         this.configureFairyGui();
         this.showRuntimeProbe("FairyGUI runtime ready. Loading Basic/Builder packages from assets/resources/ui.");
         this.ensureRawInflate()
@@ -66,7 +71,7 @@ export class Main extends Laya.Script {
             return Promise.resolve();
         }
 
-        return this.loadScript("fairygui/rawinflate.min.js").then(() => {
+        return this.loadScript(withRuntimeAssetVersion("fairygui/rawinflate.min.js")).then(() => {
             if (!win.Zlib?.RawInflate) throw new Error("rawinflate.min.js loaded without Zlib.RawInflate.");
         });
     }

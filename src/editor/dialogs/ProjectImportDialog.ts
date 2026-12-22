@@ -1,4 +1,8 @@
-import type { BrowserProjectImportResult } from "../services/BrowserProjectImport";
+import {
+    isDirectoryPickerAbortError,
+    isProjectImportCancelledError,
+    type BrowserProjectImportResult,
+} from "../services/BrowserProjectImport";
 import {
     bindModalDialogLifecycle,
     createDialogButton,
@@ -10,10 +14,17 @@ type ProjectImportDialogCallbacks = {
     applyImport: (picked: BrowserProjectImportResult, label: string) => Promise<boolean>;
     onError: (label: string, error: unknown) => void;
     pickDirectory: () => Promise<BrowserProjectImportResult>;
+    pickDirectoryCompat?: () => Promise<BrowserProjectImportResult>;
     pickZip: () => Promise<BrowserProjectImportResult>;
     setDebugAttribute: (name: string, value: string) => void;
     setStatus: (message: string) => void;
     showWorkspace: () => void;
+};
+
+type ProjectImportPreviewDetails = {
+    line1?: string;
+    line2?: string;
+    line3?: string;
 };
 
 export class ProjectImportDialog {
@@ -66,6 +77,18 @@ export class ProjectImportDialog {
             "Folder import ready for confirmation.",
             "Project folder selected. Confirm import to replace the current workspace.",
             this.callbacks.pickDirectory(),
+        );
+    }
+
+    pickDirectoryCompat(): void {
+        if (!this.callbacks.pickDirectoryCompat) return;
+        void this.pick(
+            "兼容目录",
+            "等待通过兼容模式选择 FairyGUI 工程文件夹...",
+            "Project folder compat import waiting for selection.",
+            "Folder compat import ready for confirmation.",
+            "Project folder selected (read-only compat mode). Confirm import to replace the current workspace.",
+            this.callbacks.pickDirectoryCompat(),
         );
     }
 
@@ -151,9 +174,22 @@ export class ProjectImportDialog {
             "当前浏览器工作区",
             93,
             116,
-            380,
+            this.callbacks.pickDirectoryCompat ? 284 : 380,
             "#bdbdbd",
         );
+        if (this.callbacks.pickDirectoryCompat) {
+            const compatDirButton = createDialogButton(
+                dialog,
+                "projectImportCompatDir",
+                "兼容目录",
+                386,
+                113,
+                102,
+                24,
+            );
+            compatDirButton.tooltips = "使用浏览器兼容模式只读选择工程文件夹（当目录授权被拦截或受系统目录限制时使用）";
+            compatDirButton.onClick(this, this.pickDirectoryCompat);
+        }
         this.addLine(dialog, "projectImportPreview0", "项目：尚未选择", 92, 148, 396, "#ffffff");
         this.addLine(dialog, "projectImportPreview1", "工程文件：-", 92, 166, 396, "#bdbdbd");
         this.addLine(dialog, "projectImportPreview2", "内容：-", 92, 184, 396, "#bdbdbd");
@@ -177,7 +213,7 @@ export class ProjectImportDialog {
         cancelButton.onClick(this, this.close);
     }
 
-    private render(message: string): void {
+    private render(message: string, details?: ProjectImportPreviewDetails): void {
         const dialog = this.getContent();
         if (!dialog) return;
         const pending = this.pending;
@@ -197,21 +233,21 @@ export class ProjectImportDialog {
         this.setText(
             dialog,
             "projectImportPreview1",
-            pending ? `工程文件：${pending.imported.fairyPath}` : "工程文件：-",
+            pending ? `工程文件：${pending.imported.fairyPath}` : (details?.line1 ?? "工程文件：-"),
         );
         this.setText(
             dialog,
             "projectImportPreview2",
             pending
                 ? `内容：${pending.imported.fileCount} 个文件，${formatFileSize(pending.imported.totalBytes)}`
-                : "内容：-",
+                : (details?.line2 ?? "内容：-"),
         );
         this.setText(
             dialog,
             "projectImportPreview3",
             pending
                 ? formatRuntimeBundlePreview(pending)
-                : "选择后可核对项目文件、内容和保存方式。",
+                : (details?.line3 ?? "选择后可核对项目文件、内容和保存方式。"),
         );
 
         const confirmButton = dialog.getChild("projectImportConfirm").asButton;
@@ -264,7 +300,26 @@ export class ProjectImportDialog {
         } catch (error) {
             if (token !== this.interactionToken) return;
             this.pending = null;
-            this.render(`选择失败：${error instanceof Error ? error.message : String(error)}`);
+            if (isDirectoryPickerAbortError(error)) {
+                this.render("已取消文件夹选择（或浏览器中止了目录授权）。", {
+                    line1: "提示：请使用桌面 Chrome/Edge，并避免桌面/下载等受保护目录。",
+                    line2: this.callbacks.pickDirectoryCompat
+                        ? "可点右侧“兼容目录”只读导入，或将工程打包为 .zip 后点“ZIP”。"
+                        : "可将工程移至普通工作目录重试，或打包为 .zip 后点“ZIP”。",
+                });
+                this.callbacks.setStatus("已取消文件夹选择；若被浏览器拦截可改用兼容目录或 ZIP 导入。");
+                return;
+            }
+            if (isProjectImportCancelledError(error)) {
+                this.render(`已取消 ${label} 选择。`, {
+                    line2: "提示：若未弹出选择框或被拦截，请改用桌面 Chrome/Edge 重试。",
+                });
+                this.callbacks.setStatus(`已取消 ${label} 导入选择。`);
+                return;
+            }
+            this.render(`选择失败：${error instanceof Error ? error.message : String(error)}`, {
+                line2: "提示：悬停上方文字可查看完整错误，确认工程含 .fairy 后重试。",
+            });
             this.callbacks.onError(label, error);
         }
     }
@@ -317,6 +372,9 @@ export class ProjectImportDialog {
         line.name = name;
         line.fontSize = 12;
         line.color = color;
+        if (typeof fgui !== "undefined" && typeof fgui.AutoSizeType?.None === "number") {
+            line.autoSize = fgui.AutoSizeType.None;
+        }
         line.setXY(x, y);
         line.setSize(width, 18);
         setOverflowText(line, text);

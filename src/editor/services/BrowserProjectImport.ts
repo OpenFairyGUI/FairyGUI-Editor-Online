@@ -38,7 +38,7 @@ export class BrowserProjectImport {
         if (typeof picker === "function") {
             let directory: FileSystemDirectoryHandle | null = null;
             try {
-                directory = await picker({ mode: "readwrite" });
+                directory = await picker.call(window, { mode: "readwrite" });
             } catch (error) {
                 if (isDirectoryPickerCancelled(error)) throw error;
                 // The File System Access API can exist yet be unavailable in an
@@ -57,6 +57,10 @@ export class BrowserProjectImport {
             }
         }
 
+        return this.pickDirectoryProjectCompat();
+    }
+
+    async pickDirectoryProjectCompat(): Promise<BrowserProjectImportResult> {
         const fallback = await pickDirectoryFilesFallback();
         return this.createImportResult({
             source: "directory",
@@ -87,6 +91,9 @@ export class BrowserProjectImport {
         const files: BrowserWorkspaceFile[] = [];
         const names = await readDirectoryHandleNames(directory);
         for (const name of names) {
+            if (IGNORED_IMPORT_DIRECTORY_NAMES.has(name) || IGNORED_IMPORT_FILE_NAMES.has(name)) {
+                continue;
+            }
             const childPath = joinImportPath(dirPath, name);
             let fileHandle: FileSystemFileHandle | null = null;
             try {
@@ -104,7 +111,13 @@ export class BrowserProjectImport {
                 continue;
             }
 
-            const childDirectory = await directory.getDirectoryHandle(name);
+            let childDirectory: FileSystemDirectoryHandle | null = null;
+            try {
+                childDirectory = await directory.getDirectoryHandle(name);
+            } catch (error) {
+                if (isSkippableDirectoryEntryError(error)) continue;
+                throw error;
+            }
             files.push(...await this.readDirectoryFiles(childDirectory, childPath, depth + 1, stats));
         }
         return files;
@@ -141,11 +154,43 @@ export class BrowserProjectImport {
     }
 }
 
+const LEGACY_FILE_PICKER_FOCUS_CANCEL_DELAY_MS = 1500;
+const IGNORED_IMPORT_DIRECTORY_NAMES = new Set([
+    ".git",
+    ".svn",
+    ".hg",
+    ".objs",
+    "node_modules",
+    "__MACOSX",
+]);
+const IGNORED_IMPORT_FILE_NAMES = new Set([
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+]);
+let activeFileInputDisposer: (() => void) | null = null;
+
+function isIgnoredImportRelativePath(relativePath: string): boolean {
+    const normalized = normalizeImportPath(relativePath);
+    if (normalized === ".") return false;
+    const segments = normalized.split("/");
+    const fileName = segments[segments.length - 1];
+    if (IGNORED_IMPORT_FILE_NAMES.has(fileName)) return true;
+    return segments.some((segment) => IGNORED_IMPORT_DIRECTORY_NAMES.has(segment));
+}
+
+function isSkippableDirectoryEntryError(error: unknown): boolean {
+    if (!error || typeof error !== "object") return false;
+    const name = (error as { name?: unknown }).name;
+    return name === "TypeMismatchError" || name === "NotFoundError";
+}
+
 async function pickDirectoryFilesFallback(): Promise<{
     sourceName: string;
     files: BrowserWorkspaceFile[];
 }> {
     return await new Promise((resolve, reject) => {
+        activeFileInputDisposer?.();
         const input = document.createElement("input") as DirectoryInputElement;
         input.type = "file";
         input.multiple = true;
@@ -154,14 +199,22 @@ async function pickDirectoryFilesFallback(): Promise<{
         input.style.display = "none";
 
         let settled = false;
+        let blurred = false;
         let focusTimer: number | null = null;
+        const supportsNativeCancel = "oncancel" in input;
         const cleanup = (): void => {
+            if (activeFileInputDisposer === cancelAsSuperseded) {
+                activeFileInputDisposer = null;
+            }
             if (focusTimer !== null) {
                 window.clearTimeout(focusTimer);
                 focusTimer = null;
             }
             input.removeEventListener?.("cancel", onCancel);
-            window.removeEventListener("focus", onFocus);
+            if (!supportsNativeCancel) {
+                window.removeEventListener("blur", onBlur);
+                window.removeEventListener("focus", onFocus);
+            }
             input.remove();
         };
         const rejectCancelled = (): void => {
@@ -170,17 +223,24 @@ async function pickDirectoryFilesFallback(): Promise<{
             cleanup();
             reject(new Error("Folder import was cancelled."));
         };
+        const cancelAsSuperseded = (): void => {
+            rejectCancelled();
+        };
         const onCancel = (): void => {
             rejectCancelled();
         };
+        const onBlur = (): void => {
+            blurred = true;
+        };
         const onFocus = (): void => {
+            if (!blurred) return;
             if (focusTimer !== null) window.clearTimeout(focusTimer);
             focusTimer = window.setTimeout(() => {
                 focusTimer = null;
                 if (!settled && (!input.files || input.files.length === 0)) {
                     rejectCancelled();
                 }
-            }, 500);
+            }, LEGACY_FILE_PICKER_FOCUS_CANCEL_DELAY_MS);
         };
 
         input.addEventListener?.("cancel", onCancel);
@@ -197,15 +257,20 @@ async function pickDirectoryFilesFallback(): Promise<{
 
                 const stats = { fileCount: 0, totalBytes: 0 };
                 const files: BrowserWorkspaceFile[] = [];
+                let firstRelevantPath = "";
                 for (const file of selected) {
                     const relativePath = file.webkitRelativePath || file.name;
+                    if (isIgnoredImportRelativePath(relativePath)) continue;
+                    if (!firstRelevantPath) firstRelevantPath = relativePath;
                     assertImportFileBudget(relativePath, file.size, stats);
                     files.push({
                         path: relativePath,
                         data: new Uint8Array(await file.arrayBuffer()),
                     });
                 }
-                const firstPath = normalizeImportPath(selected[0].webkitRelativePath || selected[0].name);
+                const firstPath = normalizeImportPath(
+                    firstRelevantPath || selected[0].webkitRelativePath || selected[0].name,
+                );
                 resolve({
                     sourceName: firstPath.split("/")[0] || "selected-folder",
                     files,
@@ -217,7 +282,11 @@ async function pickDirectoryFilesFallback(): Promise<{
         };
 
         document.body.appendChild(input);
-        window.addEventListener("focus", onFocus);
+        if (!supportsNativeCancel) {
+            window.addEventListener("blur", onBlur);
+            window.addEventListener("focus", onFocus);
+        }
+        activeFileInputDisposer = cancelAsSuperseded;
         try {
             input.click();
         } catch (error) {
@@ -243,6 +312,7 @@ export async function pickBrowserFiles(
     multiple = true,
 ): Promise<File[]> {
     return await new Promise<File[]>((resolve, reject) => {
+        activeFileInputDisposer?.();
         const input = document.createElement("input");
         input.type = "file";
         input.accept = accept;
@@ -251,14 +321,22 @@ export async function pickBrowserFiles(
         input.style.display = "none";
 
         let settled = false;
+        let blurred = false;
         let focusTimer: number | null = null;
+        const supportsNativeCancel = "oncancel" in input;
         const cleanup = (): void => {
+            if (activeFileInputDisposer === cancelAsSuperseded) {
+                activeFileInputDisposer = null;
+            }
             if (focusTimer !== null) {
                 window.clearTimeout(focusTimer);
                 focusTimer = null;
             }
             input.removeEventListener?.("cancel", onCancel);
-            window.removeEventListener("focus", onFocus);
+            if (!supportsNativeCancel) {
+                window.removeEventListener("blur", onBlur);
+                window.removeEventListener("focus", onFocus);
+            }
             input.remove();
         };
         const rejectCancelled = (): void => {
@@ -267,17 +345,24 @@ export async function pickBrowserFiles(
             cleanup();
             reject(new Error(cancelledMessage));
         };
+        const cancelAsSuperseded = (): void => {
+            rejectCancelled();
+        };
         const onCancel = (): void => {
             rejectCancelled();
         };
+        const onBlur = (): void => {
+            blurred = true;
+        };
         const onFocus = (): void => {
+            if (!blurred) return;
             if (focusTimer !== null) window.clearTimeout(focusTimer);
             focusTimer = window.setTimeout(() => {
                 focusTimer = null;
                 if (!settled && (!input.files || input.files.length === 0)) {
                     rejectCancelled();
                 }
-            }, 500);
+            }, LEGACY_FILE_PICKER_FOCUS_CANCEL_DELAY_MS);
         };
 
         input.addEventListener?.("cancel", onCancel);
@@ -294,7 +379,11 @@ export async function pickBrowserFiles(
         };
 
         document.body.appendChild(input);
-        window.addEventListener("focus", onFocus);
+        if (!supportsNativeCancel) {
+            window.addEventListener("blur", onBlur);
+            window.addEventListener("focus", onFocus);
+        }
+        activeFileInputDisposer = cancelAsSuperseded;
         try {
             input.click();
         } catch (error) {
@@ -592,10 +681,26 @@ function slashCount(value: string): number {
     return value.split("/").length - 1;
 }
 
+export function isDirectoryPickerAbortError(error: unknown): boolean {
+    return isDirectoryPickerCancelled(error);
+}
+
+export function isProjectImportCancelledError(error: unknown): boolean {
+    if (isDirectoryPickerCancelled(error)) return true;
+    if (!error || typeof error !== "object") return false;
+    const message = (error as { message?: unknown }).message;
+    return message === "ZIP import was cancelled." || message === "Folder import was cancelled.";
+}
+
 function isDirectoryPickerCancelled(error: unknown): boolean {
-    if (!(error instanceof Error) || error.name !== "AbortError") return false;
+    if (!error || typeof error !== "object") return false;
+    const name = (error as { name?: unknown }).name;
+    const message = typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : "";
+    if (name !== "AbortError") return false;
     // Chromium reports an AbortError when an embedded automation host intercepts
     // the native picker. That is an availability failure, not a user cancel, so
     // it must still reach the directory-input fallback.
-    return !error.message.includes("Intercepted by Page.setInterceptFileChooserDialog");
+    return !message.includes("Intercepted by Page.setInterceptFileChooserDialog");
 }

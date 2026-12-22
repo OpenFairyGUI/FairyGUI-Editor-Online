@@ -532,6 +532,9 @@ export function createWorkspaceImportModule(): EditorModule<FairyGuiEditorWorkbe
                     console.error(`[Workspace] project ${label} import failed`, error);
                 },
                 pickDirectory: () => workspace.pickDirectoryProject(),
+                pickDirectoryCompat: typeof workspace.pickDirectoryProjectCompat === "function"
+                    ? () => workspace.pickDirectoryProjectCompat()
+                    : undefined,
                 pickZip: () => workspace.pickZipProject(),
                 setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),
                 setStatus: (message) => chrome.setStatus(message),
