@@ -199,7 +199,10 @@ assert(resourcePreviewSource.includes("showComponent("));
 assert(resourcePreviewSource.includes("this.componentPreview?.dispose()"));
 assert(resourcePreviewSource.includes('menu.addItem("组件缩略图"'));
 assert(runtimePreview.includes("async createLibraryComponentPreview("));
-assert.equal((resourceEditorsSource.match(/addDialogBackground\(content\);/g) || []).length, 4);
+assert(
+    (resourceEditorsSource.match(/(?:addDialogBackground\(content\)|prepareFixedConfirmDialog\()/g) || []).length >= 5,
+    "Resource editor dialogs must configure fixed dialog framing and backgrounds.",
+);
 assert(resourceAuthoringControllerSource.includes('"CreateFontDialog"'));
 assert(resourceAuthoringControllerSource.includes('"CreateMovieClipDialog"'));
 assert(resourceAuthoringControllerSource.includes('textureSetMode: content.getChild("cb3")'));
@@ -207,6 +210,7 @@ assert(publishSettingsEditorSource.includes("pendingResourceAtlasModes"));
 assert(publishSettingsEditorSource.includes("prepareSetImageResourceProps"));
 assert(publishSettingsEditorSource.includes("prepareSetMovieClipResourceProps"));
 assert(resourceEditorsSource.includes("prepareSetFontResourceProps"));
+assert(resourceEditorsSource.includes("prepareSetSkeletonResourceProps"));
 for (const snippet of [
     '"properties:image"',
     '"properties:movieClip"',
@@ -278,7 +282,7 @@ assert(projectSessionModuleSource.includes("this.operationQueue = pendingProject
 assert(projectSessionModuleSource.includes("pendingProjectSessionDisposal = close.then("));
 assert(editorShellSource.includes("this.projectSession.runExclusive(() => ("));
 assert(editorShellSource.includes("this.disposed ? Promise.resolve(false) : task()"));
-assert(editorShellSource.includes("void this.workspaceLifecycle.initialize();"));
+assert(editorShellSource.includes("void this.workspaceLifecycle.initialize(readWindowUrlLaunchAssetRequest());"));
 assert(!editorShellSource.includes("initializeProjectSnapshotNow"));
 assert(editorShellSource.includes("runWorkspaceTextFileTask: async (task)"));
 assert(!editorShellSource.includes("readWorkspaceTextFile:"));
@@ -1348,7 +1352,10 @@ assert.equal(quickLanguageAudit.translated, 1);
 assert.equal(quickLanguageAudit.missing, 1);
 assert(browserLanguageFiles.formatBrowserLanguageAuditSummary(quickLanguageAudit).includes("50%"));
 
-assert(browserWorkspaceDialogSource.includes('createObject("Builder", "ConfirmDialog")'));
+assert(
+    browserWorkspaceDialogSource.includes('createObject("Builder", "ConfirmDialog")')
+    || browserWorkspaceDialogSource.includes("prepareFixedConfirmDialog("),
+);
 assert(browserWorkspaceDialogSource.includes('getItemURL("Builder", "RecentItem")'));
 assert(!browserWorkspaceDialogSource.includes('createObject("Builder", "ChoosePackageDialog")'));
 for (const label of ["浏览器工作区", "默认工作区", "[当前]", "[已隔离]", "Folder 绑定跟随当前工作区", "新建工作区…", "重新导入恢复…", "打开"]) {
@@ -2124,9 +2131,10 @@ const workspaceImportStart = projectTransferModuleSource.indexOf("export functio
 const workspaceImportEnd = projectTransferModuleSource.indexOf("export function createRuntimePublishModule", workspaceImportStart);
 const workspaceImport = projectTransferModuleSource.slice(workspaceImportStart, workspaceImportEnd);
 for (const delegated of [
-    "workspace.importWorkspace(picked, label)",
+    "workspace.importWorkspace(picked, label,",
     "workspace.pickDirectoryProject()",
     "workspace.pickZipProject()",
+    "workspace.importProjectFromUrl(",
 ]) assert(workspaceImport.includes(delegated), `Workspace import must delegate: ${delegated}`);
 for (const duplicateOwner of [
     "session.runExclusive",
@@ -2344,7 +2352,11 @@ assert(editorShellSource.includes('getChild("tbPublishDesc")'), "Unused tbPublis
 assert(projectTransferModuleSource.includes('toolbarButton.tooltips = "导出工作区 ZIP"'), "tbSaveAll tooltip must reflect workspace ZIP export.");
 assert(editorUiExtensions.includes('setExtension("ui://Basic/ListItemInput", EditorListItemInput)'), "ListItemInput extension must be registered.");
 assert(editorUiExtensions.includes('setExtension("ui://Basic/ListItemInputCenter", EditorListItemInput)'), "ListItemInputCenter extension must be registered.");
-assert(componentInstanceEditorSource.includes("openBrowserColorPicker("), "Component instance titleColor must wire browser color picker.");
+assert(
+    componentInstanceEditorSource.includes("openBrowserColorPicker(")
+    || componentInstanceEditorSource.includes("bindColorInputWithPreset("),
+    "Component instance titleColor must wire browser color picker.",
+);
 assert(textGraphPropertyEditorSource.includes('getController("verticesEditing")'), "GraphPropsPanel must activate verticesEditing for polygon shapes.");
 assert(readSource("src/editor/dialogs/RelationGearEditors.ts").includes("showTimelinePathEditor("), "Gear custom ease must wire visual curve editor.");
 assert(controllerEditorsSource.includes("prepareRemoveController("), "ControllerEditDialog must wire deleteController action.");
@@ -2480,6 +2492,11 @@ assert(projectSettingsEditorSource.includes("const stringsLifecycle = bindModalD
 assert(browserPluginDialogSource.includes("browserPluginStatusBox"), "BrowserPluginDialog must place status/empty description above footer action buttons.");
 assert(resourceHealthDialogSource.includes("syncEntryCheckboxes"), "ResourceHealthDialog must clip long row titles before right checkbox and sync checkbox selection.");
 assert(inspectorInlinePanelsSource.includes("openNativeRelationTypePopup("), "Inline RelationPropsPanel must open native RelationTypePopup directly without wrapping in a modal ConfirmDialog.");
+assert(inspectorInlinePanelsSource.includes("openNativeListLayoutPropsPopup("), "Inline ListPropsPanel layoutEdit must open native ListLayoutPropsPanel popup.");
+assert(inspectorInlinePanelsSource.includes("openNativeTreeSettingsPopup("), "Inline ListPropsPanel treeOption must open native TreeSettingsPanel popup.");
+assert(inspectorInlinePanelsSource.includes("openNativeInputPropsPopup("), "Inline LabelPropsPanel inputEdit must open native InputPropsPanel popup.");
+assert(inspectorInlinePanelsSource.includes("openNativeFilterPropsPopup("), "Inline EffectPropsPanel filterEdit must open native FilterPropsPanel popup.");
+assert(inspectorInlinePanelsSource.includes("openNativeGearSettingsPopup("), "Inline GearPropsPanel gearSettings must open native GearSettingsPanel popup.");
 assert(inspectorInlinePanelsSource.includes("openNativeMarginPropsPopup("), "Inline ComPropsPanel and ListPropsPanel must open native MarginPropsPanel popup with margin and clipSoftness.");
 assert(inspectorInlinePanelsSource.includes("openNativeScrollPropsPopup("), "Inline ComPropsPanel and ListPropsPanel must open native ScrollPropsPanel popup when overflow is scroll.");
 assert(inspectorInlinePanelsSource.includes("buildSelectObjectPanel("), "Inline inspector must provide native Builder/SelectObjectPanel for object picking.");

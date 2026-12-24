@@ -29,6 +29,7 @@ import { EditorProjectExplorer, PROJECT_EXPLORER_SERVICE } from "./ProjectExplor
 import { EditorResourceAuthoring, RESOURCE_AUTHORING_SERVICE } from "./ResourceAuthoringModule";
 import {
     EditorWorkspaceLifecycle,
+    formatRemoteImportProgress,
     recordWorkspaceLifecycleDebug,
     WORKSPACE_LIFECYCLE_SERVICE,
 } from "./WorkspaceLifecycleModule";
@@ -522,8 +523,10 @@ export function createWorkspaceImportModule(): EditorModule<FairyGuiEditorWorkbe
                 chrome.requestLayout();
             };
             const dialog = new ProjectImportDialog(chrome.mainView, {
-                applyImport: (picked, label) => {
-                    inFlight = workspace.importWorkspace(picked, label);
+                applyImport: (picked, label, options) => {
+                    inFlight = workspace.importWorkspace(picked, label, {
+                        createNewWorkspace: options?.createNewWorkspace,
+                    });
                     return inFlight;
                 },
                 onError: (label, error) => {
@@ -536,6 +539,12 @@ export function createWorkspaceImportModule(): EditorModule<FairyGuiEditorWorkbe
                     ? () => workspace.pickDirectoryProjectCompat()
                     : undefined,
                 pickZip: () => workspace.pickZipProject(),
+                pickUrl: typeof workspace.importProjectFromUrl === "function"
+                    ? (rawUrl, options) => workspace.importProjectFromUrl(rawUrl, {
+                        signal: options.signal,
+                        onProgress: (progress) => options.onProgress(formatRemoteImportProgress(progress)),
+                    })
+                    : undefined,
                 setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),
                 setStatus: (message) => chrome.setStatus(message),
                 showWorkspace,

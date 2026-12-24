@@ -19,9 +19,14 @@ type DirectoryInputElement = HTMLInputElement & {
 
 type BrowserDirectoryFile = File & { webkitRelativePath: string };
 
-interface ProjectImportCandidate {
+export interface ProjectImportCandidate {
     source: BrowserWorkspaceImport["source"];
     sourceName: string;
+    sourceUrl?: string;
+    remoteFormat?: BrowserWorkspaceImport["remoteFormat"];
+    projectKey?: string;
+    missingExternalPackageIds?: string[];
+    manifestPackages?: BrowserWorkspaceImport["manifestPackages"];
     files: BrowserWorkspaceFile[];
     directoryHandle?: FileSystemDirectoryHandle;
 }
@@ -48,7 +53,7 @@ export class BrowserProjectImport {
             if (directory) {
                 const stats = { fileCount: 0, totalBytes: 0 };
                 const files = await this.readDirectoryFiles(directory, ".", 0, stats);
-                return this.createImportResult({
+                return createProjectImportResult({
                     source: "directory",
                     sourceName: directory.name || "selected-folder",
                     files,
@@ -62,7 +67,7 @@ export class BrowserProjectImport {
 
     async pickDirectoryProjectCompat(): Promise<BrowserProjectImportResult> {
         const fallback = await pickDirectoryFilesFallback();
-        return this.createImportResult({
+        return createProjectImportResult({
             source: "directory",
             sourceName: fallback.sourceName,
             files: fallback.files,
@@ -72,7 +77,7 @@ export class BrowserProjectImport {
     async pickZipProject(): Promise<BrowserProjectImportResult> {
         const file = await pickZipFile();
         const files = await readZipProjectFiles(file);
-        return this.createImportResult({
+        return createProjectImportResult({
             source: "zip",
             sourceName: file.name || "selected-project.zip",
             files,
@@ -122,36 +127,45 @@ export class BrowserProjectImport {
         }
         return files;
     }
+}
 
-    private createImportResult(candidate: ProjectImportCandidate): BrowserProjectImportResult {
-        const normalizedFiles = candidate.files
-            .map((file) => ({ path: normalizeImportPath(file.path), data: file.data }))
-            .filter((file) => file.path !== "." && !file.path.startsWith("__MACOSX/"));
-        const fairyPath = findFairyProjectPath(normalizedFiles);
-        const projectRoot = dirnameImportPath(fairyPath);
-        const importedFiles = normalizedFiles
-            .filter((file) => projectRoot === "." || file.path === projectRoot || file.path.startsWith(`${projectRoot}/`))
-            .map((file) => ({
-                path: projectRoot === "." ? file.path : file.path.slice(projectRoot.length + 1),
-                data: file.data,
-            }))
-            .filter((file) => file.path && file.path !== ".");
-        const importedFairyPath = projectRoot === "." ? fairyPath : fairyPath.slice(projectRoot.length + 1);
-        const totalBytes = importedFiles.reduce((total, file) => total + file.data.byteLength, 0);
+export function createProjectImportResult(candidate: ProjectImportCandidate): BrowserProjectImportResult {
+    const normalizedFiles = candidate.files
+        .map((file) => ({ path: normalizeImportPath(file.path), data: file.data }))
+        .filter((file) => file.path !== "." && !file.path.startsWith("__MACOSX/"));
+    const fairyPath = findFairyProjectPath(normalizedFiles);
+    const projectRoot = dirnameImportPath(fairyPath);
+    const importedFiles = normalizedFiles
+        .filter((file) => projectRoot === "." || file.path === projectRoot || file.path.startsWith(`${projectRoot}/`))
+        .map((file) => ({
+            path: projectRoot === "." ? file.path : file.path.slice(projectRoot.length + 1),
+            data: file.data,
+        }))
+        .filter((file) => file.path && file.path !== ".");
+    const importedFairyPath = projectRoot === "." ? fairyPath : fairyPath.slice(projectRoot.length + 1);
+    const totalBytes = importedFiles.reduce((total, file) => total + file.data.byteLength, 0);
 
-        return {
-            files: importedFiles,
-            imported: {
-                source: candidate.source,
-                sourceName: candidate.sourceName,
-                projectRoot,
-                fairyPath: importedFairyPath,
-                fileCount: importedFiles.length,
-                totalBytes,
-            },
-            directoryHandle: candidate.directoryHandle,
-        };
-    }
+    return {
+        files: importedFiles,
+        imported: {
+            source: candidate.source,
+            sourceName: candidate.sourceName,
+            ...(candidate.sourceUrl ? { sourceUrl: candidate.sourceUrl } : {}),
+            ...(candidate.remoteFormat ? { remoteFormat: candidate.remoteFormat } : {}),
+            ...(candidate.projectKey ? { projectKey: candidate.projectKey } : {}),
+            ...(candidate.missingExternalPackageIds?.length
+                ? { missingExternalPackageIds: [...candidate.missingExternalPackageIds] }
+                : {}),
+            ...(candidate.manifestPackages?.length
+                ? { manifestPackages: candidate.manifestPackages.map((pkg) => ({ ...pkg })) }
+                : {}),
+            projectRoot,
+            fairyPath: importedFairyPath,
+            fileCount: importedFiles.length,
+            totalBytes,
+        },
+        directoryHandle: candidate.directoryHandle,
+    };
 }
 
 const LEGACY_FILE_PICKER_FOCUS_CANCEL_DELAY_MS = 1500;
@@ -170,7 +184,7 @@ const IGNORED_IMPORT_FILE_NAMES = new Set([
 ]);
 let activeFileInputDisposer: (() => void) | null = null;
 
-function isIgnoredImportRelativePath(relativePath: string): boolean {
+export function isIgnoredImportRelativePath(relativePath: string): boolean {
     const normalized = normalizeImportPath(relativePath);
     if (normalized === ".") return false;
     const segments = normalized.split("/");
@@ -407,6 +421,13 @@ export async function readZipProjectFiles(file: File): Promise<BrowserWorkspaceF
         throw new Error(`ZIP archive exceeds the ${ZIP_MAX_ARCHIVE_BYTES / 1024 / 1024} MB limit.`);
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
+    return readZipProjectBytes(bytes);
+}
+
+export function readZipProjectBytes(bytes: Uint8Array): BrowserWorkspaceFile[] {
+    if (bytes.byteLength > ZIP_MAX_ARCHIVE_BYTES) {
+        throw new Error(`ZIP archive exceeds the ${ZIP_MAX_ARCHIVE_BYTES / 1024 / 1024} MB limit.`);
+    }
     const entries = readZipEntries(bytes);
     const files: BrowserWorkspaceFile[] = [];
     for (const entry of entries) {
@@ -420,10 +441,14 @@ export async function readZipProjectFiles(file: File): Promise<BrowserWorkspaceF
     return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-const ZIP_MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
-const ZIP_MAX_ENTRY_COUNT = 10_000;
-const ZIP_MAX_ENTRY_BYTES = 64 * 1024 * 1024;
-const ZIP_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+export const PROJECT_IMPORT_MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
+export const PROJECT_IMPORT_MAX_ENTRY_COUNT = 10_000;
+export const PROJECT_IMPORT_MAX_ENTRY_BYTES = 64 * 1024 * 1024;
+export const PROJECT_IMPORT_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+const ZIP_MAX_ARCHIVE_BYTES = PROJECT_IMPORT_MAX_ARCHIVE_BYTES;
+const ZIP_MAX_ENTRY_COUNT = PROJECT_IMPORT_MAX_ENTRY_COUNT;
+const ZIP_MAX_ENTRY_BYTES = PROJECT_IMPORT_MAX_ENTRY_BYTES;
+const ZIP_MAX_TOTAL_BYTES = PROJECT_IMPORT_MAX_TOTAL_BYTES;
 const ZIP_INFLATE_LARGE_CHUNK_BYTES = 4 * 1024;
 const FOLDER_MAX_DEPTH = 32;
 
@@ -688,8 +713,12 @@ export function isDirectoryPickerAbortError(error: unknown): boolean {
 export function isProjectImportCancelledError(error: unknown): boolean {
     if (isDirectoryPickerCancelled(error)) return true;
     if (!error || typeof error !== "object") return false;
+    const code = (error as { code?: unknown }).code;
+    if (code === "cancelled") return true;
     const message = (error as { message?: unknown }).message;
-    return message === "ZIP import was cancelled." || message === "Folder import was cancelled.";
+    return message === "ZIP import was cancelled."
+        || message === "Folder import was cancelled."
+        || message === "URL import was cancelled.";
 }
 
 function isDirectoryPickerCancelled(error: unknown): boolean {

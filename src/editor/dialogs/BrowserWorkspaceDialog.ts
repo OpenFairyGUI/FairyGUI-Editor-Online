@@ -6,10 +6,16 @@ import type {
     BrowserStorageQuotaSummary,
     WorkspaceIssueGuidance,
 } from "../services/BrowserWorkspaceDiagnostics";
+import type {
+    WorkspaceRemoteImportConfirmRequest,
+    WorkspaceRemoteImportProgressHandle,
+} from "../modules/WorkspaceLifecycleModule";
 import {
+    addDialogBackground,
     addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
+    prepareFixedConfirmDialog,
     setActionEnabled,
     setOverflowText,
 } from "../ui/EditorFormControls";
@@ -52,13 +58,8 @@ export function showWorkspaceIssueGuidanceDialog(
     const detailHeight = expandedDetail ? 104 : 46;
     const contentHeight = expandedDetail ? 394 : 336;
     const buttonY = contentHeight - 46;
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(580, contentHeight);
+    const content = prepareFixedConfirmDialog(guidance.title, 580, contentHeight);
     dialog.contentPane = content;
-    content.getChild("frame").asLabel.title = guidance.title;
-    content.getChild("n1").visible = false;
-    content.getChild("n2").visible = false;
-    content.getChild("n3").visible = false;
 
     const summary = addInspectorLine(content, "workspaceGuidanceSummary", guidance.summary, 16, 34, 548, "#f0c36d");
     summary.singleLine = false;
@@ -140,13 +141,8 @@ export function showBrowserWorkspaceDialog(context: BrowserWorkspaceDialogContex
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "browserWorkspaceSelectorDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(655, 540);
+    const content = prepareFixedConfirmDialog("浏览器工作区", 655, 540);
     dialog.contentPane = content;
-    content.getChild("frame").asLabel.title = "浏览器工作区";
-    content.getChild("n1").visible = false;
-    content.getChild("n2").visible = false;
-    content.getChild("n3").visible = false;
     addInspectorLine(content, "workspaceDescription", "工作区隔离保存浏览器内项目文件、标签页和布局。", 14, 32, 625, "#bdbdbd");
     addInspectorLine(content, "workspaceBoundary", "Folder 绑定跟随当前工作区；关闭工作区不会删除文件或最近记录。", 14, 52, 625, "#878787");
     const listBackground = new fgui.GGraph();
@@ -207,6 +203,7 @@ export function showBrowserWorkspaceDialog(context: BrowserWorkspaceDialogContex
             item.tooltips = [
                 `工作区 ID：${entry.id}`,
                 path.text,
+                entry.remoteSource?.url ? `远程来源：${entry.remoteSource.url}` : "",
                 reason ? `隔离原因：${reason}` : "",
             ].filter(Boolean).join("\n");
             if (entry.id === selectedId) list.selectedIndex = list.numChildren - 1;
@@ -306,4 +303,187 @@ export function showBrowserWorkspaceDialog(context: BrowserWorkspaceDialogContex
             }
         }).catch(() => undefined);
     }
+}
+
+export interface RemoteAssetConfirmDialogContext {
+    getActiveDialog(): fgui.Window | null;
+    setActiveDialog(dialog: fgui.Window | null): void;
+    setDebugAttribute(name: string, value: string): void;
+    setStatus(message: string): void;
+    eventOwner: object;
+}
+
+export function showRemoteAssetConfirmDialog(
+    context: RemoteAssetConfirmDialogContext,
+    request: WorkspaceRemoteImportConfirmRequest,
+): Promise<boolean> {
+    context.getActiveDialog()?.dispose();
+    return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (confirmed: boolean): void => {
+            if (settled) return;
+            settled = true;
+            context.setDebugAttribute(
+                "data-fairy-editor-remote-confirm-dialog",
+                confirmed ? "confirmed" : "cancelled",
+            );
+            resolve(confirmed);
+        };
+
+        const dialog = new fgui.Window();
+        dialog.modal = true;
+        dialog.name = "remoteAssetConfirmDialog";
+        const rootWidth = fgui.GRoot.inst?.width || 580;
+        const dialogWidth = Math.min(580, Math.max(460, Math.floor(rootWidth - 32)));
+        const dialogHeight = 304;
+        const contentInnerWidth = dialogWidth - 32;
+        const boxWidth = dialogWidth - 28;
+        const boxInnerWidth = boxWidth - 16;
+
+        const content = prepareFixedConfirmDialog("确认从外部 URL 导入工程", dialogWidth, dialogHeight);
+        dialog.contentPane = content;
+
+        const actionHint = request.existingWorkspace
+            ? `确认后将重新拉取并覆盖已关联的远程工作区“${request.existingWorkspace.name}”。`
+            : "确认后将新建独立浏览器工作区导入，不会覆盖当前工作区。";
+        const summary = new fgui.GTextField();
+        summary.name = "remoteConfirmSummary";
+        summary.fontSize = 12;
+        summary.color = "#f0c36d";
+        if (typeof fgui.AutoSizeType?.None === "number") {
+            summary.autoSize = fgui.AutoSizeType.None;
+        }
+        summary.singleLine = false;
+        summary.setXY(16, 34);
+        summary.setSize(contentInnerWidth, 42);
+        summary.text = `检测到跨源外部工程链接。仅在您确认后才会发起网络请求。${actionHint}`;
+        content.addChild(summary);
+
+        const infoBox = new fgui.GGraph();
+        infoBox.name = "remoteConfirmInfoBackground";
+        infoBox.setXY(14, 82);
+        infoBox.setSize(boxWidth, 146);
+        infoBox.drawRect(1, "#292828", "#383838");
+        content.addChild(infoBox);
+
+        const addFixedSingleLine = (name: string, text: string, y: number, color: string): fgui.GTextField => {
+            const line = new fgui.GTextField();
+            line.name = name;
+            line.fontSize = 12;
+            line.color = color;
+            if (typeof fgui.AutoSizeType?.None === "number") {
+                line.autoSize = fgui.AutoSizeType.None;
+            }
+            line.singleLine = true;
+            line.setXY(22, y);
+            line.setSize(boxInnerWidth, 20);
+            setOverflowText(line, text);
+            content.addChild(line);
+            return line;
+        };
+
+        addFixedSingleLine("remoteConfirmOrigin", `来源域名：${request.resolved.origin}`, 92, "#ffffff");
+        addFixedSingleLine("remoteConfirmPath", `资源路径：${request.resolved.pathname}`, 118, "#dcdcdc");
+        addFixedSingleLine("remoteConfirmUrl", `完整链接：${request.resolved.normalizedUrl}`, 144, "#999999");
+
+        const extraDetails: string[] = [];
+        if (request.launch.format) extraDetails.push(`格式：${request.launch.format}`);
+        if (request.launch.pkg) extraDetails.push(`目标包：${request.launch.pkg}`);
+        if (request.launch.com) extraDetails.push(`目标组件：${request.launch.com}`);
+        const extraText = extraDetails.length > 0
+            ? extraDetails.join(" · ")
+            : "自动识别工程 .zip / manifest.json / 单包 .fairypackage";
+        addFixedSingleLine("remoteConfirmExtra", extraText, 170, "#8ccf7e");
+        addFixedSingleLine(
+            "remoteConfirmNote",
+            "仅接受 HTTPS/同源资产；导入后仍会执行 OpenFairyGUI UAM 校验。",
+            196,
+            "#878787",
+        );
+
+        const lifecycle = bindModalDialogLifecycle(dialog, {
+            eventOwner: context.eventOwner,
+            getActiveDialog: context.getActiveDialog,
+            setActiveDialog: context.setActiveDialog,
+            onDispose: () => finish(false),
+        });
+
+        const buttonY = dialogHeight - 48;
+        const cancelBtn = createInspectorButton(
+            content,
+            "confirmRemoteAssetImportCancel",
+            "取消",
+            dialogWidth - 94,
+            buttonY,
+            80,
+        );
+        const confirmBtn = createInspectorButton(
+            content,
+            "confirmRemoteAssetImportOk",
+            "确认导入",
+            dialogWidth - 194,
+            buttonY,
+            92,
+        );
+        confirmBtn.onClick(context.eventOwner, () => {
+            finish(true);
+            lifecycle.close();
+        });
+        cancelBtn.onClick(context.eventOwner, () => {
+            finish(false);
+            lifecycle.close();
+        });
+
+        context.setActiveDialog(dialog);
+        dialog.show();
+        dialog.centerOn(fgui.GRoot.inst, true);
+        context.setDebugAttribute("data-fairy-editor-remote-confirm-dialog", "open");
+        context.setStatus(`等待确认从外部来源 ${request.resolved.origin} 导入工程…`);
+    });
+}
+
+export function showRemoteAssetProgressDialog(request: {
+    title: string;
+    detail: string;
+    onCancel: () => void;
+    eventOwner?: object;
+}): WorkspaceRemoteImportProgressHandle {
+    const waitingDialog = new fgui.Window();
+    waitingDialog.modal = true;
+    waitingDialog.name = "remoteAssetImportWaitingDialog";
+    const waitingContent = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom;
+    addDialogBackground(waitingContent, "#2b2b2b");
+    waitingDialog.contentPane = waitingContent;
+    const titleField = waitingContent.getChild("title")?.asTextField;
+    if (titleField) {
+        titleField.fontSize = 13;
+        setOverflowText(titleField, request.detail || request.title);
+    }
+    const cancelButton = waitingContent.getChild("cancel")?.asButton;
+    const owner = request.eventOwner || waitingDialog;
+    let closed = false;
+    if (cancelButton) {
+        cancelButton.visible = true;
+        cancelButton.tooltips = "取消远程工程拉取";
+        cancelButton.onClick(owner, () => {
+            if (closed) return;
+            cancelButton.grayed = true;
+            cancelButton.touchable = false;
+            if (titleField) setOverflowText(titleField, "正在取消远程工程拉取…");
+            request.onCancel();
+        });
+    }
+    waitingDialog.show();
+    waitingDialog.centerOn(fgui.GRoot.inst, true);
+    return {
+        update(detail: string): void {
+            if (closed || !titleField) return;
+            setOverflowText(titleField, detail || request.title);
+        },
+        close(): void {
+            if (closed) return;
+            closed = true;
+            waitingDialog.dispose();
+        },
+    };
 }

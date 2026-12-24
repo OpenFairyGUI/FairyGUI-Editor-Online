@@ -17,9 +17,15 @@ import {
 } from "./commands/HighRiskAuthoringTransactions";
 import {
     showBrowserWorkspaceDialog as openBrowserWorkspaceDialog,
+    showRemoteAssetConfirmDialog,
+    showRemoteAssetProgressDialog,
     showWorkspaceIssueGuidanceDialog,
 } from "./dialogs/BrowserWorkspaceDialog";
 import { readBrowserWorkspaceQuarantine } from "./runtime/BrowserWorkspaceRegistry";
+import {
+    readWindowUrlLaunchAssetRequest,
+    resolveDeepLinkTarget,
+} from "./runtime/UrlLaunchParams";
 import { inspectBrowserStorageQuota } from "./services/BrowserWorkspaceDiagnostics";
 import type { ExportedControllerDefinition } from "./dialogs/ComponentInstancePropertyEditors";
 import {
@@ -111,6 +117,7 @@ import {
     openBrowserColorPicker,
     setActionEnabled as setEditorFormActionEnabled,
 } from "./ui/EditorFormControls";
+import { clampContextMenuToRoot } from "./ui/EditorCascadingPopupMenu";
 import { EDITOR_NUMERIC_COMMIT_EVENT } from "./runtime/DesktopNumericStep";
 import type {
     EditorConsoleItem,
@@ -571,6 +578,51 @@ export class EditorShell {
                 retryConnect: () => void this.workspaceLifecycle.initialize(),
                 eventOwner: this,
             }, guidance),
+            applyDeepLinkTarget: (target) => {
+                const resolved = resolveDeepLinkTarget(this.projectSession.snapshot, target);
+                if (resolved.packageId) {
+                    this.libraryPackageId = resolved.packageId;
+                    this.applyLibrarySelection({ kind: "package", packageId: resolved.packageId });
+                }
+                if (resolved.packageId && resolved.componentId) {
+                    this.activateDocumentTab({
+                        packageId: resolved.packageId,
+                        componentId: resolved.componentId,
+                    });
+                    this.setDebugAttribute(
+                        "data-fairy-editor-deeplink-target",
+                        `${resolved.packageId}/${resolved.componentId}`,
+                    );
+                    return {
+                        matched: true,
+                        summary: `已定位到组件：${resolved.packageName || resolved.packageId}/${resolved.componentName || resolved.componentId}。`,
+                    };
+                }
+                if (resolved.packageId) {
+                    this.setDebugAttribute("data-fairy-editor-deeplink-target", resolved.packageId);
+                    return {
+                        matched: !resolved.warning,
+                        warning: resolved.warning,
+                        summary: `已定位到包：${resolved.packageName || resolved.packageId}。`,
+                    };
+                }
+                this.setDebugAttribute("data-fairy-editor-deeplink-target", "unmatched");
+                return {
+                    matched: false,
+                    warning: resolved.warning,
+                };
+            },
+            confirmRemoteAssetImport: (request) => showRemoteAssetConfirmDialog({
+                getActiveDialog: () => this.authoringJsonDialog,
+                setActiveDialog: (dialog) => { this.authoringJsonDialog = dialog; },
+                setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
+                setStatus: (message) => this.setStatus(message),
+                eventOwner: this,
+            }, request),
+            showRemoteImportProgress: (request) => showRemoteAssetProgressDialog({
+                ...request,
+                eventOwner: this,
+            }),
         });
         this.restoreEditorPreferences();
         this.restoreDesktopLayoutState();
@@ -582,7 +634,7 @@ export class EditorShell {
         this.configureToolbarCapabilities();
         setEditorResourceUrlResolver((url) => this.describeResourceUrl(url));
         this.layout();
-        void this.workspaceLifecycle.initialize();
+        void this.workspaceLifecycle.initialize(readWindowUrlLaunchAssetRequest());
 
         Laya.stage.on(Laya.Event.RESIZE, this, this.onStageResize);
         Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
@@ -1142,6 +1194,7 @@ export class EditorShell {
             selectedPackage ? selectedPackage.name : "",
             selectedComponent,
             this.selectedDisplayNodeIds,
+            selectedPackage ? selectedPackage.id : "",
         );
     }
 
@@ -1327,6 +1380,9 @@ export class EditorShell {
                     if (resource?.type === "ImageResource") this.authoringDialogs.showImageEditor();
                     else if (resource?.type === "MovieClipResource") this.authoringDialogs.showMovieClipEditor();
                     else if (resource?.type === "FontResource") this.authoringDialogs.showFontEditor();
+                    else if (resource?.type === "SpineResource" || resource?.type === "DragonBonesResource") {
+                        this.authoringDialogs.showSkeletonEditor();
+                    }
                 }
                 return;
             }
@@ -1339,7 +1395,9 @@ export class EditorShell {
             case "properties:loader": this.authoringDialogs.showLoaderProperties(); return;
             case "properties:loader3d": this.authoringDialogs.showLoader3DProperties(); return;
             case "properties:list": this.authoringDialogs.showListProperties(); return;
+            case "properties:listItems": this.authoringDialogs.showListItems(); return;
             case "properties:componentInstance": this.authoringDialogs.showComponentInstanceProperties(); return;
+            case "properties:componentComboItems": this.authoringDialogs.showComponentInstanceComboItems(); return;
             case "properties:componentCustomValues": this.authoringDialogs.showComponentCustomPropertyValues(); return;
             case "component:properties": this.authoringDialogs.showComponentProperties(); return;
             case "component:extension": this.authoringDialogs.showComponentExtensionProperties(); return;
@@ -1385,6 +1443,11 @@ export class EditorShell {
         }
 
         if (this.disposed) return false;
+        if (commandResult.result.ok && commandResult.result.noop) {
+            this.populateInspectorFromSnapshot();
+            this.setStatus(`${summary}（属性未变化，已忽略）。`);
+            return true;
+        }
         if (commandResult.result.ok && commandResult.snapshot) {
             projection = this.renderLiveProjectSnapshot(commandResult.snapshot, commandResult.operations);
         }
@@ -1542,6 +1605,11 @@ export class EditorShell {
             this.setStatus(`Operation failed: ${result.error?.code || "unknown_error"}.`, "error");
             this.populateInspectorFromSnapshot();
             return false;
+        }
+        if (result.noop) {
+            this.populateInspectorFromSnapshot();
+            this.setStatus(`${summary}（内容未变化，已忽略）。`);
+            return true;
         }
 
         if (snapshot) {
@@ -2425,13 +2493,17 @@ export class EditorShell {
 
     private showActionMenu(menu: fgui.PopupMenu, anchor: fgui.GObject | null, name: string, status: string): void {
         this.activeMenuAnchor = anchor;
-        menu.contentPane.setSize(248, menu.contentPane.height);
+        const targetWidth = Math.max(248, Math.ceil(menu.contentPane.width));
+        menu.contentPane.setSize(targetWidth, menu.contentPane.height);
         menu.contentPane.off(Laya.Event.UNDISPLAY, this, this.onActionMenuClosed);
         menu.contentPane.on(Laya.Event.UNDISPLAY, this, this.onActionMenuClosed);
         this.setDebugAttribute("data-fairy-editor-menu", name);
         this.setDebugAttribute("data-fairy-editor-file-menu", name === "file" ? "open" : "closed");
         this.setTransientStatus(status);
         menu.show(anchor || undefined);
+        if (!anchor) {
+            clampContextMenuToRoot(menu);
+        }
     }
 
     private onActionMenuClosed(): void {
@@ -3027,6 +3099,8 @@ export class EditorShell {
             this.authoringDialogs.showMovieClipEditor();
         } else if (resource.type === "FontResource") {
             this.authoringDialogs.showFontEditor();
+        } else if (resource.type === "SpineResource" || resource.type === "DragonBonesResource") {
+            this.authoringDialogs.showSkeletonEditor();
         } else {
             this.resourcePreview.openWithBrowser(data.packageId, resource);
         }
@@ -3208,6 +3282,16 @@ export class EditorShell {
         this.setDebugAttribute("data-fairy-editor-runtime-package-status", result.status);
         this.setDebugAttribute("data-fairy-editor-runtime-package-source", result.source || "");
         this.setDebugAttribute("data-fairy-editor-runtime-package-message", result.message);
+        if (result.source === "live_preview") {
+            this.setDebugAttribute(
+                "data-fairy-editor-live-preview",
+                result.ok ? `ok:${result.packageCount ?? 1}:${result.durationMs ?? 0}` : `failed:${result.message}`,
+            );
+            this.setDebugAttribute(
+                "data-fairy-editor-preview-runtime-status",
+                result.ok ? "live-preview" : "publish-required",
+            );
+        }
         if (!result.ok) {
             const selectedPackage = this.getSelectedPackage();
             const selectedComponent = this.getSelectedComponent();
@@ -3216,11 +3300,20 @@ export class EditorShell {
                     `${selectedPackage.name}/${selectedComponent.name} 运行时预览异常：${result.message}`;
             }
         }
-        this.setStatus(
-            result.ok
-                ? `已加载运行时预览包：${result.packageName}。`
-                : `运行时预览包加载未就绪（${result.packageName}）：${result.message}`,
-        );
+        const missingExternalPkgs = typeof document !== "undefined"
+            ? (document.body?.getAttribute("data-fairy-editor-workspace-missing-external-pkgs") || "").trim()
+            : "";
+        const baseStatus = result.ok
+            ? (result.source === "live_preview" ? result.message : `已加载运行时预览包：${result.packageName}。`)
+            : `运行时预览包加载未就绪（${result.packageName}）：${result.message}`;
+        if (missingExternalPkgs) {
+            this.setStatus(
+                `${baseStatus} 提示：当前单包引用了未包含的外部包 ID：${missingExternalPkgs}。`,
+                "warning",
+            );
+            return;
+        }
+        this.setStatus(baseStatus);
     }
 
     private setStatus(message: string, consoleLevel: DesktopConsoleLevel = "info"): void {

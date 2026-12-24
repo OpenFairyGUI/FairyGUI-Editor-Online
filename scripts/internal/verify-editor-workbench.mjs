@@ -275,9 +275,10 @@ assert(projectTransferModuleSource.includes('["resource:exportFairyPackageResour
 assert(projectTransferModuleSource.includes("context.onDeactivate(() => transfer.dispose())"));
 assert(projectTransferModuleSource.includes("publishRuntimeBundle(snapshot"));
 assert(projectTransferModuleSource.includes("new ProjectImportDialog("));
-assert(projectTransferModuleSource.includes("workspace.importWorkspace(picked, label)"));
+assert(projectTransferModuleSource.includes("workspace.importWorkspace(picked, label,"));
 assert(projectTransferModuleSource.includes("pickDirectory: () => workspace.pickDirectoryProject()"));
 assert(projectTransferModuleSource.includes("pickZip: () => workspace.pickZipProject()"));
+assert(projectTransferModuleSource.includes("workspace.importProjectFromUrl(rawUrl"));
 assert(projectTransferModuleSource.includes("workspace.invalidateRuntime(true)"));
 assert(projectTransferModuleSource.includes('["toolbar:exportWorkspace"]'));
 assert(projectTransferModuleSource.includes("await inFlight"));
@@ -494,7 +495,8 @@ try {
     await trimmedWorkbench.attach(resourceHealthModule.createResourceHealthModule());
     await trimmedWorkbench.attach(browserPluginsModule.createBrowserPluginsModule());
     await trimmedWorkbench.attach(transferModules.createFairyPackageExportModule());
-    assert.equal(toolMenuContributions.size, 2);
+    assert.equal(toolMenuContributions.size, 3);
+    assert.equal(toolMenuContributions.has("fairygui.craft-lint"), true);
     assert.equal(toolMenuProviders.size, 1);
     assert.equal(mockChrome.hasAction("resource:exportFairyPackage"), true);
     assert.equal(debugAttributes.get("data-fairy-editor-plugin-host"), "ready");

@@ -90,7 +90,17 @@ export type BrowserWorkspaceLifecycleMode =
     | "workspace_export_manifest"
     | "workspace_export_zip"
     | "workspace_import_directory"
-    | "workspace_import_zip";
+    | "workspace_import_zip"
+    | "workspace_import_url";
+
+export type BrowserRemoteProjectFormat = "zip" | "manifest" | "fairypackage";
+
+export interface BrowserWorkspaceRemoteSource {
+    key: string;
+    url: string;
+    format?: BrowserRemoteProjectFormat;
+    importedAt: string;
+}
 
 export interface BrowserWorkspaceExport {
     format: "manifest" | "zip";
@@ -124,9 +134,22 @@ export interface DirectoryWritebackConflict {
     kind: "changed" | "missing" | "created";
 }
 
+export interface BrowserWorkspaceManifestPackageSummary {
+    id: string;
+    name: string;
+    publishName?: string;
+    componentCount: number;
+    resourceCount: number;
+}
+
 export interface BrowserWorkspaceImport {
-    source: "directory" | "zip";
+    source: "directory" | "zip" | "url";
     sourceName: string;
+    sourceUrl?: string;
+    remoteFormat?: BrowserRemoteProjectFormat;
+    projectKey?: string;
+    missingExternalPackageIds?: string[];
+    manifestPackages?: BrowserWorkspaceManifestPackageSummary[];
     projectRoot: string;
     fairyPath: string;
     fileCount: number;

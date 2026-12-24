@@ -12,6 +12,11 @@ import {
 const REQUIRED_VERSIONED_RUNTIME_ASSETS = [
 	'laya/laya.core.js',
 	'laya/laya.webgl_2D.js',
+	'laya/laya.spine.js',
+	'laya/spine-core-3.8.js',
+	'laya/spine-core-4.0.js',
+	'laya/spine-core-4.1.js',
+	'laya/spine-core-4.2.js',
 	'fairygui/fairygui.js',
 	'fairygui/rawinflate.min.js',
 	'resources/ui/Basic.fui',
@@ -141,10 +146,15 @@ const backendModule = await importFile(backendBundlePath);
 for (const exportName of [
 	'BackendRuntime',
 	'createBackendStorageFileSystem',
+	'compileBackendSessionComponentPreview',
+	'createBackendHostController',
 	'ProjectReader',
 	'liftDocumentToUamProject',
+	'parseProjectManifest',
+	'validateProjectManifest',
 	'applyUamTransaction',
 	'applyUamTransactionAsync',
+	'lintUamProject',
 	'publishBrowser',
 ]) {
 	assert.equal(
@@ -193,6 +203,12 @@ const runtimeLoaderSource = readFileSync('src/editor/runtime/AuthoringRuntimePac
 assert(
 	runtimeLoaderSource.includes('withRuntimeAssetVersion'),
 	'AuthoringRuntimePackageLoader.ts must append runtime asset versions to static manifest and package descriptors.',
+);
+
+const spineLoaderSource = readFileSync('src/editor/runtime/SpineRuntimeLoader.ts', 'utf8');
+assert(
+	spineLoaderSource.includes('withRuntimeAssetVersion'),
+	'SpineRuntimeLoader.ts must append runtime asset versions to lazy-loaded Spine runtime scripts.',
 );
 
 // 4. Built vite-dist hygiene

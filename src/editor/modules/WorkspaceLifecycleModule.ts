@@ -2,19 +2,36 @@ import type {
     BrowserSaveResult,
     BrowserSaveTarget,
     BrowserWorkspaceLifecycleResult,
+    BrowserWorkspaceRemoteSource,
 } from "../model/BrowserWorkspace";
-import type { BrowserProjectImportResult } from "../services/BrowserProjectImport";
+import {
+    isProjectImportCancelledError,
+    type BrowserProjectImportResult,
+} from "../services/BrowserProjectImport";
+import {
+    deriveRemoteWorkspaceDisplayName,
+    RemoteProjectImportError,
+    resolveRemoteAssetUrl,
+    type RemoteProjectImportOptions,
+    type RemoteProjectImportProgress,
+    type ResolvedRemoteAssetUrl,
+} from "../services/BrowserRemoteProjectImport";
 import type { BrowserLiveSessionIdentity } from "../services/BrowserLiveSessionBridge";
 import { createDisplayNodeSaveTarget } from "../services/BrowserSaveTargetVerifier";
 import {
     classifyWorkspaceIssue,
     type WorkspaceIssueGuidance,
 } from "../services/BrowserWorkspaceDiagnostics";
+import { findTypedPackageExternalDependencyIds } from "../services/FairyPackageTransfer";
 import { loadProjectSnapshot } from "../services/ProjectSnapshotLoader";
 import type {
     BrowserWorkspaceRegistry,
     BrowserWorkspaceRegistryEntry,
 } from "../runtime/BrowserWorkspaceRegistry";
+import {
+    stripOneShotUrlLaunchParams,
+    type UrlLaunchAssetRequest,
+} from "../runtime/UrlLaunchParams";
 import {
     getBrowserSaveFailure,
     getWorkspaceLifecycleFailure,
@@ -27,12 +44,40 @@ import { EditorShellChrome, SHELL_CHROME_SERVICE } from "./ShellChromeModule";
 
 export const WORKSPACE_LIFECYCLE_SERVICE = "fairygui.workspace-lifecycle";
 
+export interface WorkspaceRemoteImportConfirmRequest {
+    resolved: ResolvedRemoteAssetUrl;
+    launch: UrlLaunchAssetRequest;
+    existingWorkspace?: BrowserWorkspaceRegistryEntry | null;
+}
+
+export interface WorkspaceRemoteImportProgressHandle {
+    update(detail: string): void;
+    close(): void;
+}
+
+export interface WorkspaceImportOptions {
+    createNewWorkspace?: boolean;
+    workspaceName?: string;
+    remoteSource?: BrowserWorkspaceRemoteSource;
+}
+
 export type WorkspaceLifecycleHost = {
     persistWorkspaceViewState(): void;
     resetAndRestoreWorkspaceViewState(): void;
     showStartScene(): void;
     stopPublishedTestQuietly(): void;
     showWorkspaceIssueGuidance?: (guidance: WorkspaceIssueGuidance) => void;
+    applyDeepLinkTarget?: (target: { pkg?: string; com?: string }) => {
+        matched: boolean;
+        warning?: string;
+        summary?: string;
+    };
+    confirmRemoteAssetImport?: (request: WorkspaceRemoteImportConfirmRequest) => Promise<boolean>;
+    showRemoteImportProgress?: (request: {
+        title: string;
+        detail: string;
+        onCancel: () => void;
+    }) => WorkspaceRemoteImportProgressHandle;
 };
 
 export function recordWorkspaceLifecycleDebug(
@@ -57,6 +102,7 @@ export function recordWorkspaceLifecycleDebug(
 export class EditorWorkspaceLifecycle {
     private host: WorkspaceLifecycleHost | null = null;
     private readonly inFlight = new Set<Promise<unknown>>();
+    private readonly activeRemoteAbortControllers = new Set<AbortController>();
     private active = true;
 
     constructor(
@@ -77,8 +123,11 @@ export class EditorWorkspaceLifecycle {
         };
     }
 
-    initialize(): Promise<boolean> {
+    initialize(launchRequest?: UrlLaunchAssetRequest | null): Promise<boolean> {
         if (!this.active) return Promise.resolve(false);
+        if (launchRequest) {
+            return this.track(this.initializeWithUrlLaunch(launchRequest));
+        }
         return this.track(this.session.runExclusive(() => this.initializeNow()));
     }
 
@@ -113,10 +162,25 @@ export class EditorWorkspaceLifecycle {
         return this.track(this.session.runExclusive(() => this.checkExternalChangesNow()));
     }
 
-    importWorkspace(picked: BrowserProjectImportResult, label: string): Promise<boolean> {
+    importWorkspace(
+        picked: BrowserProjectImportResult,
+        label: string,
+        options?: WorkspaceImportOptions,
+    ): Promise<boolean> {
         if (!this.active) return Promise.resolve(false);
+        if (options?.createNewWorkspace) {
+            const name = options.workspaceName?.trim()
+                || deriveRemoteWorkspaceDisplayName(
+                    picked.imported.sourceUrl || picked.imported.sourceName,
+                    picked.imported.sourceName,
+                    picked.imported.fairyPath,
+                );
+            return this.track(this.session.runExclusive(() => (
+                this.importWorkspaceIntoNewNow(name, picked, label, options.remoteSource)
+            )));
+        }
         const workspaceId = this.registry.activeId;
-        return this.track(this.session.runExclusive(() => this.importWorkspaceNow(picked, label, workspaceId)));
+        return this.track(this.session.runExclusive(() => this.importWorkspaceNow(picked, label, workspaceId, options?.remoteSource)));
     }
 
     pickDirectoryProject(): Promise<BrowserProjectImportResult> {
@@ -131,6 +195,13 @@ export class EditorWorkspaceLifecycle {
         return this.session.workspaceLifecycle.pickZipProject();
     }
 
+    importProjectFromUrl(
+        rawUrl: string,
+        options?: RemoteProjectImportOptions,
+    ): Promise<BrowserProjectImportResult> {
+        return this.session.workspaceLifecycle.importProjectFromUrl(rawUrl, options);
+    }
+
     invalidateRuntime(refreshPreview = false): void {
         this.host?.stopPublishedTestQuietly();
         this.document.resetRuntimePackages();
@@ -140,6 +211,10 @@ export class EditorWorkspaceLifecycle {
     async dispose(): Promise<void> {
         if (!this.active) return;
         this.active = false;
+        for (const controller of this.activeRemoteAbortControllers) {
+            controller.abort();
+        }
+        this.activeRemoteAbortControllers.clear();
         await Promise.allSettled([...this.inFlight]);
         this.host = null;
     }
@@ -292,6 +367,7 @@ export class EditorWorkspaceLifecycle {
     }
 
     private async finishSwitchNow(entry: BrowserWorkspaceRegistryEntry): Promise<boolean> {
+        this.chrome.setDebugAttribute("data-fairy-editor-workspace-missing-external-pkgs", "");
         this.invalidateRuntime();
         this.session.clearSnapshot();
         this.document.reset();
@@ -324,6 +400,7 @@ export class EditorWorkspaceLifecycle {
                 return false;
             }
             this.invalidateRuntime();
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-missing-external-pkgs", "");
             this.session.clearSnapshot();
             this.document.reset();
             this.recordSessionState(this.session.liveSessionBridge.getState());
@@ -375,6 +452,7 @@ export class EditorWorkspaceLifecycle {
         picked: BrowserProjectImportResult,
         label: string,
         workspaceId: string,
+        remoteSource?: BrowserWorkspaceRemoteSource,
     ): Promise<boolean> {
         if (this.registry.activeId !== workspaceId) {
             this.chrome.setDebugAttribute("data-fairy-editor-workspace-import", "cancelled-workspace-changed");
@@ -386,7 +464,11 @@ export class EditorWorkspaceLifecycle {
         const identity = this.session.liveSessionBridge.captureSessionIdentity();
         this.invalidateRuntime();
         try {
-            const result = await this.session.workspaceLifecycle.importWorkspace(picked);
+            const effectiveRemoteSource = remoteSource ?? buildRemoteSourceFromImport(picked);
+            const result = await this.session.workspaceLifecycle.importWorkspace(
+                picked,
+                picked.imported.source === "url" ? { remoteSource: effectiveRemoteSource } : undefined,
+            );
             recordWorkspaceLifecycleDebug(this.chrome, result);
             const sessionChanged = !identity
                 || !this.session.liveSessionBridge.isSessionIdentityCurrent(identity);
@@ -436,7 +518,7 @@ export class EditorWorkspaceLifecycle {
                 );
             }
             this.chrome.setDebugAttribute("data-fairy-editor-workspace-quarantined", "");
-            this.chrome.setStatus(`项目${label}导入完成：共 ${result.storage.fileCount} 个文件。`);
+            this.reportPostImportStatus(label, result.storage.fileCount, picked);
             return true;
         } catch (error) {
             if (!identity || !this.session.liveSessionBridge.isSessionIdentityCurrent(identity)) {
@@ -449,6 +531,320 @@ export class EditorWorkspaceLifecycle {
             console.error(`[Workspace] project ${label} import failed`, error);
             return false;
         }
+    }
+
+    private async importWorkspaceIntoNewNow(
+        workspaceName: string,
+        picked: BrowserProjectImportResult,
+        label: string,
+        remoteSource?: BrowserWorkspaceRemoteSource,
+    ): Promise<boolean> {
+        if (!this.guardTransition("import", "data-fairy-editor-workspace-import")) return false;
+        this.document.persist();
+        this.host?.persistWorkspaceViewState();
+        this.chrome.setStatus(`正在创建工作区 ${workspaceName} 并导入${label}项目…`);
+        const identity = this.session.liveSessionBridge.captureSessionIdentity();
+        this.invalidateRuntime();
+        try {
+            const effectiveRemoteSource = remoteSource ?? buildRemoteSourceFromImport(picked);
+            const { entry, result } = await this.session.workspaceLifecycle.createAndImportWorkspace(
+                workspaceName,
+                picked,
+                effectiveRemoteSource,
+            );
+            recordWorkspaceLifecycleDebug(this.chrome, result);
+            if (!result.ok || !entry) {
+                await this.reconcileSwitchFailureNow(identity);
+                this.chrome.setStatus(`项目${label}导入失败：${getWorkspaceLifecycleFailure(result)}。`, "error");
+                return false;
+            }
+            this.session.clearSnapshot();
+            this.document.reset();
+            this.host?.resetAndRestoreWorkspaceViewState();
+            let connected = false;
+            try {
+                connected = await this.connectNow();
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                return this.quarantineImportedWorkspaceNow(
+                    entry.id,
+                    `Project ${label} imported into workspace ${entry.name}, but live session validation failed: ${message}`,
+                );
+            }
+            if (!connected) {
+                return this.quarantineImportedWorkspaceNow(
+                    entry.id,
+                    `Project ${label} imported into workspace ${entry.name}, but the browser live session did not reconnect.`,
+                );
+            }
+            try {
+                await this.session.workspaceLifecycle.clearActiveWorkspaceQuarantine();
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                return this.quarantineImportedWorkspaceNow(
+                    entry.id,
+                    `Project ${label} was validated, but its quarantine marker could not be cleared: ${message}`,
+                );
+            }
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-quarantined", "");
+            this.chrome.setDebugAttribute("data-fairy-editor-workspace-switch", entry.id);
+            this.reportPostImportStatus(label, result.storage.fileCount, picked, entry.name);
+            return true;
+        } catch (error) {
+            await this.reconcileSwitchFailureNow(identity);
+            const message = error instanceof Error ? error.message : String(error);
+            this.chrome.setStatus(`项目${label}导入失败：${message}`, "error");
+            console.error(`[Workspace] project ${label} import into new workspace failed`, error);
+            return false;
+        }
+    }
+
+    private async initializeWithUrlLaunch(launchRequest: UrlLaunchAssetRequest): Promise<boolean> {
+        this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "started");
+        if (launchRequest.invalidFormat) {
+            const initialized = await this.session.runExclusive(() => this.initializeNow());
+            this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "error:invalid_format");
+            this.chrome.setStatus(
+                `URL 参数 format="${launchRequest.invalidFormat}" 不受支持，仅支持 zip / manifest / fairypackage。`,
+                "error",
+            );
+            return initialized;
+        }
+
+        let resolved: ResolvedRemoteAssetUrl;
+        try {
+            resolved = resolveRemoteAssetUrl(launchRequest.rawAsset, {
+                projectKey: launchRequest.projectKey,
+            });
+        } catch (error) {
+            const initialized = await this.session.runExclusive(() => this.initializeNow());
+            const message = error instanceof Error ? error.message : String(error);
+            this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "error:invalid_url");
+            this.chrome.setStatus(`URL 工程导入已拒绝：${message}`, "error");
+            return initialized;
+        }
+
+        const existing = this.session.workspaceLifecycle.findWorkspaceByRemoteSource(
+            resolved.remoteKey,
+            resolved.normalizedUrl,
+        );
+
+        // Reuse existing persisted workspace directly on normal loads / F5 refresh.
+        if (existing && !launchRequest.refresh) {
+            const opened = await this.session.runExclusive(async () => {
+                if (existing.id !== this.registry.activeId) {
+                    await this.session.workspaceLifecycle.switchWorkspace(existing);
+                    this.invalidateRuntime();
+                    this.session.clearSnapshot();
+                    this.document.reset();
+                    this.host?.resetAndRestoreWorkspaceViewState();
+                    const ok = await this.initializeNow(false, true);
+                    if (ok) {
+                        this.chrome.setDebugAttribute("data-fairy-editor-workspace-switch", existing.id);
+                    }
+                    return ok;
+                }
+                return this.initializeNow();
+            });
+            if (opened) {
+                this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "reused");
+                this.applyDeepLinkTargetNow(launchRequest, `已打开远程工程工作区：${existing.name}。`);
+            } else {
+                this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "reuse-failed");
+            }
+            return opened;
+        }
+
+        // Cross-origin untrusted URLs must load the current workspace safely and ask confirmation before fetching.
+        let fallbackLoaded = false;
+        if (resolved.requiresConfirmation) {
+            fallbackLoaded = await this.session.runExclusive(() => this.initializeNow());
+            if (!this.active) return fallbackLoaded;
+            const confirmHandler = this.host?.confirmRemoteAssetImport;
+            if (!confirmHandler) {
+                this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "blocked-untrusted-origin");
+                this.chrome.setStatus(`跨源 URL 导入已阻止（缺少用户确认回调）：${resolved.origin}`, "warning");
+                return fallbackLoaded;
+            }
+            const confirmed = await confirmHandler({
+                resolved,
+                launch: launchRequest,
+                existingWorkspace: existing,
+            });
+            if (!this.active) return fallbackLoaded;
+            if (!confirmed) {
+                this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "cancelled-confirm");
+                this.chrome.setStatus(`已取消从外部 URL 导入工程（${resolved.origin}）。`);
+                return fallbackLoaded;
+            }
+        }
+
+        const abortController = new AbortController();
+        this.activeRemoteAbortControllers.add(abortController);
+        const progressDialog = this.host?.showRemoteImportProgress?.({
+            title: "正在从 URL 加载 FairyGUI 工程…",
+            detail: `正在连接 ${resolved.origin}${resolved.pathname}`,
+            onCancel: () => abortController.abort(),
+        }) || null;
+
+        let picked: BrowserProjectImportResult;
+        try {
+            this.chrome.setStatus(`正在从 URL 拉取工程：${resolved.origin}${resolved.pathname}…`);
+            picked = await this.session.workspaceLifecycle.importProjectFromUrl(resolved.href, {
+                format: launchRequest.format,
+                workspaceName: launchRequest.name,
+                projectKey: launchRequest.projectKey,
+                signal: abortController.signal,
+                onProgress: (progress) => {
+                    const summary = formatRemoteImportProgress(progress);
+                    progressDialog?.update(summary);
+                    this.chrome.setStatus(summary);
+                },
+            });
+        } catch (error) {
+            progressDialog?.close();
+            this.activeRemoteAbortControllers.delete(abortController);
+            if (!this.active) return false;
+            const ok = fallbackLoaded ? true : await this.session.runExclusive(() => this.initializeNow());
+            if (isProjectImportCancelledError(error)) {
+                this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "cancelled-fetch");
+                this.chrome.setStatus("已取消从 URL 导入工程。");
+            } else {
+                const code = error instanceof RemoteProjectImportError ? error.code : "fetch_failed";
+                const message = error instanceof Error ? error.message : String(error);
+                this.chrome.setDebugAttribute("data-fairy-editor-url-launch", `error:${code}`);
+                this.chrome.setStatus(`从 URL 导入工程失败：${message}`, "error");
+                console.error("[Workspace] URL launch import failed", error);
+            }
+            return ok;
+        } finally {
+            progressDialog?.close();
+            this.activeRemoteAbortControllers.delete(abortController);
+        }
+
+        if (!this.active) return false;
+
+        const remoteSource: BrowserWorkspaceRemoteSource = {
+            key: resolved.remoteKey,
+            url: resolved.normalizedUrl,
+            ...(picked.imported.remoteFormat ? { format: picked.imported.remoteFormat } : {}),
+            importedAt: new Date().toISOString(),
+        };
+        const label = formatUrlImportLabel(picked.imported.remoteFormat);
+        const workspaceName = deriveRemoteWorkspaceDisplayName(
+            resolved.normalizedUrl,
+            launchRequest.name || picked.imported.sourceName,
+            picked.imported.fairyPath,
+        );
+
+        const imported = await this.session.runExclusive(async () => {
+            if (existing) {
+                if (existing.id !== this.registry.activeId) {
+                    if (!this.guardTransition("import", "data-fairy-editor-workspace-import")) return false;
+                    await this.session.workspaceLifecycle.switchWorkspace(existing);
+                }
+                return this.importWorkspaceNow(picked, label, existing.id, remoteSource);
+            }
+            return this.importWorkspaceIntoNewNow(workspaceName, picked, label, remoteSource);
+        });
+
+        if (imported) {
+            stripOneShotUrlLaunchParams();
+            this.chrome.setDebugAttribute("data-fairy-editor-url-launch", existing ? "refreshed" : "imported");
+            this.applyDeepLinkTargetNow(launchRequest, undefined, this.collectMissingExternalPackageIds(picked));
+            return true;
+        }
+
+        this.chrome.setDebugAttribute("data-fairy-editor-url-launch", "import-failed");
+        if (!fallbackLoaded && !this.session.snapshot) {
+            await this.session.runExclusive(() => this.initializeNow());
+        }
+        return false;
+    }
+
+    private applyDeepLinkTargetNow(
+        target: { pkg?: string; com?: string },
+        defaultStatus?: string,
+        missingExternalIds: string[] = [],
+    ): void {
+        const missingSuffix = missingExternalIds.length > 0
+            ? ` 提示：该单包引用了未包含的外部包 ID：${missingExternalIds.join(", ")}。`
+            : "";
+        if (!target.pkg && !target.com) {
+            if (defaultStatus) {
+                this.chrome.setStatus(
+                    `${defaultStatus}${missingSuffix}`,
+                    missingExternalIds.length > 0 ? "warning" : undefined,
+                );
+            }
+            return;
+        }
+        const outcome = this.host?.applyDeepLinkTarget?.(target);
+        if (!outcome) {
+            if (defaultStatus) {
+                this.chrome.setStatus(
+                    `${defaultStatus}${missingSuffix}`,
+                    missingExternalIds.length > 0 ? "warning" : undefined,
+                );
+            }
+            return;
+        }
+        if (outcome.warning) {
+            this.chrome.setStatus(`${outcome.warning}${missingSuffix}`, "warning");
+        } else if (outcome.summary) {
+            this.chrome.setStatus(
+                `${outcome.summary}${missingSuffix}`,
+                missingExternalIds.length > 0 ? "warning" : undefined,
+            );
+        } else if (defaultStatus) {
+            this.chrome.setStatus(
+                `${defaultStatus}${missingSuffix}`,
+                missingExternalIds.length > 0 ? "warning" : undefined,
+            );
+        }
+    }
+
+    private reportPostImportStatus(
+        label: string,
+        fileCount: number,
+        picked: BrowserProjectImportResult,
+        newWorkspaceName?: string,
+    ): void {
+        const missingExternalIds = this.collectMissingExternalPackageIds(picked);
+        this.chrome.setDebugAttribute(
+            "data-fairy-editor-workspace-missing-external-pkgs",
+            missingExternalIds.join(","),
+        );
+        const baseMessage = newWorkspaceName
+            ? `已新建工作区“${newWorkspaceName}”并完成${label}导入（共 ${fileCount} 个文件）。`
+            : `项目${label}导入完成：共 ${fileCount} 个文件。`;
+        if (missingExternalIds.length > 0) {
+            this.chrome.setStatus(
+                `${baseMessage} 提示：该单包引用了未包含的外部包 ID：${missingExternalIds.join(", ")}。`,
+                "warning",
+            );
+            return;
+        }
+        this.chrome.setStatus(baseMessage);
+    }
+
+    private collectMissingExternalPackageIds(picked: BrowserProjectImportResult): string[] {
+        const external = new Set<string>(picked.imported.missingExternalPackageIds || []);
+        if (picked.imported.remoteFormat === "fairypackage") {
+            const workingProject = this.session.liveSessionBridge.getWorkingProject() as {
+                packages?: Array<{ id?: string }>;
+            } | null;
+            const packages = Array.isArray(workingProject?.packages) ? workingProject.packages : [];
+            const presentIds = new Set(packages.map((pkg) => String(pkg.id || "")).filter(Boolean));
+            for (const pkg of packages) {
+                const ownerId = String(pkg.id || "");
+                if (!ownerId) continue;
+                for (const depId of findTypedPackageExternalDependencyIds(pkg, ownerId)) {
+                    if (!presentIds.has(depId)) external.add(depId);
+                }
+            }
+        }
+        return [...external].sort();
     }
 
     private async reconcileImportNow(): Promise<void> {
@@ -594,6 +990,50 @@ export class EditorWorkspaceLifecycle {
         );
         return promise;
     }
+}
+
+function buildRemoteSourceFromImport(
+    picked: BrowserProjectImportResult,
+): BrowserWorkspaceRemoteSource | undefined {
+    if (picked.imported.source !== "url" || !picked.imported.sourceUrl) return undefined;
+    const key = picked.imported.projectKey
+        ? `key:${picked.imported.projectKey}`
+        : `url:${picked.imported.sourceUrl}`;
+    return {
+        key,
+        url: picked.imported.sourceUrl,
+        ...(picked.imported.remoteFormat ? { format: picked.imported.remoteFormat } : {}),
+        importedAt: new Date().toISOString(),
+    };
+}
+
+function formatUrlImportLabel(format?: BrowserWorkspaceRemoteSource["format"]): string {
+    if (format === "manifest") return "URL (Manifest)";
+    if (format === "fairypackage") return "URL (FairyPackage)";
+    return "URL (ZIP)";
+}
+
+export function formatRemoteImportProgress(progress: RemoteProjectImportProgress): string {
+    if (progress.stage === "fetching_manifest_files") {
+        const count = progress.totalFiles
+            ? `${progress.loadedFiles || 0} / ${progress.totalFiles} 个文件`
+            : `${progress.loadedFiles || 0} 个文件`;
+        return `正在拉取 Manifest 文件：${count}（${formatCompactBytes(progress.loadedBytes)}）…`;
+    }
+    if (progress.stage === "parsing") {
+        return `正在解析工程内容（${formatCompactBytes(progress.loadedBytes)}）…`;
+    }
+    if (progress.totalBytes && progress.totalBytes > 0) {
+        const pct = Math.min(100, Math.round((progress.loadedBytes / progress.totalBytes) * 100));
+        return `正在下载远程工程：${pct}%（${formatCompactBytes(progress.loadedBytes)} / ${formatCompactBytes(progress.totalBytes)}）…`;
+    }
+    return `正在下载远程工程：已接收 ${formatCompactBytes(progress.loadedBytes)}…`;
+}
+
+function formatCompactBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 export function createWorkspaceLifecycleModule(): EditorModule<FairyGuiEditorWorkbenchHost> {
