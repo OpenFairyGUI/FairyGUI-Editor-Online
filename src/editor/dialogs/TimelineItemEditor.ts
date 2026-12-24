@@ -15,6 +15,7 @@ import type { ProjectSnapshotComponent, ProjectSnapshotResource } from "../model
 import { createDefaultCustomEasePath, createDefaultTimelinePath } from "../model/TimelinePathData";
 import { showTimelinePathEditor } from "../TimelinePathEditor";
 import {
+    addDialogFooterDivider,
     addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
@@ -23,6 +24,7 @@ import {
     createTimelineComboBox,
     disposeGObject,
     openBrowserColorPicker,
+    prepareFixedConfirmDialog,
     setActionEnabled,
 } from "../ui/EditorFormControls";
 import type { EditorResourceInput } from "../ui/EditorUiExtensions";
@@ -87,10 +89,12 @@ export function showTimelineItemEditor(
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "timelineItemEditorDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(640, 390);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${mode === "add" ? "Add" : "Edit"} ${transitionName} action`;
+    const content = prepareFixedConfirmDialog(
+        `${mode === "add" ? "Add" : "Edit"} ${transitionName} action`,
+        640,
+        390,
+        { keepHint: true, keepButtons: true },
+    );
     const hint = content.getChild("n2").asTextField;
     hint.setXY(16, 34);
     hint.setSize(608, 18);
@@ -445,14 +449,17 @@ export function showTimelineItemEditor(
     easeInput.on(fgui.Events.STATE_CHANGED, options.eventOwner, () => updateActionState(false));
     updateActionState(false);
 
+    addDialogFooterDivider(content, "timelineItemFooterDivider", 16, 334, 608);
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
     confirm.title = mode === "add" ? "添加动作" : "应用";
-    confirm.setXY(430, 342);
-    confirm.setSize(92, 22);
+    confirm.setXY(430, 344);
+    confirm.setSize(92, 25);
     cancel.title = "取消";
-    cancel.setXY(532, 342);
-    cancel.setSize(92, 22);
+    cancel.setXY(532, 344);
+    cancel.setSize(92, 25);
+    content.setChildIndex(confirm, content.numChildren - 1);
+    content.setChildIndex(cancel, content.numChildren - 1);
     confirm.onClick(options.eventOwner, () => {
         const actionType = Number(actionInput.value);
         const tween = transitionActionSupportsTween(actionType) && tweenControl.button.selected;
@@ -549,11 +556,7 @@ export function showTransitionPropertiesEditor(options: TimelineItemEditorContex
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopTransitionPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, 256);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `过渡属性 — ${transitionName}`;
-    content.getChild("n2").visible = false;
+    const content = prepareFixedConfirmDialog(`过渡属性 — ${transitionName}`, 310, 260, { keepButtons: true });
 
     const panel = fgui.UIPackage.createObject("Builder", "TransitionPropsPanel").asCom;
     panel.name = "desktopTransitionPropsPanel";
@@ -595,14 +598,17 @@ export function showTransitionPropertiesEditor(options: TimelineItemEditorContex
     autoStop.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncAutoStopState);
     autoPlay.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncAutoPlayState);
 
+    addDialogFooterDivider(content, "transitionPropsFooterDivider", 16, 210, 278);
     const save = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
     save.title = "保存";
     cancel.title = "取消";
-    save.setXY(116, 218);
-    save.setSize(80, 22);
-    cancel.setXY(208, 218);
-    cancel.setSize(80, 22);
+    save.setXY(116, 220);
+    save.setSize(80, 25);
+    cancel.setXY(208, 220);
+    cancel.setSize(80, 25);
+    content.setChildIndex(save, content.numChildren - 1);
+    content.setChildIndex(cancel, content.numChildren - 1);
 
     const lifecycle = bindModalDialogLifecycle(dialog, {
         eventOwner: options.eventOwner,

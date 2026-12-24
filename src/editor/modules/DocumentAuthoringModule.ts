@@ -230,6 +230,28 @@ export class EditorDocumentAuthoring {
         return true;
     }
 
+    openDocumentTarget(
+        packageId: string,
+        componentId: string,
+        nodeId?: string,
+        snapshot: EditorProjectSnapshot | null = this.session.snapshot,
+    ): boolean {
+        const tab: DesktopDocumentTab = { packageId, componentId };
+        const changed = this.activate(tab, snapshot);
+        const active = this.getActiveTab(snapshot);
+        if (!changed && (!active || active.packageId !== packageId || active.componentId !== componentId)) {
+            return false;
+        }
+        this.events?.activateDocument(tab);
+        if (nodeId) {
+            const component = this.getSelectedComponent(snapshot);
+            if (component?.children.some((node) => node.id === nodeId)) {
+                this.events?.selectPreviewNodes([nodeId], nodeId);
+            }
+        }
+        return true;
+    }
+
     rememberView(zoom: number, panX: number, panY: number): void {
         const tab = this.getActiveTab();
         if (tab && this.perDocumentViewEnabled) {
@@ -576,7 +598,7 @@ export class EditorDocumentAuthoring {
         try {
             const { result } = await this.session.applyDisplayNodePropsNow(commands, summary);
             if (result.ok) {
-                this.chrome.setStatus(`${summary}.`);
+                this.chrome.setStatus(result.noop ? `${summary}（未变化，已忽略）。` : `${summary}.`);
                 return true;
             }
             this.refreshPreview();
@@ -755,6 +777,25 @@ export class EditorDocumentAuthoring {
         this.events?.refreshPreview();
     }
 
+    async compileActiveComponentPreview(): Promise<boolean> {
+        const snapshot = this.session.snapshot;
+        const pkg = this.activeDocument.getPackage(snapshot);
+        const component = this.activeDocument.getComponent(snapshot);
+        if (!snapshot || !pkg || !component) {
+            this.chrome.setStatus("请先打开一个组件后再即时编译预览。");
+            return false;
+        }
+        this.chrome.setStatus(`正在即时编译预览 ${pkg.name}/${component.name}…`);
+        await this.preview.compileLivePreview(
+            snapshot.project.id,
+            pkg.id,
+            pkg.name,
+            component,
+            this.nodeIds,
+        );
+        return true;
+    }
+
     dispose(): void {
         this.events = null;
         this.unbindPreview();
@@ -774,6 +815,16 @@ export function createDocumentAuthoringModule(): EditorModule<FairyGuiEditorWork
             );
             const document = new EditorDocumentAuthoring(chrome, session, preview);
             context.provideService(DOCUMENT_AUTHORING_SERVICE, document);
+            context.onDeactivate(chrome.registerToolMenuContribution({
+                id: "fairygui.live-component-preview",
+                itemName: "desktopMenuCompileLivePreview",
+                title: "即时编译预览当前组件",
+                isEnabled: () => (
+                    session.commandAdapter.getSessionState().liveSession
+                    && Boolean(document.activeDocument.getComponent(session.snapshot))
+                ),
+                run: () => { void document.compileActiveComponentPreview(); },
+            }));
             return () => document.dispose();
         },
     };

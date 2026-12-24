@@ -1041,6 +1041,485 @@ export function openNativeScrollPropsPopup(options: {
     };
 }
 
+export interface ListLayoutOptionValues {
+    autoResizeItem: boolean;
+    foldInvisibleItems: boolean;
+    scrollItemToViewOnClick: boolean;
+}
+
+export interface TreeSettingsValues {
+    indent: number;
+    clickToExpand: number;
+}
+
+export function openNativeListLayoutPropsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: ListLayoutOptionValues;
+    onCommit?: (next: ListLayoutOptionValues) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "ListLayoutPropsPanel").asCom;
+    popup.name = "desktopListLayoutPropsPopup";
+
+    const autoResizeItem = popup.getChild("autoResizeItem").asButton;
+    const foldInvisibleItems = popup.getChild("foldInvisibleItems").asButton;
+    const scrollItemToViewOnClick = popup.getChild("scrollItemToViewOnClick").asButton;
+    autoResizeItem.selected = options.initial.autoResizeItem;
+    foldInvisibleItems.selected = options.initial.foldInvisibleItems;
+    scrollItemToViewOnClick.selected = options.initial.scrollItemToViewOnClick;
+
+    const readCurrent = (): ListLayoutOptionValues => ({
+        autoResizeItem: autoResizeItem.selected,
+        foldInvisibleItems: foldInvisibleItems.selected,
+        scrollItemToViewOnClick: scrollItemToViewOnClick.selected,
+    });
+
+    const changedFromInitial = (next: ListLayoutOptionValues): boolean => (
+        next.autoResizeItem !== options.initial.autoResizeItem
+        || next.foldInvisibleItems !== options.initial.foldInvisibleItems
+        || next.scrollItemToViewOnClick !== options.initial.scrollItemToViewOnClick
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
+export function openNativeTreeSettingsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: TreeSettingsValues;
+    onCommit?: (next: TreeSettingsValues) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "TreeSettingsPanel").asCom;
+    popup.name = "desktopTreeSettingsPopup";
+
+    const noop = (): void => undefined;
+    const indentInput = configureInlineNumeric(
+        popup,
+        "indent",
+        options.initial.indent,
+        true,
+        options.eventOwner,
+        noop,
+        { integer: true, min: 0 },
+    );
+    const clickToExpand = popup.getChild("clickToExpand").asComboBox;
+    clickToExpand.items = ["否", "单击", "双击"];
+    clickToExpand.values = ["0", "1", "2"];
+    clickToExpand.selectedIndex = Math.max(0, Math.min(2, options.initial.clickToExpand));
+
+    const readCurrent = (): TreeSettingsValues => {
+        const rawIndent = Number(indentInput.text.trim());
+        const indent = Number.isFinite(rawIndent) ? Math.max(0, Math.trunc(rawIndent)) : options.initial.indent;
+        return {
+            indent,
+            clickToExpand: Math.max(0, Math.min(2, clickToExpand.selectedIndex)),
+        };
+    };
+
+    const changedFromInitial = (next: TreeSettingsValues): boolean => (
+        next.indent !== options.initial.indent
+        || next.clickToExpand !== options.initial.clickToExpand
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
+export interface NativeInputPropsValues {
+    maxLength: number;
+    password: boolean;
+    restrict: string;
+    keyboardType: number;
+    promptText: string;
+}
+
+export function openNativeInputPropsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: NativeInputPropsValues;
+    onCommit?: (next: NativeInputPropsValues) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "InputPropsPanel").asCom;
+    popup.name = "desktopInputPropsPopup";
+
+    const noop = (): void => undefined;
+    const maxLengthInput = configureInlineNumeric(
+        popup,
+        "maxLength",
+        options.initial.maxLength,
+        true,
+        options.eventOwner,
+        noop,
+        { integer: true, min: 0 },
+    );
+    const passwordCheck = popup.getChild("password").asButton;
+    passwordCheck.selected = options.initial.password;
+    const restrictInput = configureInlineTextInput(
+        popup,
+        "restrict",
+        options.initial.restrict,
+        true,
+        options.eventOwner,
+        noop,
+    );
+    const keyboardType = popup.getChild("keyboardType").asComboBox;
+    keyboardType.items = ["默认", "ASCII", "数字与符号", "URL", "数字键盘", "电话", "邮箱"];
+    keyboardType.values = ["0", "1", "2", "3", "4", "5", "6"];
+    keyboardType.selectedIndex = Math.max(0, Math.min(6, options.initial.keyboardType));
+    const promptTextInput = configureInlineTextInput(
+        popup,
+        "promptText",
+        options.initial.promptText,
+        true,
+        options.eventOwner,
+        noop,
+    );
+
+    const readCurrent = (): NativeInputPropsValues => {
+        const rawMax = Number(maxLengthInput.text.trim());
+        const maxLength = Number.isFinite(rawMax) ? Math.max(0, Math.trunc(rawMax)) : options.initial.maxLength;
+        return {
+            maxLength,
+            password: passwordCheck.selected,
+            restrict: restrictInput.text,
+            keyboardType: Math.max(0, Math.min(6, keyboardType.selectedIndex)),
+            promptText: promptTextInput.text,
+        };
+    };
+
+    const changedFromInitial = (next: NativeInputPropsValues): boolean => (
+        next.maxLength !== options.initial.maxLength
+        || next.password !== options.initial.password
+        || next.restrict !== options.initial.restrict
+        || next.keyboardType !== options.initial.keyboardType
+        || next.promptText !== options.initial.promptText
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
+let inMemoryFilterClipboard: [number, number, number, number] | null = null;
+
+export function openNativeFilterPropsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: [number, number, number, number];
+    onCommit?: (next: [number, number, number, number]) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "FilterPropsPanel").asCom;
+    popup.name = "desktopFilterPropsPopup";
+
+    const noop = (): void => undefined;
+    const fieldNames = ["brightness", "contrast", "saturation", "hue"] as const;
+    const inputs = fieldNames.map((name, index) => configureInlineNumeric(
+        popup,
+        name,
+        options.initial[index],
+        true,
+        options.eventOwner,
+        noop,
+        { min: -1, max: 1, step: 0.01 },
+    ));
+
+    const readCurrent = (): [number, number, number, number] => {
+        const values = inputs.map((input, index) => {
+            const raw = Number(input.text.trim());
+            return Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : options.initial[index];
+        });
+        return [values[0], values[1], values[2], values[3]];
+    };
+    const setValues = (values: [number, number, number, number]): void => {
+        for (let index = 0; index < 4; index += 1) {
+            inputs[index].text = String(values[index]);
+        }
+    };
+
+    popup.getChild("reset")?.asButton?.onClick(options.eventOwner, () => setValues([0, 0, 0, 0]));
+    popup.getChild("copy")?.asButton?.onClick(options.eventOwner, () => {
+        const currentValues = readCurrent();
+        inMemoryFilterClipboard = [...currentValues];
+        void navigator?.clipboard?.writeText?.(currentValues.join(",")).catch(() => undefined);
+    });
+    popup.getChild("paste")?.asButton?.onClick(options.eventOwner, () => {
+        const applyText = (text: string): boolean => {
+            const parsed = text.split(",").map((part) => Number(part.trim()));
+            if (parsed.length === 4 && parsed.every(Number.isFinite)) {
+                setValues([
+                    Math.max(-1, Math.min(1, parsed[0])),
+                    Math.max(-1, Math.min(1, parsed[1])),
+                    Math.max(-1, Math.min(1, parsed[2])),
+                    Math.max(-1, Math.min(1, parsed[3])),
+                ]);
+                return true;
+            }
+            return false;
+        };
+        if (navigator?.clipboard?.readText) {
+            void navigator.clipboard.readText().then(
+                (text) => {
+                    if (!applyText(text) && inMemoryFilterClipboard) setValues(inMemoryFilterClipboard);
+                },
+                () => {
+                    if (inMemoryFilterClipboard) setValues(inMemoryFilterClipboard);
+                },
+            );
+            return;
+        }
+        if (inMemoryFilterClipboard) setValues(inMemoryFilterClipboard);
+    });
+
+    const changedFromInitial = (next: [number, number, number, number]): boolean => (
+        next[0] !== options.initial[0]
+        || next[1] !== options.initial[1]
+        || next[2] !== options.initial[2]
+        || next[3] !== options.initial[3]
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
+const GEAR_EASE_FAMILIES = [
+    "Linear", "Sine", "Quad", "Cubic", "Quart", "Quint", "Expo", "Circ", "Elastic", "Back", "Bounce", "Custom",
+] as const;
+
+const GEAR_EASE_INOUT_OPTIONS = ["In", "Out", "InOut"] as const;
+
+function decomposeGearEaseType(easeType: number): { familyIndex: number; inOutIndex: number } {
+    if (easeType <= 0) return { familyIndex: 0, inOutIndex: 1 };
+    if (easeType >= 31) return { familyIndex: GEAR_EASE_FAMILIES.length - 1, inOutIndex: 1 };
+    const zeroBased = easeType - 1;
+    const familyIndex = Math.min(10, Math.floor(zeroBased / 3) + 1);
+    const inOutIndex = zeroBased % 3;
+    return { familyIndex, inOutIndex };
+}
+
+function composeGearEaseType(familyIndex: number, inOutIndex: number): number {
+    if (familyIndex <= 0) return 0;
+    if (familyIndex >= GEAR_EASE_FAMILIES.length - 1) return 31;
+    return (familyIndex - 1) * 3 + 1 + Math.max(0, Math.min(2, inOutIndex));
+}
+
+export interface GearTweenSettingsValues {
+    tweenDuration: number;
+    tweenDelay: number;
+    easeType: number;
+}
+
+export function openNativeGearSettingsPopup(options: {
+    anchor: fgui.GObject;
+    eventOwner: object;
+    initial: GearTweenSettingsValues;
+    onOpenCustomCurve?: () => void;
+    onCommit?: (next: GearTweenSettingsValues) => void;
+    onClose?: () => void;
+}): NativeInspectorPopupHandle {
+    const popup = fgui.UIPackage.createObject("Builder", "GearSettingsPanel").asCom;
+    popup.name = "desktopGearSettingsPopup";
+
+    const noop = (): void => undefined;
+    const durationInput = configureInlineNumeric(
+        popup,
+        "duration",
+        options.initial.tweenDuration,
+        true,
+        options.eventOwner,
+        noop,
+        { min: 0, step: 0.1 },
+    );
+    const delayInput = configureInlineNumeric(
+        popup,
+        "delay",
+        options.initial.tweenDelay,
+        true,
+        options.eventOwner,
+        noop,
+        { min: 0, step: 0.1 },
+    );
+    const easeCombo = popup.getChild("easeType").asComboBox;
+    easeCombo.items = [...GEAR_EASE_FAMILIES];
+    easeCombo.values = GEAR_EASE_FAMILIES.map((_, idx) => String(idx));
+    const inOutCombo = popup.getChild("easeInOutType").asComboBox;
+    inOutCombo.items = [...GEAR_EASE_INOUT_OPTIONS];
+    inOutCombo.values = ["0", "1", "2"];
+    const curveEditBtn = popup.getChild("curveEdit")?.asButton;
+
+    const decomposed = decomposeGearEaseType(options.initial.easeType);
+    easeCombo.selectedIndex = decomposed.familyIndex;
+    inOutCombo.selectedIndex = decomposed.inOutIndex;
+
+    const syncEaseControls = (): void => {
+        const idx = easeCombo.selectedIndex;
+        const isLinear = idx <= 0;
+        const isCustom = idx >= GEAR_EASE_FAMILIES.length - 1;
+        inOutCombo.visible = !isLinear && !isCustom;
+        if (curveEditBtn) {
+            curveEditBtn.visible = isCustom;
+            setActionEnabled(curveEditBtn, Boolean(options.onOpenCustomCurve));
+        }
+    };
+    syncEaseControls();
+    easeCombo.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncEaseControls);
+
+    const readCurrent = (): GearTweenSettingsValues => {
+        const rawDuration = Number(durationInput.text.trim());
+        const rawDelay = Number(delayInput.text.trim());
+        return {
+            tweenDuration: Number.isFinite(rawDuration) ? Math.max(0, rawDuration) : options.initial.tweenDuration,
+            tweenDelay: Number.isFinite(rawDelay) ? Math.max(0, rawDelay) : options.initial.tweenDelay,
+            easeType: composeGearEaseType(easeCombo.selectedIndex, inOutCombo.selectedIndex),
+        };
+    };
+
+    const changedFromInitial = (next: GearTweenSettingsValues): boolean => (
+        next.tweenDuration !== options.initial.tweenDuration
+        || next.tweenDelay !== options.initial.tweenDelay
+        || next.easeType !== options.initial.easeType
+    );
+
+    let settled = false;
+    let shouldCommit = true;
+    const finalize = (commit: boolean): void => {
+        if (settled) return;
+        settled = true;
+        popup.displayObject?.off?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+        const result = commit ? readCurrent() : null;
+        if (popup.parent) fgui.GRoot.inst.hidePopup(popup);
+        disposeGObject(popup);
+        options.onClose?.();
+        if (result && changedFromInitial(result)) options.onCommit?.(result);
+    };
+    const onUndisplay = (): void => {
+        finalize(shouldCommit);
+    };
+
+    if (curveEditBtn && options.onOpenCustomCurve) {
+        curveEditBtn.onClick(options.eventOwner, () => {
+            shouldCommit = true;
+            finalize(true);
+            options.onOpenCustomCurve?.();
+        });
+    }
+
+    popup.displayObject?.once?.(Laya.Event.UNDISPLAY, options.eventOwner, onUndisplay);
+    fgui.GRoot.inst.showPopup(popup, options.anchor);
+    clampPopupInsideRoot(popup);
+
+    return {
+        popup,
+        close(commit = false): void {
+            shouldCommit = commit;
+            finalize(commit);
+        },
+    };
+}
+
 export function configureChildObjectInput(
     control: fgui.GComponent,
     options: {
@@ -1196,6 +1675,7 @@ export function buildInlineListPanel(options: {
     eventOwner: object;
     onCommit: () => void;
     onOpenDetails: () => void;
+    onOpenItems?: () => void;
     onOpenGlobalScrollSettings?: () => void;
 }): InlinePanelBuildResult<InlineListEditorFields> {
     const {
@@ -1206,6 +1686,7 @@ export function buildInlineListPanel(options: {
         eventOwner,
         onCommit,
         onOpenDetails,
+        onOpenItems,
         onOpenGlobalScrollSettings,
     } = options;
     const current = selectedNode.listProperties!;
@@ -1296,6 +1777,17 @@ export function buildInlineListPanel(options: {
 
     let marginState = { ...current.margin };
     let clipSoftnessState = { ...current.clipSoftness };
+    let layoutOptionsState: ListLayoutOptionValues = {
+        autoResizeItem: current.autoResizeItem,
+        foldInvisibleItems: current.foldInvisibleItems,
+        scrollItemToViewOnClick: current.scrollItemToViewOnClick,
+    };
+    let treeSettingsState: TreeSettingsValues | null = isTree
+        ? {
+            indent: "indent" in current ? current.indent : 0,
+            clickToExpand: "clickToExpand" in current ? current.clickToExpand : 0,
+        }
+        : null;
     let scrollState: ScrollEditableValues = {
         scrollBarDisplay: current.scrollBarDisplay,
         scrollBarFlags: current.scrollBarFlags,
@@ -1307,8 +1799,12 @@ export function buildInlineListPanel(options: {
     };
     let activeMarginPopup: NativeInspectorPopupHandle | null = null;
     let activeScrollPopup: NativeInspectorPopupHandle | null = null;
+    let activeLayoutPopup: NativeInspectorPopupHandle | null = null;
+    let activeTreePopup: NativeInspectorPopupHandle | null = null;
     let lastMarginPopupClosedAt = 0;
     let lastScrollPopupClosedAt = 0;
+    let lastLayoutPopupClosedAt = 0;
+    let lastTreePopupClosedAt = 0;
     const closePopups = (commit = false): void => {
         if (activeMarginPopup) {
             const handle = activeMarginPopup;
@@ -1318,6 +1814,16 @@ export function buildInlineListPanel(options: {
         if (activeScrollPopup) {
             const handle = activeScrollPopup;
             activeScrollPopup = null;
+            handle.close(commit);
+        }
+        if (activeLayoutPopup) {
+            const handle = activeLayoutPopup;
+            activeLayoutPopup = null;
+            handle.close(commit);
+        }
+        if (activeTreePopup) {
+            const handle = activeTreePopup;
+            activeTreePopup = null;
             handle.close(commit);
         }
     };
@@ -1404,20 +1910,104 @@ export function buildInlineListPanel(options: {
         disposers.push(() => scrollEditBtn.offClick(eventOwner, onScrollEditClick));
     }
 
-    for (const detailButtonName of ["layoutEdit", "treeOption", "editItems"]) {
-        const btn = panel.getChild(detailButtonName)?.asButton;
-        if (!btn) continue;
-        setActionEnabled(btn, editable);
-        if (detailButtonName === "layoutEdit") btn.tooltips = "展开列表布局、边缘与高级设置";
-        if (detailButtonName === "treeOption") btn.tooltips = "编辑树视图缩进与展开方式";
-        if (detailButtonName === "editItems") btn.title = `编辑列表数据 (${current.listItems?.length || 0})`;
-        if (editable) btn.onClick(eventOwner, onOpenDetails);
+    const layoutEditBtn = panel.getChild("layoutEdit")?.asButton;
+    if (layoutEditBtn) {
+        setActionEnabled(layoutEditBtn, editable);
+        layoutEditBtn.tooltips = "列表布局选项";
+        if (editable) {
+            const onLayoutEditClick = (): void => {
+                if (Date.now() - lastLayoutPopupClosedAt < 120) return;
+                closePopups(false);
+                const handle = openNativeListLayoutPropsPopup({
+                    anchor: layoutEditBtn,
+                    eventOwner,
+                    initial: { ...layoutOptionsState },
+                    onCommit: (next) => {
+                        layoutOptionsState = { ...next };
+                        onCommit();
+                    },
+                    onClose: () => {
+                        if (activeLayoutPopup === handle) activeLayoutPopup = null;
+                        lastLayoutPopupClosedAt = Date.now();
+                    },
+                });
+                activeLayoutPopup = handle;
+            };
+            layoutEditBtn.onClick(eventOwner, onLayoutEditClick);
+            disposers.push(() => layoutEditBtn.offClick(eventOwner, onLayoutEditClick));
+        }
     }
 
-    if (editable) {
-        for (const control of [layoutCombo, renderOrder, selectionMode]) {
-            control.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
+    const treeOptionBtn = panel.getChild("treeOption")?.asButton;
+    if (treeOptionBtn) {
+        setActionEnabled(treeOptionBtn, editable && isTree);
+        treeOptionBtn.tooltips = "树视图设置";
+        if (editable && isTree && treeSettingsState) {
+            const onTreeOptionClick = (): void => {
+                if (Date.now() - lastTreePopupClosedAt < 120) return;
+                closePopups(false);
+                const handle = openNativeTreeSettingsPopup({
+                    anchor: treeOptionBtn,
+                    eventOwner,
+                    initial: { ...(treeSettingsState || { indent: 0, clickToExpand: 0 }) },
+                    onCommit: (next) => {
+                        treeSettingsState = { ...next };
+                        onCommit();
+                    },
+                    onClose: () => {
+                        if (activeTreePopup === handle) activeTreePopup = null;
+                        lastTreePopupClosedAt = Date.now();
+                    },
+                });
+                activeTreePopup = handle;
+            };
+            treeOptionBtn.onClick(eventOwner, onTreeOptionClick);
+            disposers.push(() => treeOptionBtn.offClick(eventOwner, onTreeOptionClick));
         }
+    }
+
+    const editItemsBtn = panel.getChild("editItems")?.asButton;
+    if (editItemsBtn) {
+        setActionEnabled(editItemsBtn, editable);
+        editItemsBtn.title = `编辑列表数据 (${current.listItems?.length || 0})`;
+        if (editable) {
+            const onEditItemsClick = (): void => {
+                closePopups(false);
+                if (onOpenItems) onOpenItems();
+                else onOpenDetails();
+            };
+            editItemsBtn.onClick(eventOwner, onEditItemsClick);
+            disposers.push(() => editItemsBtn.offClick(eventOwner, onEditItemsClick));
+        }
+    }
+
+    const syncListLayoutFieldStates = (): void => {
+        const mode = layoutCombo.selectedIndex;
+        const setNumericEnabled = (field: EditorNumericInput, active: boolean): void => {
+            const enabled = editable && active;
+            field.touchable = enabled;
+            field.grayed = !enabled;
+            field.editable = enabled;
+            field.titleColor = enabled ? "#bdbdbd" : "#878787";
+        };
+        setNumericEnabled(lineGap, mode !== 1);
+        setNumericEnabled(columnGap, mode !== 0);
+        setNumericEnabled(repeatX, mode === 2 || mode === 4);
+        setNumericEnabled(repeatY, mode === 3 || mode === 4);
+        setNumericEnabled(apexIndex, renderOrder.selectedIndex === 2);
+    };
+    syncListLayoutFieldStates();
+
+    if (editable) {
+        layoutCombo.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
+            syncListLayoutFieldStates();
+            onCommit();
+        });
+        renderOrder.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
+            syncListLayoutFieldStates();
+            onCommit();
+        });
+        selectionMode.on(fgui.Events.STATE_CHANGED, eventOwner, onCommit);
         overflow.on(fgui.Events.STATE_CHANGED, eventOwner, () => {
             syncListScrollEditVisibility();
             onCommit();
@@ -1439,7 +2029,7 @@ export function buildInlineListPanel(options: {
                 const cg = columnGap.numberValue;
                 const apex = apexIndex.numberValue;
                 if ([lc, cc, lg, cg, apex].some((v) => !Number.isFinite(v))) return null;
-                return {
+                const base: ListEditableProperties = {
                     ...structuredClone(latest),
                     layout: nextLayout,
                     align: alignCtrl.selectedIndex,
@@ -1464,8 +2054,20 @@ export function buildInlineListPanel(options: {
                     pageController,
                     margin: { ...marginState },
                     clipSoftness: { ...clipSoftnessState },
+                    autoResizeItem: layoutOptionsState.autoResizeItem,
+                    foldInvisibleItems: layoutOptionsState.foldInvisibleItems,
+                    scrollItemToViewOnClick: layoutOptionsState.scrollItemToViewOnClick,
                     defaultItem: defaultItem.trimmedText,
                 };
+                if (isTree && treeSettingsState) {
+                    return {
+                        ...base,
+                        treeView: true,
+                        indent: treeSettingsState.indent,
+                        clickToExpand: treeSettingsState.clickToExpand,
+                    };
+                }
+                return base;
             },
         },
     };
@@ -2853,11 +3455,50 @@ export function buildInlineGearPanel(options: {
             }
             const settingsBtn = row.getChild("gearSettings")?.asButton;
             if (settingsBtn) {
-                settingsBtn.tooltips = "编辑齿轮分页值与缓动参数";
+                settingsBtn.tooltips = "缓动参数设置（持续时间、延迟与缓动函数）";
                 setActionEnabled(settingsBtn, editable);
                 if (editable) {
-                    settingsBtn.onClick(eventOwner, onOpenGearDialog);
-                    disposers.push(() => settingsBtn.offClick(eventOwner, onOpenGearDialog));
+                    let activeGearSettingsPopup: NativeInspectorPopupHandle | null = null;
+                    let lastGearSettingsClosedAt = 0;
+                    const onGearSettingsClick = (): void => {
+                        if (Date.now() - lastGearSettingsClosedAt < 120) return;
+                        if (activeGearSettingsPopup) {
+                            const existing = activeGearSettingsPopup;
+                            activeGearSettingsPopup = null;
+                            existing.close(false);
+                        }
+                        const handle = openNativeGearSettingsPopup({
+                            anchor: settingsBtn,
+                            eventOwner,
+                            initial: {
+                                tweenDuration: Number(gear.tweenDuration ?? 0.3),
+                                tweenDelay: Number(gear.tweenDelay ?? 0),
+                                easeType: Number(gear.easeType ?? 5),
+                            },
+                            onOpenCustomCurve: onOpenGearDialog,
+                            onCommit: (next) => {
+                                const nextGears = structuredClone(model.gears);
+                                nextGears[index].tweenDuration = next.tweenDuration;
+                                nextGears[index].tweenDelay = next.tweenDelay;
+                                nextGears[index].easeType = next.easeType;
+                                onCommitGears(nextGears);
+                            },
+                            onClose: () => {
+                                if (activeGearSettingsPopup === handle) activeGearSettingsPopup = null;
+                                lastGearSettingsClosedAt = Date.now();
+                            },
+                        });
+                        activeGearSettingsPopup = handle;
+                    };
+                    settingsBtn.onClick(eventOwner, onGearSettingsClick);
+                    disposers.push(() => {
+                        settingsBtn.offClick(eventOwner, onGearSettingsClick);
+                        if (activeGearSettingsPopup) {
+                            const existing = activeGearSettingsPopup;
+                            activeGearSettingsPopup = null;
+                            existing.close(false);
+                        }
+                    });
                 }
             }
             const percentBtn = row.getChild("positionsInPercent")?.asButton;
@@ -3216,9 +3857,20 @@ export function buildInlineComponentInstancePanel(options: {
     eventOwner: object;
     onCommit: () => void;
     onOpenDetails: () => void;
+    onOpenComboItems?: () => void;
     quickPresets?: ProjectQuickPresets;
 }): InlinePanelBuildResult<InlineComponentInstanceEditorFields> | null {
-    const { selectedNode, controllers, editable, lineWidth, eventOwner, onCommit, onOpenDetails, quickPresets } = options;
+    const {
+        selectedNode,
+        controllers,
+        editable,
+        lineWidth,
+        eventOwner,
+        onCommit,
+        onOpenDetails,
+        onOpenComboItems,
+        quickPresets,
+    } = options;
     const instance = selectedNode.componentInstanceProperties;
     if (!instance || instance.extensionType === "ScrollBar") return null;
     const disposers: Array<() => void> = [];
@@ -3425,13 +4077,63 @@ export function buildInlineComponentInstancePanel(options: {
         });
         disposers.push(fontSizeBinding.dispose);
         const icon = configureInlineTextInput(panel, "icon", instance.icon, editable, eventOwner, onCommit);
+        let inputSettingsState = instance.inputSettings
+            ? structuredClone(instance.inputSettings)
+            : null;
+        let activeInputPopup: NativeInspectorPopupHandle | null = null;
+        let lastInputPopupClosedAt = 0;
+        const closeInputPopup = (commit = false): void => {
+            if (!activeInputPopup) return;
+            const handle = activeInputPopup;
+            activeInputPopup = null;
+            handle.close(commit);
+        };
+        disposers.push(() => closeInputPopup(false));
         const inputEdit = panel.getChild("inputEdit")?.asButton;
         if (inputEdit) {
-            inputEdit.tooltips = "编辑标签输入设置";
+            inputEdit.tooltips = "输入设置（最大长度、密码、输入限制、键盘类型、提示文字）";
             setActionEnabled(inputEdit, editable);
             if (editable) {
-                inputEdit.onClick(eventOwner, onOpenDetails);
-                disposers.push(() => inputEdit.offClick(eventOwner, onOpenDetails));
+                const onInputEditClick = (): void => {
+                    if (Date.now() - lastInputPopupClosedAt < 120) return;
+                    closeInputPopup(false);
+                    const initialInput: NativeInputPropsValues = {
+                        maxLength: inputSettingsState?.maxLength ?? 0,
+                        password: inputSettingsState?.password ?? false,
+                        restrict: inputSettingsState?.restrict ?? "",
+                        keyboardType: inputSettingsState?.keyboardType ?? 0,
+                        promptText: inputSettingsState?.promptText ?? "",
+                    };
+                    const handle = openNativeInputPropsPopup({
+                        anchor: inputEdit,
+                        eventOwner,
+                        initial: initialInput,
+                        onCommit: (next) => {
+                            const hasAnyInputField = next.maxLength > 0
+                                || next.password
+                                || next.restrict.length > 0
+                                || next.keyboardType > 0
+                                || next.promptText.length > 0;
+                            inputSettingsState = hasAnyInputField
+                                ? {
+                                    maxLength: next.maxLength,
+                                    password: next.password,
+                                    restrict: next.restrict.length > 0 ? next.restrict : null,
+                                    keyboardType: next.keyboardType,
+                                    promptText: next.promptText,
+                                }
+                                : null;
+                            onCommit();
+                        },
+                        onClose: () => {
+                            if (activeInputPopup === handle) activeInputPopup = null;
+                            lastInputPopupClosedAt = Date.now();
+                        },
+                    });
+                    activeInputPopup = handle;
+                };
+                inputEdit.onClick(eventOwner, onInputEditClick);
+                disposers.push(() => inputEdit.offClick(eventOwner, onInputEditClick));
             }
         }
         const sound = configureInlineTextInput(panel, "sound", instance.sound, editable, eventOwner, onCommit);
@@ -3456,6 +4158,7 @@ export function buildInlineComponentInstancePanel(options: {
                         titleColor: titleColorSet.selected ? currentTitleColor : "",
                         titleFontSize: titleFontSizeSet.selected ? fontSizeBinding.getValue() : 0,
                         icon: icon.text.trim(),
+                        inputSettings: inputSettingsState ? structuredClone(inputSettingsState) : null,
                         sound: sound.text.trim(),
                         soundVolumeScale: Math.max(0, Math.min(1, volume.numberValue / 100)),
                     }
@@ -3604,8 +4307,12 @@ export function buildInlineComponentInstancePanel(options: {
             editItemsBtn.title = `编辑列表项目 (${instance.items?.length || 0})`;
             setActionEnabled(editItemsBtn, editable);
             if (editable) {
-                editItemsBtn.onClick(eventOwner, onOpenDetails);
-                disposers.push(() => editItemsBtn.offClick(eventOwner, onOpenDetails));
+                const onEditComboItems = (): void => {
+                    if (onOpenComboItems) onOpenComboItems();
+                    else onOpenDetails();
+                };
+                editItemsBtn.onClick(eventOwner, onEditComboItems);
+                disposers.push(() => editItemsBtn.offClick(eventOwner, onEditComboItems));
             }
         }
         panel.setSize(lineWidth, 272);

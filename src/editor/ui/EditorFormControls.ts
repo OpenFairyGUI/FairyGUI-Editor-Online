@@ -2,6 +2,7 @@ import {
     fairyGuiColorToRgbHex,
     replaceFairyGuiColorRgb,
 } from "../runtime/FairyGuiColor";
+import { disposeCascadingPopupMenu } from "./EditorCascadingPopupMenu";
 import {
     EditorNumericInput,
     EditorTextInput,
@@ -24,6 +25,119 @@ export function addDialogBackground(content: fgui.GComponent, color = "#303030")
     }
     background.drawRect(0, "#000000", color);
     content.addChildAt(background, 0);
+}
+
+export function prepareFixedConfirmDialog(
+    title: string,
+    width: number,
+    height: number,
+    options?: string | {
+        backgroundColor?: string;
+        keepHint?: boolean;
+        keepButtons?: boolean;
+    },
+): fgui.GComponent {
+    const resolved = typeof options === "string"
+        ? { backgroundColor: options, keepHint: false, keepButtons: false }
+        : {
+            backgroundColor: options?.backgroundColor ?? "#303030",
+            keepHint: options?.keepHint ?? false,
+            keepButtons: options?.keepButtons ?? false,
+        };
+    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
+    content.relations?.clearAll?.();
+    content.setSize(width, height);
+    const frame = content.getChild("frame");
+    if (frame) {
+        frame.relations?.clearAll?.();
+        frame.setXY(0, 0);
+        frame.setSize(width, height);
+        frame.asLabel.title = title;
+    }
+    addDialogBackground(content, resolved.backgroundColor);
+    for (const childName of ["n1", "n2", "n3"]) {
+        const child = content.getChild(childName);
+        if (!child) continue;
+        child.relations?.clearAll?.();
+        if (childName === "n2") {
+            child.visible = resolved.keepHint;
+        } else {
+            child.visible = resolved.keepButtons;
+        }
+    }
+    return content;
+}
+
+export function createDialogSectionCard(
+    parent: fgui.GComponent,
+    name: string,
+    title: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+): fgui.GComponent {
+    const card = new fgui.GComponent();
+    card.name = name;
+    card.setXY(x, y);
+    card.setSize(width, height);
+
+    const borderBg = new fgui.GGraph();
+    borderBg.name = `${name}Bg`;
+    borderBg.touchable = false;
+    borderBg.setXY(0, 0);
+    borderBg.setSize(width, height);
+    borderBg.drawRect(1, "#262626", "#383838");
+    card.addChild(borderBg);
+
+    const headerBg = new fgui.GGraph();
+    headerBg.name = `${name}HeaderBg`;
+    headerBg.touchable = false;
+    headerBg.setXY(1, 1);
+    headerBg.setSize(Math.max(1, width - 2), 23);
+    headerBg.drawRect(0, "#000000", "#424242");
+    card.addChild(headerBg);
+
+    const headerDivider = new fgui.GGraph();
+    headerDivider.name = `${name}HeaderDivider`;
+    headerDivider.touchable = false;
+    headerDivider.setXY(1, 24);
+    headerDivider.setSize(Math.max(1, width - 2), 1);
+    headerDivider.drawRect(0, "#000000", "#292828");
+    card.addChild(headerDivider);
+
+    const titleField = new fgui.GTextField();
+    titleField.name = `${name}Title`;
+    titleField.touchable = false;
+    titleField.fontSize = 12;
+    titleField.bold = true;
+    titleField.color = "#d8d8d8";
+    titleField.singleLine = true;
+    titleField.valign = "middle";
+    titleField.setXY(10, 2);
+    titleField.setSize(Math.max(1, width - 20), 20);
+    titleField.text = title;
+    card.addChild(titleField);
+
+    parent.addChild(card);
+    return card;
+}
+
+export function addDialogFooterDivider(
+    parent: fgui.GComponent,
+    name: string,
+    x: number,
+    y: number,
+    width: number,
+): fgui.GGraph {
+    const divider = new fgui.GGraph();
+    divider.name = name;
+    divider.touchable = false;
+    divider.setXY(x, y);
+    divider.setSize(width, 1);
+    divider.drawRect(0, "#292828", "#292828");
+    parent.addChild(divider);
+    return divider;
 }
 
 export function addInspectorLine(
@@ -339,6 +453,7 @@ export function createTimelineComboBox(
 
 export function disposePopupMenu(menu: fgui.PopupMenu | null | undefined): void {
     if (!menu) return;
+    disposeCascadingPopupMenu(menu);
     if (menu.contentPane) {
         fgui.GRoot.inst?.hidePopup(menu.contentPane);
     }

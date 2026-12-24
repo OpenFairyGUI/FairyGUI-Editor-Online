@@ -70,13 +70,14 @@ import {
 } from "../services/BrowserProjectImport";
 import type { AuthoringDialogController } from "./AuthoringDialogController";
 import {
-    addDialogBackground,
     addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
     createTimelineComboBox,
+    prepareFixedConfirmDialog,
     setActionEnabled,
 } from "./EditorFormControls";
+import { addPopupSubMenuItem } from "./EditorCascadingPopupMenu";
 import type { LibraryResourceFolderSelector } from "./LibraryController";
 import type { LibraryItemData } from "./ProjectTreeInteractionController";
 import type { EditorActionId } from "../EditorShellConfig";
@@ -227,9 +228,9 @@ export class ResourceAuthoringController {
         }
     }
 
-    private showImportHistoryMenu(anchor: fgui.GObject | null): void {
+    private buildImportHistoryMenu(): fgui.PopupMenu {
         this.syncImportHistoryWorkspace();
-        const menu = this.createActionMenu();
+        const menu = new fgui.PopupMenu();
         if (this.importHistory.length === 0) {
             const empty = this.addMenuItem(menu, "desktopMenuImportHistoryEmpty", "暂无资源导入记录", () => undefined);
             this.setActionEnabled(empty, false);
@@ -262,7 +263,7 @@ export class ResourceAuthoringController {
                 this.setStatus("资源导入历史已清除，临时重试文件已回收。");
             });
         }
-        this.showActionMenu(menu, anchor, "resource-import-history", "已打开资源导入历史；失败项可独立重试。 ");
+        return menu;
     }
 
     private get selectedResourceFolder(): LibraryResourceFolderSelector | null {
@@ -1357,8 +1358,15 @@ export class ResourceAuthoringController {
             void this.addResourceFolder();
         });
         this.setActionEnabled(addFolder, templateEnabled);
-        const createSubmenu = this.addMenuItem(menu, "desktopMenuCreateTemplates", "新建扩展组件与资源 ▸", () => {
-            this.showCreateTemplatesMenu(anchor);
+        const createSubmenu = addPopupSubMenuItem(menu, {
+            name: "desktopMenuCreateTemplates",
+            title: "新建扩展组件与资源",
+            minWidth: 220,
+            buildMenu: () => this.buildCreateTemplatesMenu(),
+            onShow: () => {
+                this.setDebugAttribute("data-fairy-editor-menu", "resource-create");
+                this.setStatus("已打开新建扩展组件与资源菜单。");
+            },
         });
         this.setActionEnabled(createSubmenu, templateEnabled);
 
@@ -1388,8 +1396,15 @@ export class ResourceAuthoringController {
         const selectedComponent = selectedResource?.type === "Component" ? this.getSelectedComponent() : null;
         if (selectedResource) {
             menu.addSeperator();
-            const editable = ["ImageResource", "SoundResource", "FontResource", "MovieClipResource", "Component"]
-                .includes(selectedResource.type);
+            const editable = [
+                "ImageResource",
+                "SoundResource",
+                "FontResource",
+                "MovieClipResource",
+                "SpineResource",
+                "DragonBonesResource",
+                "Component",
+            ].includes(selectedResource.type);
             const rename = this.addMenuItem(menu, "desktopMenuRenameResource", "重命名资源…", () => {
                 void this.applyAuthoringResourceRename();
             });
@@ -1426,6 +1441,8 @@ export class ResourceAuthoringController {
                 this.addMenuItem(menu, "desktopMenuRemoveAssetResource", "删除资源", () => {
                     this.requestAuthoringRemoveAssetResource();
                 });
+            } else if (selectedResource.type === "SpineResource" || selectedResource.type === "DragonBonesResource") {
+                this.addMenuItem(menu, "desktopMenuEditSkeletonResource", "编辑骨骼属性…", () => this.authoringDialogs.showSkeletonEditor());
             }
             this.addMenuItem(
                 menu,
@@ -1496,11 +1513,25 @@ export class ResourceAuthoringController {
             });
         }
         menu.addSeperator();
-        this.addMenuItem(menu, "desktopMenuImportResourcesSubmenu", "导入外部资源与包 ▸", () => {
-            this.showImportResourcesMenu(anchor);
+        addPopupSubMenuItem(menu, {
+            name: "desktopMenuImportResourcesSubmenu",
+            title: "导入外部资源与包",
+            minWidth: 236,
+            buildMenu: () => this.buildImportResourcesMenu(),
+            onShow: () => {
+                this.setDebugAttribute("data-fairy-editor-menu", "resource-import");
+                this.setStatus("已打开资源导入菜单。");
+            },
         });
-        this.addMenuItem(menu, "desktopMenuExportResourcesSubmenu", "导出资源与工作区 ▸", () => {
-            this.showExportResourcesMenu(anchor, selectedResources);
+        addPopupSubMenuItem(menu, {
+            name: "desktopMenuExportResourcesSubmenu",
+            title: "导出资源与工作区",
+            minWidth: 220,
+            buildMenu: () => this.buildExportResourcesMenu(selectedResources),
+            onShow: () => {
+                this.setDebugAttribute("data-fairy-editor-menu", "resource-export");
+                this.setStatus("已打开资源导出菜单。");
+            },
         });
         const inspect = this.addMenuItem(menu, "desktopMenuInspectResource", "显示资源属性", () => {
             this.showSelectedResourceInspector();
@@ -1509,8 +1540,8 @@ export class ResourceAuthoringController {
         this.showActionMenu(menu, anchor, "resource", "已打开资源菜单。");
     }
 
-    private showCreateTemplatesMenu(anchor: fgui.GObject | null): void {
-        const menu = this.createActionMenu();
+    private buildCreateTemplatesMenu(): fgui.PopupMenu {
+        const menu = new fgui.PopupMenu();
         const templateEnabled = this.options.isLiveSession() && Boolean(this.getSelectedPackage());
         for (const [name, title, kind] of [
             ["desktopMenuCreateButton", "新建按钮…", "button"],
@@ -1534,11 +1565,11 @@ export class ResourceAuthoringController {
         });
         this.setActionEnabled(createMovieClip, templateEnabled);
         this.setActionEnabled(createBitmapFont, templateEnabled);
-        this.showActionMenu(menu, anchor, "resource-create", "已打开新建扩展组件与资源菜单。");
+        return menu;
     }
 
-    private showImportResourcesMenu(anchor: fgui.GObject | null): void {
-        const menu = this.createActionMenu();
+    private buildImportResourcesMenu(): fgui.PopupMenu {
+        const menu = new fgui.PopupMenu();
         const liveSession = this.options.isLiveSession();
         const canImportIntoPkg = liveSession && Boolean(this.getSelectedPackage());
         const importImage = this.addMenuItem(menu, "desktopMenuImportImage", "导入图片…", () => {
@@ -1590,17 +1621,23 @@ export class ResourceAuthoringController {
             });
         }
         menu.addSeperator();
-        this.addMenuItem(menu, "desktopMenuResourceImportHistory", "导入历史与失败重试…", () => {
-            this.showImportHistoryMenu(anchor);
+        addPopupSubMenuItem(menu, {
+            name: "desktopMenuResourceImportHistory",
+            title: "导入历史与失败重试…",
+            minWidth: 236,
+            buildMenu: () => this.buildImportHistoryMenu(),
+            onShow: () => {
+                this.setDebugAttribute("data-fairy-editor-menu", "resource-import-history");
+                this.setStatus("已打开资源导入历史；失败项可独立重试。");
+            },
         });
-        this.showActionMenu(menu, anchor, "resource-import", "已打开资源导入菜单。");
+        return menu;
     }
 
-    private showExportResourcesMenu(
-        anchor: fgui.GObject | null,
+    private buildExportResourcesMenu(
         selectedResources: EditorResourceSelector[],
-    ): void {
-        const menu = this.createActionMenu();
+    ): fgui.PopupMenu {
+        const menu = new fgui.PopupMenu();
         const liveSession = this.options.isLiveSession();
         if (this.options.hasEditorAction("resource:exportFairyPackage")) {
             const item = this.addMenuItem(menu, "desktopMenuExportFairyPackage", "导出所选资源包…", () => {
@@ -1624,7 +1661,7 @@ export class ResourceAuthoringController {
                 this.runEditorAction("toolbar:exportWorkspace");
             });
         }
-        this.showActionMenu(menu, anchor, "resource-export", "已打开资源导出菜单。");
+        return menu;
     }
 
     async addResourceFolder(): Promise<void> {
@@ -1851,14 +1888,8 @@ export class ResourceAuthoringController {
         const dialog = new fgui.Window();
         dialog.modal = true;
         dialog.name = "desktopReplaceReferenceTargetDialog";
-        const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-        content.setSize(440, 196);
-        addDialogBackground(content);
+        const content = prepareFixedConfirmDialog("选择替换目标资源", 440, 196);
         dialog.contentPane = content;
-        content.getChild("frame").asLabel.title = "选择替换目标资源";
-        content.getChild("n1").visible = false;
-        content.getChild("n2").visible = false;
-        content.getChild("n3").visible = false;
         addInspectorLine(
             content,
             "replaceRefSourceInfo",

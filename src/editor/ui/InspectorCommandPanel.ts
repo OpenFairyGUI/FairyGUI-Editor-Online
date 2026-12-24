@@ -50,6 +50,7 @@ import {
     buildSelectObjectPanel,
     layoutRelationPropsItemRow,
     layoutSelectObjectPanel,
+    openNativeFilterPropsPopup,
     type InlineComponentInstanceEditorFields,
     type InlineDisplayPageControllerFields,
     type InlineGraphEditorFields,
@@ -60,6 +61,7 @@ import {
     type InlineLoaderEditorFields,
     type InlineMovieClipEditorFields,
     type InlineTextInputEditorFields,
+    type NativeInspectorPopupHandle,
     type SelectObjectPanelHandle,
 } from "./InspectorInlinePanels";
 
@@ -80,7 +82,9 @@ export type InspectorPanelAction =
     | "properties:loader"
     | "properties:loader3d"
     | "properties:list"
+    | "properties:listItems"
     | "properties:componentInstance"
+    | "properties:componentComboItems"
     | "properties:componentCustomValues"
     | "component:properties"
     | "component:extension"
@@ -120,6 +124,7 @@ type InspectorPanelFields = {
     customData: fgui.GTextInput | null;
     blendMode: fgui.GComboBox | null;
     filter: fgui.GComboBox | null;
+    filterData: string | null;
     textEditor: {
         text: fgui.GLabel;
         font: fgui.GLabel;
@@ -224,6 +229,7 @@ function createFields(): InspectorPanelFields {
         customData: null,
         blendMode: null,
         filter: null,
+        filterData: null,
         textEditor: null,
         imageEditor: null,
         movieClipEditor: null,
@@ -400,12 +406,16 @@ export class InspectorCommandPanel {
             ? "九宫格与缩放"
             : resourceType === "MovieClipResource"
                 ? "帧序列与间隔"
-                : "字形与纹理";
+                : resourceType === "SpineResource" || resourceType === "DragonBonesResource"
+                    ? "尺寸、锚点与图集"
+                    : "字形与纹理";
         const title = resourceType === "ImageResource"
             ? "图片设置"
             : resourceType === "MovieClipResource"
                 ? "动画设置"
-                : "字体设置";
+                : resourceType === "SpineResource" || resourceType === "DragonBonesResource"
+                    ? "骨骼设置"
+                    : "字体设置";
         this.appendActionSection("ResourceEdit", title, label, "编辑资源…", "resource:edit", editable, lineWidth);
     }
 
@@ -1039,6 +1049,7 @@ export class InspectorCommandPanel {
                 eventOwner: this,
                 onCommit: () => this.emit("command:apply"),
                 onOpenDetails: () => this.emit("properties:list"),
+                onOpenItems: () => this.emit("properties:listItems"),
                 onOpenGlobalScrollSettings: () => this.emit("project:scrollSettings"),
             });
             this.inlineDisposers.push(...builtList.disposers);
@@ -1068,6 +1079,7 @@ export class InspectorCommandPanel {
                     eventOwner: this,
                     onCommit: () => this.emit("command:apply"),
                     onOpenDetails: () => this.emit("properties:componentInstance"),
+                    onOpenComboItems: () => this.emit("properties:componentComboItems"),
                     quickPresets: options.quickPresets,
                 });
                 const label = EXTENSION_TYPE_LABELS_ZH[instance.extensionType] || instance.extensionType;
@@ -1196,8 +1208,46 @@ export class InspectorCommandPanel {
             }
             const filterEdit = effectPanel.getChild("filterEdit").asButton;
             filterEdit.visible = selectedNode.filter === "color";
+            filterEdit.tooltips = "编辑颜色滤镜参数（亮度、对比度、饱和度、色相）";
             setActionEnabled(filterEdit, liveSession);
-            this.bind(filterEdit, "properties:common");
+            if (liveSession) {
+                let activeFilterPopup: NativeInspectorPopupHandle | null = null;
+                let lastFilterPopupClosedAt = 0;
+                const closeFilterPopup = (commit = false): void => {
+                    if (!activeFilterPopup) return;
+                    const handle = activeFilterPopup;
+                    activeFilterPopup = null;
+                    handle.close(commit);
+                };
+                const onFilterEditClick = (): void => {
+                    if (Date.now() - lastFilterPopupClosedAt < 120) return;
+                    closeFilterPopup(false);
+                    const rawFilterData = this.fields.filterData ?? selectedNode.filterData;
+                    const parsed = rawFilterData.split(",").map((value) => Number(value.trim()));
+                    const initial: [number, number, number, number] = parsed.length === 4 && parsed.every(Number.isFinite)
+                        ? [parsed[0], parsed[1], parsed[2], parsed[3]]
+                        : [0, 0, 0, 0];
+                    const handle = openNativeFilterPropsPopup({
+                        anchor: filterEdit,
+                        eventOwner: this,
+                        initial,
+                        onCommit: (next) => {
+                            this.fields.filterData = next.join(",");
+                            this.emit("command:apply");
+                        },
+                        onClose: () => {
+                            if (activeFilterPopup === handle) activeFilterPopup = null;
+                            lastFilterPopupClosedAt = Date.now();
+                        },
+                    });
+                    activeFilterPopup = handle;
+                };
+                filterEdit.onClick(this, onFilterEditClick);
+                this.inlineDisposers.push(() => {
+                    filterEdit.offClick(this, onFilterEditClick);
+                    closeFilterPopup(false);
+                });
+            }
             this.appendSection("Effect", "效果", effectPanel, lineWidth);
         }
 

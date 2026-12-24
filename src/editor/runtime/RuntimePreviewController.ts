@@ -529,6 +529,7 @@ export class RuntimePreviewController {
         packageName: string,
         component: ProjectSnapshotComponent | null,
         selectedNodeIds: string[],
+        packageId = "",
     ): void {
         if (this.disposed) return;
         const refreshRevision = ++this.refreshRevision;
@@ -540,12 +541,14 @@ export class RuntimePreviewController {
             return;
         }
 
-        if (
-            this.previewRoot
+        const isSameComponent = this.previewRoot
             && this.previewPackageName === packageName
             && this.previewComponentId === component.id
-            && this.previewSourceRevision === sourceRevision
-        ) {
+            && (
+                this.previewSourceRevision === sourceRevision
+                || this.previewSourceRevision.startsWith("live_preview:")
+            );
+        if (isSameComponent) {
             this.projectedComponent = component;
             this.synchronizeAuthoringObjects(component);
             this.layout();
@@ -554,7 +557,23 @@ export class RuntimePreviewController {
         }
 
         this.clearPreview();
-        void this.loadRuntimePackage(refreshRevision, projectId, packageName, component);
+        void this.loadRuntimePackage(refreshRevision, projectId, packageName, component, packageId, false);
+    }
+
+    compileLivePreview(
+        projectId: string,
+        packageId: string,
+        packageName: string,
+        component: ProjectSnapshotComponent | null,
+        selectedNodeIds: string[],
+    ): Promise<void> {
+        if (this.disposed || !packageId || !packageName || !component) {
+            return Promise.resolve();
+        }
+        const refreshRevision = ++this.refreshRevision;
+        this.selectNodes(selectedNodeIds);
+        this.clearPreview();
+        return this.loadRuntimePackage(refreshRevision, projectId, packageName, component, packageId, true);
     }
 
     resetRuntimePackages(): void {
@@ -588,8 +607,13 @@ export class RuntimePreviewController {
         projectId: string,
         packageName: string,
         component: ProjectSnapshotComponent,
+        packageId = "",
+        forceCompile = false,
     ): Promise<void> {
-        const result = await this.runtimePackageLoader.ensureLoaded(projectId, packageName);
+        const liveTarget = packageId && component.id
+            ? { packageId, componentResourceId: component.id, forceCompile }
+            : undefined;
+        const result = await this.runtimePackageLoader.ensureLoaded(projectId, packageName, true, liveTarget);
         if (this.disposed || refreshRevision !== this.refreshRevision) return;
 
         this.onRuntimePackageLoad?.(result);

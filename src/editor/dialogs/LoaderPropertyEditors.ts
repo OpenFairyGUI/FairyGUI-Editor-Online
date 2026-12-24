@@ -12,13 +12,14 @@ import {
     replaceFairyGuiColorRgb,
 } from "../runtime/FairyGuiColor";
 import {
-    addDialogBackground,
+    addDialogFooterDivider,
     addInspectorLine,
     bindColorInputWithPreset,
     bindModalDialogLifecycle,
-    createInspectorButton,
+    createDialogButton,
     createInspectorTextInput,
     openBrowserColorPicker,
+    prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
@@ -39,12 +40,7 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopLoaderPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, 450);
-    addDialogBackground(content);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} · 装载器`;
-    content.getChild("n2").visible = false;
+    const content = prepareFixedConfirmDialog(`${selectedNode.name || selectedNode.id} · 装载器`, 310, 456, { keepButtons: true });
 
     const panel = fgui.UIPackage.createObject("Builder", "LoaderPropsPanel").asCom;
     panel.name = "loaderPropertiesPanel";
@@ -141,15 +137,17 @@ export function showLoaderPropertiesEditor(options: PropertyEditorContext): void
     content.addChild(showErrorSign);
     addInspectorLine(content, "loaderCommonBoundary", "缩放与滤镜请直接在右侧基本/效果面板中编辑。", 20, 388, 270, "#8ccf7e");
 
-    const applyButton = createInspectorButton(content, "loaderPropertiesApply", "应用", 20, 418, 80);
+    addDialogFooterDivider(content, "loaderFooterDivider", 16, 409, 278);
+    const applyButton = createDialogButton(content, "loaderPropertiesApply", "应用", 20, 418, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
     saveButton.setXY(115, 418);
-    saveButton.setSize(80, 22);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
     closeButton.setXY(210, 418);
-    closeButton.setSize(80, 22);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
     content.setChildIndex(saveButton, content.numChildren - 1);
     content.setChildIndex(closeButton, content.numChildren - 1);
 
@@ -261,12 +259,7 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopLoader3DPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, 348);
-    addDialogBackground(content);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} · 3D 装载器`;
-    content.getChild("n2").visible = false;
+    const content = prepareFixedConfirmDialog(`${selectedNode.name || selectedNode.id} · 3D 装载器`, 310, 352, { keepButtons: true });
 
     const panel = fgui.UIPackage.createObject("Builder", "Loader3DPropsPanel").asCom;
     panel.name = "loader3DPropertiesPanel";
@@ -307,15 +300,17 @@ export function showLoader3DPropertiesEditor(options: PropertyEditorContext): vo
     const frameInput = createInspectorTextInput(content, "loader3DFrame", 107, 227, 58, String(current.frame), true);
     const skinInput = createInspectorTextInput(content, "loader3DSkinName", 107, 257, 152, current.skinName, true);
 
-    const applyButton = createInspectorButton(content, "loader3DPropertiesApply", "应用", 20, 308, 80);
+    addDialogFooterDivider(content, "loader3DFooterDivider", 16, 299, 278);
+    const applyButton = createDialogButton(content, "loader3DPropertiesApply", "应用", 20, 308, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
     saveButton.setXY(115, 308);
-    saveButton.setSize(80, 22);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
     closeButton.setXY(210, 308);
-    closeButton.setSize(80, 22);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
     content.setChildIndex(saveButton, content.numChildren - 1);
     content.setChildIndex(closeButton, content.numChildren - 1);
 

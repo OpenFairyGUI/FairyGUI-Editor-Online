@@ -11,13 +11,14 @@ import {
     type GroupEditableProperties,
 } from "../model/EditorCommand";
 import {
-    addDialogBackground,
+    addDialogFooterDivider,
     addInspectorLine,
     bindModalDialogLifecycle,
-    createInspectorButton,
+    createDialogButton,
     createInspectorCheckButton,
     createInspectorTextInput,
     createTimelineComboBox,
+    prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
 import type { EditorNumericInput } from "../ui/EditorUiExtensions";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
@@ -263,13 +264,7 @@ export function showGroupPropertiesEditor(options: PropertyEditorContext): void 
 function createDialog(title: string, height: number): fgui.Window {
     const dialog = new fgui.Window();
     dialog.modal = true;
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, height);
-    addDialogBackground(content);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = title;
-    content.getChild("n2").visible = false;
-    dialog.contentPane = content;
+    dialog.contentPane = prepareFixedConfirmDialog(title, 310, height, { keepButtons: true });
     return dialog;
 }
 
@@ -281,15 +276,19 @@ function bindDialogActions(
     apply: (close: boolean) => Promise<boolean>,
 ): void {
     const content = dialog.contentPane!;
-    const applyButton = createInspectorButton(content, `${prefix}PropertiesApply`, "应用", 20, y, 80);
+    addDialogFooterDivider(content, `${prefix}FooterDivider`, 16, y - 9, 278);
+    const applyButton = createDialogButton(content, `${prefix}PropertiesApply`, "应用", 20, y, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
     saveButton.setXY(115, y);
-    saveButton.setSize(80, 22);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
     closeButton.setXY(210, y);
-    closeButton.setSize(80, 22);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
+    content.setChildIndex(saveButton, content.numChildren - 1);
+    content.setChildIndex(closeButton, content.numChildren - 1);
     let busy = false;
     const run = async (close: boolean): Promise<void> => {
         if (busy) return;

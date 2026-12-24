@@ -37,6 +37,7 @@ import {
     createInspectorButton,
     disposePopupMenu,
     openBrowserColorPicker,
+    prepareFixedConfirmDialog,
     setActionEnabled,
     setOverflowText,
 } from "../ui/EditorFormControls";
@@ -77,13 +78,8 @@ function showBrowserLanguageAuditPreviewDialog(
     const previewDialog = new fgui.Window();
     previewDialog.modal = true;
     previewDialog.name = "desktopLanguageAuditPreviewDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(660, 500);
+    const content = prepareFixedConfirmDialog(title, 660, 500);
     previewDialog.contentPane = content;
-    content.getChild("frame").asLabel.title = title;
-    content.getChild("n1").visible = false;
-    content.getChild("n2").visible = false;
-    content.getChild("n3").visible = false;
 
     const summaryText = formatBrowserLanguageAuditSummary(report, sourceOnly);
     const summaryLine = addInspectorLine(content, "languageAuditSummary", summaryText, 14, 30, 632, "#bdbdbd");

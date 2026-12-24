@@ -18,16 +18,18 @@ import {
     replaceFairyGuiColorRgb,
 } from "../runtime/FairyGuiColor";
 import {
-    addInspectorLine,
-    addDialogBackground,
+    addDialogFooterDivider,
     bindDropdownPickerButton,
     bindModalDialogLifecycle,
+    createDialogButton,
+    createDialogSectionCard,
     createInspectorButton,
     createInspectorTextInput,
     createTimelineComboBox,
     disposeGObject,
     disposePopupMenu,
     openBrowserColorPicker,
+    prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
 
 export type ComponentPropertyEditorContext = {
@@ -211,16 +213,34 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopComponentPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(600, 570);
-    addDialogBackground(content);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedComponent.name} - Component`;
-    content.getChild("n2").visible = false;
+    const dialogWidth = 624;
+    const dialogHeight = 580;
+    const leftColumnX = 16;
+    const rightColumnX = 318;
+    const columnWidth = 290;
+    const content = prepareFixedConfirmDialog(
+        `${selectedComponent.name} - 组件属性`,
+        dialogWidth,
+        dialogHeight,
+    );
+
+    const basicCard = createDialogSectionCard(
+        content,
+        "componentBasicSectionCard",
+        "基础属性",
+        leftColumnX,
+        34,
+        columnWidth,
+        394,
+    );
     const panel = fgui.UIPackage.createObject("Builder", "ComPropsPanel").asCom;
     panel.name = "componentPropertiesPanel";
-    panel.setXY(20, 34);
-    content.addChild(panel);
+    panel.setXY(10, 27);
+    const anchorCheckbox = panel.getChild("anchor");
+    if (anchorCheckbox) anchorCheckbox.x = 87;
+    const opaqueCheckbox = panel.getChild("opaque");
+    if (opaqueCheckbox) opaqueCheckbox.x = 87;
+    basicCard.addChild(panel);
 
     const label = (name: string): fgui.GLabel => panel.getChild(name).asLabel;
     label("width").title = String(selectedComponent.width);
@@ -244,7 +264,7 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     bgColorEnabled.selected = current.bgColorEnabled;
 
     const overflow = panel.getChild("overflow2").asComboBox;
-    overflow.items = ["Visible", "Hidden", "Scroll horizontal", "Scroll vertical", "Scroll both"];
+    overflow.items = ["可见", "隐藏", "水平滚动", "垂直滚动", "自由滚动"];
     overflow.values = ["visible", "hidden", "scroll-horizontal", "scroll-vertical", "scroll-both"];
     overflow.selectedIndex = current.overflow === 2 ? current.scrollType + 2 : current.overflow;
 
@@ -316,8 +336,10 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
 
     let scrollDraft = structuredClone(current);
     let activeScrollDialog: fgui.Window | null = null;
-    panel.getChild("scrollEdit").enabled = true;
-    panel.getChild("scrollEdit").asButton.onClick(options.eventOwner, () => {
+    const scrollEditButton = panel.getChild("scrollEdit").asButton;
+    scrollEditButton.enabled = true;
+    scrollEditButton.tooltips = "滚动设置…";
+    scrollEditButton.onClick(options.eventOwner, () => {
         disposeGObject(activeScrollDialog);
         const scrollDialog = new fgui.Window();
         scrollDialog.modal = true;
@@ -328,25 +350,24 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
                 if (activeScrollDialog === scrollDialog) activeScrollDialog = null;
             },
         });
-        const scrollContent = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-        scrollContent.setSize(284, 590);
-        scrollContent.getChild("n2").visible = false;
-        const scrollFrame = scrollContent.getChild("frame");
-        if (scrollFrame) scrollFrame.asLabel.title = "Scroll settings";
         const scrollPanel = fgui.UIPackage.createObject("Builder", "ScrollPropsPanel").asCom;
-        scrollPanel.setXY(20, 30);
+        const scrollDialogWidth = Math.max(304, Math.ceil(scrollPanel.width) + 32);
+        const scrollPanelHeight = Math.max(480, Math.ceil(scrollPanel.height));
+        const scrollDialogHeight = scrollPanelHeight + 88;
+        const scrollContent = prepareFixedConfirmDialog("滚动设置", scrollDialogWidth, scrollDialogHeight);
+        scrollPanel.setXY(Math.round((scrollDialogWidth - scrollPanel.width) / 2), 34);
         scrollContent.addChild(scrollPanel);
         const scrollLabel = (name: string): fgui.GLabel => scrollPanel.getChild(name).asLabel;
         const display = scrollPanel.getChild("scrollBarDisplay").asComboBox;
-        display.items = ["Default", "Visible", "Auto", "Hidden"];
+        display.items = ["默认", "可见", "自动", "隐藏"];
         display.values = ["0", "1", "2", "3"];
         display.selectedIndex = scrollDraft.scrollBarDisplay;
         const bounce = scrollPanel.getChild("scrollBounceBackEffect").asComboBox;
-        bounce.items = ["Default", "Enabled", "Disabled"];
+        bounce.items = ["默认", "启用", "禁用"];
         bounce.values = ["0", "1", "2"];
         bounce.selectedIndex = scrollDraft.scrollBarFlags & 64 ? 1 : scrollDraft.scrollBarFlags & 128 ? 2 : 0;
         const touch = scrollPanel.getChild("scrollTouchEffect").asComboBox;
-        touch.items = ["Default", "Enabled", "Disabled"];
+        touch.items = ["默认", "启用", "禁用"];
         touch.values = ["0", "1", "2"];
         touch.selectedIndex = scrollDraft.scrollBarFlags & 16 ? 1 : scrollDraft.scrollBarFlags & 32 ? 2 : 0;
         for (const [name, value] of [
@@ -366,12 +387,10 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         ] as const;
         for (const [name, bit] of flagControls) scrollPanel.getChild(name).asButton.selected = Boolean(scrollDraft.scrollBarFlags & bit);
         scrollPanel.getChild("globalSettings").enabled = false;
-        const saveScroll = scrollContent.getChild("n1").asButton;
-        saveScroll.title = "保存";
-        saveScroll.setXY(92, 550);
-        const closeScroll = scrollContent.getChild("n3").asButton;
-        closeScroll.title = "关闭";
-        closeScroll.setXY(180, 550);
+        const scrollFooterY = scrollDialogHeight - 38;
+        addDialogFooterDivider(scrollContent, "scrollSettingsFooterDivider", 16, scrollFooterY - 10, scrollDialogWidth - 32);
+        const saveScroll = createDialogButton(scrollContent, "scrollSettingsSave", "保存", scrollDialogWidth - 186, scrollFooterY, 80, 25);
+        const closeScroll = createDialogButton(scrollContent, "scrollSettingsClose", "关闭", scrollDialogWidth - 96, scrollFooterY, 80, 25);
         saveScroll.onClick(options.eventOwner, () => {
             const margins = ["scrollBarMarginTop", "scrollBarMarginBottom", "scrollBarMarginLeft", "scrollBarMarginRight"]
                 .map((name) => Number(scrollLabel(name).title));
@@ -403,21 +422,94 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         scrollDialog.centerOn(fgui.GRoot.inst, true);
     });
 
+    const advancedCard = createDialogSectionCard(
+        content,
+        "componentAdvancedSectionCard",
+        "裁剪与编号",
+        leftColumnX,
+        438,
+        columnWidth,
+        84,
+    );
+    const addAlignedCardLabel = (name: string, text: string, y: number): void => {
+        const field = new fgui.GTextField();
+        field.name = name;
+        field.touchable = false;
+        field.fontSize = 12;
+        field.color = "#bdbdbd";
+        field.align = "center";
+        field.valign = "middle";
+        field.singleLine = true;
+        field.setXY(14, y);
+        field.setSize(80, 20);
+        field.text = text;
+        advancedCard.addChild(field);
+    };
+    const addAxisHint = (name: string, text: string, x: number, y: number): void => {
+        const hint = new fgui.GTextField();
+        hint.name = name;
+        hint.touchable = false;
+        hint.fontSize = 11;
+        hint.color = "#9e9e9e";
+        hint.align = "center";
+        hint.valign = "middle";
+        hint.singleLine = true;
+        hint.setXY(x, y);
+        hint.setSize(14, 20);
+        hint.text = text;
+        advancedCard.addChild(hint);
+    };
+    addAlignedCardLabel("componentClipLabel", "边缘羽化", 31);
+    addAxisHint("componentClipXAxis", "X", 97, 31);
+    addAxisHint("componentClipYAxis", "Y", 177, 31);
+    addAlignedCardLabel("componentIdNumLabel", "节点自增编号", 57);
+    const advancedInputs = {
+        clipX: createInspectorTextInput(advancedCard, "componentClipX", 112, 31, 58, String(current.clipSoftness.x), true),
+        clipY: createInspectorTextInput(advancedCard, "componentClipY", 192, 31, 57, String(current.clipSoftness.y), true),
+        idNum: createInspectorTextInput(advancedCard, "componentIdNum", 97, 57, 152, String(current.idNum), true),
+    };
+
+    const designCard = createDialogSectionCard(
+        content,
+        "componentDesignSectionCard",
+        "设计图",
+        rightColumnX,
+        34,
+        columnWidth,
+        172,
+    );
     const designPanel = fgui.UIPackage.createObject("Builder", "ComDesignPropsPanel").asCom;
-    designPanel.setXY(310, 34);
+    designPanel.setXY(10, 26);
     designPanel.getChild("src").asLabel.title = current.designImage;
     designPanel.getChild("offsetX").asLabel.title = String(current.designImageOffset.x);
     designPanel.getChild("offsetY").asLabel.title = String(current.designImageOffset.y);
     const designAlphaInput = designPanel.getChild("alpha") as EditorNumericInput;
+    designAlphaInput.x = 87;
     designAlphaInput.configure({ integer: true, min: 0, max: 100 });
     designAlphaInput.title = String(current.designImageAlpha);
+    const designLayerLow = designPanel.getChild("layer");
+    if (designLayerLow) designLayerLow.x = 87;
+    const designLayerTop = designPanel.getChild("n67");
+    if (designLayerTop) designLayerTop.x = 172;
+    const designForTest = designPanel.getChild("forTest").asButton;
+    designForTest.x = 87;
     designPanel.getController("layer").selectedIndex = current.designImageLayer;
-    designPanel.getChild("forTest").asButton.selected = current.designImageForTest;
-    content.addChild(designPanel);
+    designForTest.selected = current.designImageForTest;
+    designCard.addChild(designPanel);
 
+    const pageCard = createDialogSectionCard(
+        content,
+        "componentPageSectionCard",
+        "分页控制",
+        rightColumnX,
+        216,
+        columnWidth,
+        64,
+    );
     const pagePanel = fgui.UIPackage.createObject("Builder", "ComPropsPanel2").asCom;
-    pagePanel.setXY(310, 177);
+    pagePanel.setXY(10, 28);
     const pageControllerControl = pagePanel.getChild("pageController");
+    pageControllerControl.width = 152;
     pageControllerControl.asLabel.title = current.pageController;
     const disposePageControllerPicker = bindDropdownPickerButton(pageControllerControl, {
         eventOwner: options.eventOwner,
@@ -429,24 +521,41 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         onSelect: (value) => { pageControllerControl.asLabel.title = value; },
         tooltips: "选择分页控制器",
     });
-    content.addChild(pagePanel);
+    pageCard.addChild(pagePanel);
 
+    const etcCard = createDialogSectionCard(
+        content,
+        "componentEtcSectionCard",
+        "其他属性",
+        rightColumnX,
+        290,
+        columnWidth,
+        232,
+    );
     const etcPanel = fgui.UIPackage.createObject("Builder", "ComEtcPropsPanel").asCom;
-    etcPanel.setXY(310, 209);
+    etcPanel.setXY(10, 28);
     etcPanel.getChild("remark").asLabel.title = current.remark;
-    etcPanel.getChild("showSound").asLabel.title = current.showSound;
-    etcPanel.getChild("hideSound").asLabel.title = current.hideSound;
-    etcPanel.getChild("editCustomProps").enabled = false;
-    etcPanel.getChild("editCustomProps").tooltips = "请在属性检查器的“自定义属性”栏打开编辑。";
-    content.addChild(etcPanel);
-
-    const advancedInputs = {
-        clipX: createInspectorTextInput(content, "componentClipX", 390, 420, 80, String(current.clipSoftness.x), true),
-        clipY: createInspectorTextInput(content, "componentClipY", 490, 420, 80, String(current.clipSoftness.y), true),
-        idNum: createInspectorTextInput(content, "componentIdNum", 390, 474, 80, String(current.idNum), true),
-    };
-    addInspectorLine(content, "componentClipLabel", "边缘羽化 X / Y", 320, 400, 250, "#bdbdbd");
-    addInspectorLine(content, "componentIdNumLabel", "节点自增编号", 320, 454, 180, "#bdbdbd");
+    const showSoundField = etcPanel.getChild("showSound");
+    showSoundField.x = 87;
+    showSoundField.asLabel.title = current.showSound;
+    const hideSoundField = etcPanel.getChild("hideSound");
+    hideSoundField.x = 87;
+    hideSoundField.asLabel.title = current.hideSound;
+    const editCustomPropsButton = etcPanel.getChild("editCustomProps");
+    editCustomPropsButton.x = 87;
+    editCustomPropsButton.enabled = false;
+    editCustomPropsButton.tooltips = "请在右键菜单“自定义属性…”或属性检查器的“自定义属性”栏中编辑。";
+    etcCard.addChild(etcPanel);
+    const etcHint = new fgui.GTextField();
+    etcHint.name = "componentCustomPropsHint";
+    etcHint.touchable = false;
+    etcHint.fontSize = 11;
+    etcHint.color = "#8c8c8c";
+    etcHint.singleLine = true;
+    etcHint.setXY(14, 211);
+    etcHint.setSize(columnWidth - 28, 16);
+    etcHint.text = "自定义属性定义请通过右键菜单“自定义属性…”编辑";
+    etcCard.addChild(etcHint);
 
     const targetNodes = (resource.component.displayList || [])
         .filter((node) => node.kind === "image" || node.kind === "graph")
@@ -516,9 +625,9 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
     const clearBackgroundColor = createInspectorButton(
         panel,
         "componentBackgroundColorClear",
-        "Clear",
-        166,
-        333,
+        "清除",
+        167,
+        332,
         72,
     );
     clearBackgroundColor.onClick(options.eventOwner, () => {
@@ -530,15 +639,12 @@ export function showComponentPropertiesEditor(options: ComponentPropertyEditorCo
         options.setDebugAttribute("data-fairy-editor-component-background-color-draft", "cleared");
     });
 
-    const applyButton = createInspectorButton(content, "componentPropertiesApply", "应用", 20, 530, 80);
-    const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "保存";
-    saveButton.setXY(260, 530);
-    saveButton.setSize(80, 22);
-    const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "关闭";
-    closeButton.setXY(500, 530);
-    closeButton.setSize(80, 22);
+    const footerDividerY = 532;
+    const footerButtonY = 543;
+    addDialogFooterDivider(content, "componentPropertiesFooterDivider", leftColumnX, footerDividerY, dialogWidth - leftColumnX * 2);
+    const applyButton = createDialogButton(content, "componentPropertiesApply", "应用", 348, footerButtonY, 80, 25);
+    const saveButton = createDialogButton(content, "componentPropertiesSave", "保存", 438, footerButtonY, 80, 25);
+    const closeButton = createDialogButton(content, "componentPropertiesClose", "关闭", 528, footerButtonY, 80, 25);
 
     let busy = false;
     const readNumber = (name: string): number => Number(label(name).title.trim());
@@ -697,14 +803,16 @@ export function showComponentExtensionPropertiesEditor(options: ComponentPropert
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopComponentExtensionPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     const panel = fgui.UIPackage.createObject("Builder", `${current.extensionType}PropsPanel2`).asCom;
-    const contentHeight = Math.max(180, panel.height + 78);
-    content.setSize(310, contentHeight);
-    content.getChild("frame").asLabel.title = `${selectedComponent.name} - ${current.extensionType} Definition`;
-    content.getChild("n2").visible = false;
+    const contentWidth = Math.max(316, Math.ceil(panel.width) + 32);
+    const contentHeight = Math.max(186, Math.ceil(panel.height) + 92);
+    const content = prepareFixedConfirmDialog(
+        `${selectedComponent.name} - ${current.extensionType} 扩展属性`,
+        contentWidth,
+        contentHeight,
+    );
     panel.name = "componentExtensionPropertiesPanel";
-    panel.setXY(20, 34);
+    panel.setXY(Math.round((contentWidth - panel.width) / 2), 34);
     content.addChild(panel);
     const label = (name: string): fgui.GLabel => panel.getChild(name).asLabel;
 
@@ -749,19 +857,11 @@ export function showComponentExtensionPropertiesEditor(options: ComponentPropert
             break;
     }
 
-    const buttonY = contentHeight - 36;
-    const applyButton = createInspectorButton(content, "componentExtensionPropertiesApply", "应用", 20, buttonY, 80);
-    const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "保存";
-    saveButton.setXY(115, buttonY);
-    saveButton.setSize(80, 22);
-    const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "关闭";
-    closeButton.setXY(210, buttonY);
-    closeButton.setSize(80, 22);
-    content.setChildIndex(applyButton, content.numChildren - 1);
-    content.setChildIndex(saveButton, content.numChildren - 1);
-    content.setChildIndex(closeButton, content.numChildren - 1);
+    const buttonY = contentHeight - 38;
+    addDialogFooterDivider(content, "componentExtensionFooterDivider", 16, buttonY - 10, contentWidth - 32);
+    const applyButton = createDialogButton(content, "componentExtensionPropertiesApply", "应用", contentWidth - 276, buttonY, 80, 25);
+    const saveButton = createDialogButton(content, "componentExtensionPropertiesSave", "保存", contentWidth - 186, buttonY, 80, 25);
+    const closeButton = createDialogButton(content, "componentExtensionPropertiesClose", "关闭", contentWidth - 96, buttonY, 80, 25);
 
     const readProperties = (): ComponentEditableProperties | null => {
         const updated = structuredClone(current);

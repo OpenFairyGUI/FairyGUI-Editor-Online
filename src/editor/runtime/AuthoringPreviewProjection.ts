@@ -17,6 +17,7 @@ export const AUTHORING_PREVIEW_PROJECTION_MATRIX: Record<
     setImageResourceProps: "publish-required",
     setMovieClipResourceProps: "publish-required",
     setFontResourceProps: "publish-required",
+    setSkeletonResourceProps: "publish-required",
     retargetResourceReferences: "publish-required",
     attachDisplayNode: "live-structure",
     detachDisplayNode: "live-structure",
@@ -84,6 +85,7 @@ export function planAuthoringPreviewProjection(
         if (
             operation.kind === "addResource"
             || operation.kind === "setFontResourceProps"
+            || operation.kind === "setSkeletonResourceProps"
             || operation.kind === "retargetResourceReferences"
         ) {
             mode = "model";

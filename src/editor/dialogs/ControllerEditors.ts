@@ -13,6 +13,7 @@ import {
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorComponentSelector } from "../model/EditorCommand";
 import {
+    addDialogFooterDivider,
     addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
@@ -21,6 +22,7 @@ import {
     createTimelineComboBox,
     disposeGObject,
     disposePopupMenu,
+    prepareFixedConfirmDialog,
     setActionEnabled,
     setOverflowButtonTitle,
     setOverflowText,
@@ -170,10 +172,12 @@ function showControllerActionEditor(
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "controllerActionEditorDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(640, 274);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${actionIndex === null ? "添加" : "编辑"}控制器动作`;
+    const content = prepareFixedConfirmDialog(
+        `${actionIndex === null ? "添加" : "编辑"}控制器动作`,
+        640,
+        274,
+        { keepHint: true, keepButtons: true },
+    );
     const hint = content.getChild("n2").asTextField;
     hint.setXY(16, 34);
     hint.setSize(608, 18);
@@ -452,14 +456,17 @@ function showControllerActionEditor(
     actionTypeInput.on(fgui.Events.STATE_CHANGED, options.eventOwner, updateActionType);
     updateActionType();
 
+    addDialogFooterDivider(content, "controllerActionFooterDivider", 16, 218, 608);
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
     confirm.title = actionIndex === null ? "添加动作" : "应用";
-    confirm.setXY(430, 226);
-    confirm.setSize(92, 22);
+    confirm.setXY(430, 228);
+    confirm.setSize(92, 25);
     cancel.title = "取消";
-    cancel.setXY(532, 226);
-    cancel.setSize(92, 22);
+    cancel.setXY(532, 228);
+    cancel.setSize(92, 25);
+    content.setChildIndex(confirm, content.numChildren - 1);
+    content.setChildIndex(cancel, content.numChildren - 1);
     confirm.onClick(options.eventOwner, () => {
         const actionType = Number(actionTypeInput.value);
         const playTimes = Number(repeatInput.text);

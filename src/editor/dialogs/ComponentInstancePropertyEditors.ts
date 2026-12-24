@@ -8,13 +8,15 @@ import type {
 } from "../model/EditorCommand";
 import {
     addDialogBackground,
+    addDialogFooterDivider,
     addInspectorLine,
+    bindColorInputWithPreset,
     bindDropdownPickerButton,
     bindFontSizePresetButton,
     bindModalDialogLifecycle,
-    createInspectorButton,
+    createDialogButton,
     createInspectorTextInput,
-    openBrowserColorPicker,
+    prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
@@ -49,15 +51,17 @@ export function showComponentCustomPropertyValuesEditor(
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopComponentCustomPropertyValuesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     const panel = fgui.UIPackage.createObject("Builder", "CustomPropsPanel").asCom;
     const panelHeight = Math.max(40, definitions.length * 36 + exportedControllers.length * 24 + 10);
-    const contentHeight = panelHeight + 104;
-    content.setSize(310, contentHeight);
-    content.getChild("frame").asLabel.title = `${selectedNode.name || selectedNode.id} - Custom Properties`;
-    content.getChild("n2").visible = false;
+    const contentWidth = 316;
+    const contentHeight = panelHeight + 108;
+    const content = prepareFixedConfirmDialog(
+        `${selectedNode.name || selectedNode.id} - 自定义属性值`,
+        contentWidth,
+        contentHeight,
+    );
     panel.name = "componentCustomPropertyValuesPanel";
-    panel.setXY(20, 34);
+    panel.setXY(Math.round((contentWidth - 270) / 2), 34);
     panel.setSize(270, panelHeight);
     const list = panel.getChild("list").asList;
     list.setSize(270, panelHeight - 10);
@@ -90,19 +94,11 @@ export function showComponentCustomPropertyValuesEditor(
     }
     content.addChild(panel);
 
-    const buttonY = contentHeight - 36;
-    const applyButton = createInspectorButton(content, "componentCustomPropertiesApply", "应用", 20, buttonY, 80);
-    const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "保存";
-    saveButton.setXY(115, buttonY);
-    saveButton.setSize(80, 22);
-    const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "关闭";
-    closeButton.setXY(210, buttonY);
-    closeButton.setSize(80, 22);
-    content.setChildIndex(applyButton, content.numChildren - 1);
-    content.setChildIndex(saveButton, content.numChildren - 1);
-    content.setChildIndex(closeButton, content.numChildren - 1);
+    const buttonY = contentHeight - 38;
+    addDialogFooterDivider(content, "componentCustomValuesFooterDivider", 16, buttonY - 10, contentWidth - 32);
+    const applyButton = createDialogButton(content, "componentCustomPropertiesApply", "应用", contentWidth - 276, buttonY, 80, 25);
+    const saveButton = createDialogButton(content, "componentCustomPropertiesSave", "保存", contentWidth - 186, buttonY, 80, 25);
+    const closeButton = createDialogButton(content, "componentCustomPropertiesClose", "关闭", contentWidth - 96, buttonY, 80, 25);
 
     const readValues = (): ComponentCustomPropertyValue[] => definitions.flatMap((definition, index) => {
         const row = list.getChildAt(index).asCom;
@@ -158,14 +154,16 @@ export function showComponentCustomPropertyValuesEditor(
             busy = false;
         }
     };
-    dialog.on(Laya.Event.UNDISPLAY, options.eventOwner, () => {
-        if (options.getActiveDialog() === dialog) options.setActiveDialog(null);
+    const customValuesLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
     });
     applyButton.onClick(options.eventOwner, () => void apply(false));
     saveButton.onClick(options.eventOwner, () => void apply(true));
     closeButton.onClick(options.eventOwner, () => {
         options.setStatus("Component custom properties edit cancelled.");
-        dialog.dispose();
+        customValuesLifecycle.close();
     });
     dialog.contentPane = content;
     dialog.show();
@@ -198,68 +196,56 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopComponentInstancePropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     const panelName = `${initial.extensionType}PropsPanel`;
     const panel = fgui.UIPackage.createObject("Builder", panelName).asCom;
     const extraHeight = initial.extensionType === "Label" ? 42 : 0;
-    const contentHeight = Math.max(180, panel.height + extraHeight + 78);
-    content.setSize(310, contentHeight);
-    content.getChild("frame").asLabel.title = `${selectedNode.name || selectedNode.id} - ${initial.extensionType}`;
-    content.getChild("n2").visible = false;
+    const contentWidth = Math.max(316, Math.ceil(panel.width) + 32);
+    const contentHeight = Math.max(196, Math.ceil(panel.height) + extraHeight + 92);
+    const content = prepareFixedConfirmDialog(
+        `${selectedNode.name || selectedNode.id} - ${initial.extensionType}`,
+        contentWidth,
+        contentHeight,
+    );
     panel.name = "componentInstancePropertiesPanel";
-    panel.setXY(20, 34);
+    panel.setXY(Math.round((contentWidth - panel.width) / 2), 34);
     content.addChild(panel);
     const label = (name: string): fgui.GLabel => panel.getChild(name).asLabel;
     const setLabel = (name: string, value: string | number): void => {
         label(name).title = String(value);
     };
     let promptInput: fgui.GTextInput | null = null;
-    let titleColorInput: fgui.GTextInput | null = null;
-    let closeColorPicker: (() => void) | null = null;
-    const bindTitleColor = (initialColor: string, inputX: number, inputY: number, inputWidth: number): void => {
+    let currentTitleColor = "#FFFFFF";
+    const pickerDisposers: Array<() => void> = [];
+    const bindTitleColor = (initialColor: string): void => {
         const swatchControl = panel.getChild("titleColor");
-        const swatchGraph = swatchControl?.asCom?.getChild("n1")?.asGraph || null;
-        const normalizedInitial = /^#[0-9a-f]{6}$/i.test(initialColor) ? initialColor : "#FFFFFF";
-        if (swatchGraph) swatchGraph.fillColor = normalizedInitial;
-        titleColorInput = createInspectorTextInput(
-            panel,
-            "componentInstanceTitleColorInput",
-            inputX,
-            inputY,
-            inputWidth,
-            initialColor || "#FFFFFF",
-            true,
-        );
-        titleColorInput.on(Laya.Event.INPUT, options.eventOwner, () => {
-            const value = titleColorInput?.text.trim() || "";
-            if (/^#[0-9a-f]{6}$/i.test(value)) {
-                if (swatchGraph) swatchGraph.fillColor = value;
-                panel.getChild("titleColorSet").asButton.selected = true;
-            }
-        });
+        const colorToggle = panel.getChild("titleColorSet")?.asButton;
+        currentTitleColor = /^#[0-9a-f]{6}$/i.test(initialColor) ? initialColor : "#FFFFFF";
+        const syncColorControl = (): void => {
+            if (!swatchControl) return;
+            const enabled = colorToggle ? colorToggle.selected : true;
+            swatchControl.touchable = enabled;
+            swatchControl.grayed = !enabled;
+        };
+        if (colorToggle) {
+            colorToggle.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncColorControl);
+        }
+        syncColorControl();
         if (swatchControl) {
-            swatchControl.tooltips = "点击选择标题颜色，或在右侧输入十六进制色值";
-            swatchControl.onClick(options.eventOwner, () => {
-                closeColorPicker?.();
-                const current = titleColorInput?.text.trim() || normalizedInitial;
-                const applyPickedColor = (color: string): void => {
-                    if (titleColorInput) titleColorInput.text = color;
-                    if (swatchGraph) swatchGraph.fillColor = color;
-                    panel.getChild("titleColorSet").asButton.selected = true;
-                };
-                closeColorPicker = openBrowserColorPicker({
-                    initialColor: /^#[0-9a-f]{6}$/i.test(current) ? current : "#FFFFFF",
-                    ariaLabel: "Component title color",
-                    anchor: swatchControl,
-                    onInput: applyPickedColor,
-                    onChange: applyPickedColor,
-                    onClose: () => { closeColorPicker = null; },
-                });
-            });
+            pickerDisposers.push(bindColorInputWithPreset(swatchControl, {
+                eventOwner: options.eventOwner,
+                getColor: () => currentTitleColor,
+                setColor: (hex) => {
+                    currentTitleColor = hex;
+                    if (colorToggle && !colorToggle.selected) {
+                        colorToggle.selected = true;
+                        syncColorControl();
+                    }
+                },
+                ariaLabel: "Component title color",
+                tooltipsPrefix: "标题颜色",
+            }));
         }
     };
-
-    const pickerDisposers: Array<() => void> = [];
     const ownerComponent = findComponent(options.getWorkingProject(), selector);
     const getControllerOptions = () => (ownerComponent?.controllers || [])
         .map((controller) => String(controller?.name || ""))
@@ -280,7 +266,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             setLabel("title", initial.title);
             setLabel("selectedTitle", initial.selectedTitle);
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
-            bindTitleColor(initial.titleColor || "", 168, 100, 96);
+            bindTitleColor(initial.titleColor || "");
             panel.getChild("titleFontSizeSet").asButton.selected = initial.titleFontSize > 0;
             setLabel("titleFontSize", initial.titleFontSize || 12);
             pickerDisposers.push(bindFontSizePresetButton(panel.getChild("titleFontSize"), {
@@ -326,7 +312,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         case "Label":
             setLabel("title", initial.title);
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
-            bindTitleColor(initial.titleColor || "", 166, 50, 98);
+            bindTitleColor(initial.titleColor || "");
             panel.getChild("titleFontSizeSet").asButton.selected = initial.titleFontSize > 0;
             setLabel("titleFontSize", initial.titleFontSize || 12);
             pickerDisposers.push(bindFontSizePresetButton(panel.getChild("titleFontSize"), {
@@ -337,13 +323,13 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             panel.getChild("inputEdit").visible = false;
             setLabel("sound", initial.sound);
             setLabel("volume", initial.soundVolumeScale * 100);
-            addInspectorLine(content, "componentInstancePromptLabel", "提示文本", 20, panel.y + panel.height + 4, 55, "#bdbdbd");
+            addInspectorLine(content, "componentInstancePromptLabel", "提示文本", panel.x + 4, panel.y + panel.height + 10, 80, "#bdbdbd");
             promptInput = createInspectorTextInput(
                 content,
                 "componentInstancePrompt",
-                78,
-                panel.y + panel.height,
-                206,
+                panel.x + 87,
+                panel.y + panel.height + 8,
+                178,
                 initial.inputSettings?.promptText || "",
                 true,
             );
@@ -352,7 +338,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             setLabel("title", initial.title);
             setLabel("icon", initial.icon);
             panel.getChild("titleColorSet").asButton.selected = Boolean(initial.titleColor);
-            bindTitleColor(initial.titleColor || "", 196, 48, 68);
+            bindTitleColor(initial.titleColor || "");
             const direction = panel.getChild("direction").asComboBox;
             direction.items = ["自动", "向下", "向上"];
             direction.values = ["0", "1", "2"];
@@ -392,20 +378,11 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
             break;
     }
 
-    addDialogBackground(content);
-    const buttonY = contentHeight - 36;
-    const applyButton = createInspectorButton(content, "componentInstanceApply", "应用", 20, buttonY, 80);
-    const saveButton = content.getChild("n1").asButton;
-    saveButton.title = "保存";
-    saveButton.setXY(115, buttonY);
-    saveButton.setSize(80, 22);
-    const closeButton = content.getChild("n3").asButton;
-    closeButton.title = "关闭";
-    closeButton.setXY(210, buttonY);
-    closeButton.setSize(80, 22);
-    content.setChildIndex(applyButton, content.numChildren - 1);
-    content.setChildIndex(saveButton, content.numChildren - 1);
-    content.setChildIndex(closeButton, content.numChildren - 1);
+    const buttonY = contentHeight - 38;
+    addDialogFooterDivider(content, "componentInstanceFooterDivider", 16, buttonY - 10, contentWidth - 32);
+    const applyButton = createDialogButton(content, "componentInstanceApply", "应用", contentWidth - 276, buttonY, 80, 25);
+    const saveButton = createDialogButton(content, "componentInstanceSave", "保存", contentWidth - 186, buttonY, 80, 25);
+    const closeButton = createDialogButton(content, "componentInstanceClose", "关闭", contentWidth - 96, buttonY, 80, 25);
 
     const number = (name: string): number => Number(label(name).title.trim());
     const readProperties = (): Exclude<
@@ -435,7 +412,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                     icon: label("icon").title.trim(),
                     selectedIcon: label("selectedIcon").title.trim(),
                     titleColor: panel.getChild("titleColorSet").asButton.selected
-                        ? (titleColorInput?.text.trim() || "")
+                        ? currentTitleColor
                         : "",
                     titleFontSize,
                     controller: label("controller").title.trim(),
@@ -487,7 +464,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                     title: label("title").title,
                     icon: label("icon").title.trim(),
                     titleColor: panel.getChild("titleColorSet").asButton.selected
-                        ? (titleColorInput?.text.trim() || "")
+                        ? currentTitleColor
                         : "",
                     titleFontSize,
                     inputSettings,
@@ -516,7 +493,7 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
                     title: label("title").title,
                     icon: label("icon").title.trim(),
                     titleColor: panel.getChild("titleColorSet").asButton.selected
-                        ? (titleColorInput?.text.trim() || "")
+                        ? currentTitleColor
                         : "",
                     popupDirection,
                     sound: label("sound").title.trim(),
@@ -595,8 +572,6 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
         getActiveDialog: options.getActiveDialog,
         setActiveDialog: options.setActiveDialog,
         onDispose: () => {
-            closeColorPicker?.();
-            closeColorPicker = null;
             for (const dispose of pickerDisposers) dispose();
             pickerDisposers.length = 0;
         },
@@ -618,18 +593,77 @@ export function showComponentInstancePropertiesEditor(options: PropertyEditorCon
     options.setStatus(`Editing ${initial.extensionType} instance properties for ${selectedNode.name || selectedNode.id}.`);
 }
 
+export function showComponentInstanceComboItemsPropertiesEditor(options: PropertyEditorContext): void {
+    const { selector, selectedNode } = options;
+    const initial = selectedNode?.componentInstanceProperties;
+    if (!selector || !selectedNode || selectedNode.type !== "GComponent" || initial?.extensionType !== "ComboBox") {
+        options.setStatus("下拉框项目编辑不可用：请先选择一个下拉框组件实例。");
+        return;
+    }
+
+    options.getActiveDialog()?.dispose();
+    let busy = false;
+    const dialog = showComponentInstanceComboItemsEditor(
+        options,
+        initial.items,
+        (items, autoClearItems, closeDialog) => {
+            if (busy) return;
+            const updated: Extract<ComponentInstanceEditableProperties, { extensionType: "ComboBox" }> = {
+                ...structuredClone(initial),
+                autoClearItems,
+                items: structuredClone(items),
+            };
+            if (JSON.stringify(updated) === JSON.stringify(initial)) {
+                options.setStatus("下拉框列表项目未发生变更。");
+                closeDialog?.();
+                return;
+            }
+            busy = true;
+            void options.applyCommand({
+                kind: "setDisplayNodeProps",
+                selector,
+                props: { componentInstanceProperties: updated },
+            }, `combobox items ${selector.displayNodeId}`).then((applied) => {
+                if (!applied) return;
+                options.setDebugAttribute(
+                    "data-fairy-editor-component-instance-properties",
+                    `${selector.displayNodeId}:ComboBox`,
+                );
+                closeDialog?.();
+            }).finally(() => {
+                busy = false;
+            });
+        },
+        initial.autoClearItems,
+        true,
+    );
+    options.setActiveDialog(dialog);
+    options.setDebugAttribute("data-fairy-editor-combobox-items-editor", selector.displayNodeId);
+    options.setStatus(`正在编辑“${selectedNode.name || selectedNode.id}”的下拉框项目。`);
+}
+
 function showComponentInstanceComboItemsEditor(
     options: PropertyEditorContext,
     initialItems: ComponentInstanceComboItem[],
-    onApply: (items: ComponentInstanceComboItem[]) => void,
-): void {
+    onApply: (items: ComponentInstanceComboItem[], autoClearItems: boolean, closeDialog?: () => void) => void,
+    initialAutoClearItems = false,
+    manageActiveDialog = false,
+): fgui.Window {
     let items = structuredClone(initialItems);
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopComponentInstanceComboItemsDialog";
+    const itemsLifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: manageActiveDialog ? options.getActiveDialog : undefined,
+        setActiveDialog: manageActiveDialog ? options.setActiveDialog : undefined,
+    });
     const content = fgui.UIPackage.createObject("Builder", "ComboBoxEditDialog").asCom;
+    addDialogBackground(content);
     const list = content.getChild("list").asList;
-    content.getChild("clearOnPublish").visible = false;
+    const clearOnPublish = content.getChild("clearOnPublish").asButton;
+    clearOnPublish.visible = manageActiveDialog;
+    clearOnPublish.selected = initialAutoClearItems;
     const readRows = (): void => {
         for (let index = 0; index < Math.min(items.length, list.numChildren); index += 1) {
             const row = list.getChildAt(index).asCom;
@@ -686,11 +720,13 @@ function showComponentInstanceComboItemsEditor(
     });
     content.getChild("save").asButton.onClick(options.eventOwner, () => {
         readRows();
-        onApply(structuredClone(items));
-        dialog.dispose();
+        const closeDialog = () => itemsLifecycle.close();
+        onApply(structuredClone(items), clearOnPublish.selected, closeDialog);
+        if (!manageActiveDialog) itemsLifecycle.close();
     });
-    content.getChild("close").asButton.onClick(options.eventOwner, () => dialog.dispose());
+    content.getChild("close").asButton.onClick(options.eventOwner, () => itemsLifecycle.close());
     dialog.contentPane = content;
     dialog.show();
     dialog.centerOn(fgui.GRoot.inst, true);
+    return dialog;
 }

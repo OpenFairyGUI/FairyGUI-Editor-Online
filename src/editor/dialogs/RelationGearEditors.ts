@@ -19,7 +19,7 @@ import {
 } from "../runtime/RelationTypeMapping";
 import { showTimelinePathEditor } from "../TimelinePathEditor";
 import {
-    addDialogBackground,
+    addDialogFooterDivider,
     addInspectorLine,
     bindDropdownPickerButton,
     bindModalDialogLifecycle,
@@ -29,6 +29,7 @@ import {
     createTimelineComboBox,
     disposeGObject,
     disposePopupMenu,
+    prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
 import {
     layoutRelationPropsItemRow,
@@ -119,10 +120,12 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopRelationEditorDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(370, 430);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - 关联设置`;
+    const content = prepareFixedConfirmDialog(
+        `${selectedNode.name || selectedNode.id} - 关联设置`,
+        370,
+        432,
+        { keepHint: true, keepButtons: true },
+    );
     const hint = content.getChild("n2");
     hint.text = "在此调整元件关联，保存时将作为单次原子历史记录提交。";
     hint.setXY(16, 32);
@@ -139,14 +142,17 @@ export function showDesktopRelationEditor(options: RelationGearEditorContext): v
     addTarget.title = "添加目标";
     content.addChild(panel);
 
+    addDialogFooterDivider(content, "relationEditorFooterDivider", 16, 382, 338);
     const confirm = content.getChild("n1").asButton;
     const cancel = content.getChild("n3").asButton;
     confirm.title = "保存";
     confirm.setXY(166, 392);
-    confirm.setSize(86, 22);
+    confirm.setSize(86, 25);
     cancel.title = "取消";
     cancel.setXY(268, 392);
-    cancel.setSize(86, 22);
+    cancel.setSize(86, 25);
+    content.setChildIndex(confirm, content.numChildren - 1);
+    content.setChildIndex(cancel, content.numChildren - 1);
 
     let typePopup: NativeRelationTypePopupHandle | null = null;
     let targetMenu: fgui.PopupMenu | null = null;
@@ -328,10 +334,12 @@ export function showDesktopGearEditor(options: RelationGearEditorContext): void 
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopGearEditorDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(760, 500);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `Gears — ${selectedNode.name || selectedNode.id}`;
+    const content = prepareFixedConfirmDialog(
+        `Gears — ${selectedNode.name || selectedNode.id}`,
+        760,
+        500,
+        { keepHint: true, keepButtons: true },
+    );
     const hint = content.getChild("n2").asTextField;
     hint.setXY(16, 34);
     hint.setSize(728, 20);

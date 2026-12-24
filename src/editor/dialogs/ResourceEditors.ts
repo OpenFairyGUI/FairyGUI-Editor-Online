@@ -16,10 +16,13 @@ import {
     prepareReplaceMovieClipSpriteSheetResource,
     prepareSetFontResourceProps,
     prepareSetImageResourceProps,
+    prepareSetSkeletonResourceProps,
     prepareUpdateMovieClipResource,
     probeImageSourceDimensions,
     readFontResourceProps,
     readImageResourceProps,
+    readSkeletonResourceProps,
+    isSkeletonResourceKind,
     type HighRiskTransactionPreparation,
     type MovieClipFrameInput,
     type MovieClipJta,
@@ -50,6 +53,7 @@ import {
     addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
+    prepareFixedConfirmDialog,
     createInspectorTextInput,
     createTimelineComboBox,
     reflowNestedGroups,
@@ -891,13 +895,8 @@ export function showFontEditor(options: ResourceEditorContext): void {
             const childDialog = new fgui.Window();
             childDialog.modal = true;
             childDialog.name = "desktopAddFontCharDialog";
-            const childContent = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-            childContent.setSize(380, 236);
+            const childContent = prepareFixedConfirmDialog("添加位图字体字形", 380, 236);
             childDialog.contentPane = childContent;
-            childContent.getChild("frame").asLabel.title = "添加位图字体字形";
-            childContent.getChild("n1").visible = false;
-            childContent.getChild("n2").visible = false;
-            childContent.getChild("n3").visible = false;
 
             addInspectorLine(childContent, "addFontCharLbl", "字符", 16, 40, 68, "#bdbdbd");
             const charInput = createInspectorTextInput(childContent, "addFontCharInput", 88, 38, 84, "", true);
@@ -1146,14 +1145,8 @@ function showExternalFontEditor(
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopExternalFontEditDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(400, 210);
-    addDialogBackground(content);
+    const content = prepareFixedConfirmDialog(`${resource.name || resource.id} · 外部字体属性`, 400, 210);
     dialog.contentPane = content;
-    content.getChild("frame").asLabel.title = `${resource.name || resource.id} · 外部字体属性`;
-    content.getChild("n1").visible = false;
-    content.getChild("n2").visible = false;
-    content.getChild("n3").visible = false;
 
     const renderModeLabels = ["默认", "Smooth", "Smooth Hinted", "Raster Hinted", "SDFAA"];
     addInspectorLine(content, "extFontRenderModeLbl", "渲染模式", 18, 46, 86, "#bdbdbd");
@@ -1234,6 +1227,163 @@ function showExternalFontEditor(
         `${resource.id}:external:${current.renderMode || "default"}:${current.samplePointSize}`,
     );
     options.setStatus(`正在编辑外部字体 ${resource.name || resource.id}。`);
+}
+
+export function showSkeletonEditor(options: ResourceEditorContext): void {
+    const resource = options.resource;
+    const selectedPackage = options.selectedPackage;
+    const liveResource = resource && selectedPackage
+        ? findResource(options.getWorkingProject(), {
+            packageId: selectedPackage.id,
+            resourceId: resource.id,
+        })
+        : null;
+    if (
+        !resource
+        || !selectedPackage
+        || (resource.type !== "SpineResource" && resource.type !== "DragonBonesResource")
+        || !liveResource
+        || !isSkeletonResourceKind(liveResource.kind)
+    ) {
+        options.setStatus("骨骼属性编辑器不可用：请先选择一个 Spine 或 DragonBones 骨骼资源。");
+        return;
+    }
+
+    const current = readSkeletonResourceProps(liveResource);
+    const kindLabel = current.kind === "dragonBones" ? "DragonBones" : "Spine";
+
+    options.getActiveDialog()?.dispose();
+    const dialog = new fgui.Window();
+    dialog.modal = true;
+    dialog.name = "desktopSkeletonEditDialog";
+    const dialogWidth = 468;
+    const dialogHeight = 320;
+    const content = prepareFixedConfirmDialog(
+        `${resource.name || resource.id} · ${kindLabel} 骨骼属性`,
+        dialogWidth,
+        dialogHeight,
+    );
+    dialog.contentPane = content;
+
+    addInspectorLine(content, "skeletonWidthLbl", "宽度", 18, 44, 72, "#bdbdbd");
+    const widthInput = createInspectorTextInput(content, "skeletonWidth", 98, 42, 116, String(current.width), true);
+    addInspectorLine(content, "skeletonHeightLbl", "高度", 232, 44, 62, "#bdbdbd");
+    const heightInput = createInspectorTextInput(content, "skeletonHeight", 302, 42, 144, String(current.height), true);
+
+    addInspectorLine(content, "skeletonAnchorXLbl", "锚点 X", 18, 82, 72, "#bdbdbd");
+    const anchorXInput = createInspectorTextInput(content, "skeletonAnchorX", 98, 80, 116, String(current.anchorX), true);
+    addInspectorLine(content, "skeletonAnchorYLbl", "锚点 Y", 232, 82, 62, "#bdbdbd");
+    const anchorYInput = createInspectorTextInput(content, "skeletonAnchorY", 302, 80, 144, String(current.anchorY), true);
+
+    addInspectorLine(content, "skeletonRequireIdsLbl", "依赖资源 ID", 18, 122, 76, "#bdbdbd");
+    const requireIdsInput = createInspectorTextInput(
+        content,
+        "skeletonRequireIds",
+        98,
+        120,
+        348,
+        current.requireIds.join(", "),
+        true,
+    );
+    requireIdsInput.promptText = "逗号分隔同包资源 ID，留空表示清空";
+
+    addInspectorLine(content, "skeletonAtlasNamesLbl", "图集名称", 18, 162, 76, "#bdbdbd");
+    const atlasNamesInput = createInspectorTextInput(
+        content,
+        "skeletonAtlasNames",
+        98,
+        160,
+        348,
+        current.atlasNames.join(", "),
+        true,
+    );
+    atlasNamesInput.promptText = "逗号分隔关联图集名称，留空表示清空";
+
+    const hintLine = new fgui.GTextField();
+    hintLine.name = "skeletonHint";
+    hintLine.fontSize = 12;
+    hintLine.color = "#9ea7b3";
+    if (typeof fgui.AutoSizeType?.None === "number") {
+        hintLine.autoSize = fgui.AutoSizeType.None;
+    }
+    hintLine.singleLine = false;
+    hintLine.setXY(18, 198);
+    hintLine.setSize(dialogWidth - 36, 48);
+    hintLine.text = `通过 setSkeletonResourceProps 原子持久化尺寸、锚点、同包依赖资源与图集名（支持撤销/重做与保存后验）。`;
+    content.addChild(hintLine);
+
+    const saveButton = createInspectorButton(content, "skeletonSave", "保存", dialogWidth - 180, dialogHeight - 48, 76);
+    const cancelButton = createInspectorButton(content, "skeletonCancel", "取消", dialogWidth - 96, dialogHeight - 48, 76);
+    const lifecycle = bindModalDialogLifecycle(dialog, {
+        eventOwner: options.eventOwner,
+        getActiveDialog: options.getActiveDialog,
+        setActiveDialog: options.setActiveDialog,
+    });
+
+    const parseCsv = (value: string): string[] => value
+        .split(/[\s,，]+/)
+        .map((token) => token.trim())
+        .filter(Boolean);
+
+    let busy = false;
+    saveButton.onClick(options.eventOwner, () => void (async () => {
+        if (busy) return;
+        const width = Number(widthInput.text.trim());
+        const height = Number(heightInput.text.trim());
+        const anchorX = Number(anchorXInput.text.trim());
+        const anchorY = Number(anchorYInput.text.trim());
+        if (!Number.isFinite(width) || width < 0 || !Number.isFinite(height) || height < 0) {
+            hintLine.color = "#ff9b9b";
+            hintLine.text = "宽度和高度必须为非负数值。";
+            return;
+        }
+        if (!Number.isFinite(anchorX) || !Number.isFinite(anchorY)) {
+            hintLine.color = "#ff9b9b";
+            hintLine.text = "锚点 X/Y 必须为有效数值。";
+            return;
+        }
+        const preparation = prepareSetSkeletonResourceProps(
+            options.getWorkingProject(),
+            { packageId: selectedPackage.id, resourceId: resource.id },
+            {
+                dimensions: { width, height },
+                anchorX,
+                anchorY,
+                requireIds: parseCsv(requireIdsInput.text),
+                atlasNames: parseCsv(atlasNamesInput.text),
+            },
+        );
+        if (preparation.ok === false) {
+            if (preparation.code === "skeleton_properties_unchanged") {
+                options.setStatus("骨骼资源属性未发生变化。");
+                lifecycle.close();
+                return;
+            }
+            hintLine.color = "#ff9b9b";
+            hintLine.text = preparation.message;
+            options.setStatus(`骨骼属性校验失败：${preparation.message}`);
+            return;
+        }
+        busy = true;
+        try {
+            const applied = await options.applyPreparation(preparation);
+            if (lifecycle.isDisposed() || !applied) return;
+            options.setStatus(`已更新 ${kindLabel} 骨骼资源 ${resource.name || resource.id}。`);
+            lifecycle.close();
+        } finally {
+            busy = false;
+        }
+    })());
+    cancelButton.onClick(options.eventOwner, () => lifecycle.close());
+
+    options.setActiveDialog(dialog);
+    dialog.show();
+    dialog.centerOn(fgui.GRoot.inst, true);
+    options.setDebugAttribute(
+        "data-fairy-editor-skeleton-editor",
+        `${resource.id}:${current.kind}:${current.width}x${current.height}:${current.anchorX},${current.anchorY}`,
+    );
+    options.setStatus(`正在编辑 ${kindLabel} 骨骼资源 ${resource.name || resource.id}。`);
 }
 
 export function showMovieClipEditor(options: ResourceEditorContext): void {

@@ -575,6 +575,8 @@ export class EditorPopupMenuItem extends fgui.GButton {
         super.constructExtension(buffer);
         const shortcut = this.getChild("shortcut");
         if (shortcut) shortcut.text = "";
+        const arrow = this.getChild("arrow");
+        if (arrow) arrow.visible = false;
     }
 }
 
@@ -631,6 +633,8 @@ export function registerEditorUiExtensions(): void {
             const item = originalAddItem.call(this, caption, handler as any);
             const shortcut = item?.getChild("shortcut");
             if (shortcut) shortcut.text = "";
+            const arrow = item?.getChild("arrow");
+            if (arrow) arrow.visible = false;
             const titleField = item?.getTextField?.() || item?.getChild("title")?.asTextField;
             if (titleField && this.contentPane) {
                 const prevAutoSize = titleField.autoSize;

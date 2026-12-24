@@ -10,6 +10,7 @@ import {
     bindModalDialogLifecycle,
     createDialogButton,
     createInspectorButton,
+    prepareFixedConfirmDialog,
     setActionEnabled,
     setOverflowText,
 } from "../ui/EditorFormControls";
@@ -65,13 +66,8 @@ export function showBrowserPluginPanel(
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "browserPluginPanelDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(600, 480);
+    const content = prepareFixedConfirmDialog(panel.title, 600, 480);
     dialog.contentPane = content;
-    content.getChild("frame").asLabel.title = panel.title;
-    content.getChild("n1").visible = false;
-    content.getChild("n2").visible = false;
-    content.getChild("n3").visible = false;
 
     const rows = buildBrowserPluginPanelRows(panel);
     const summaryText = panel.summary
@@ -161,13 +157,8 @@ export function showBrowserPluginDialog(context: BrowserPluginDialogContext): vo
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "browserPluginDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(560, 580);
+    const content = prepareFixedConfirmDialog("浏览器插件", 560, 580);
     dialog.contentPane = content;
-    content.getChild("frame").asLabel.title = "浏览器插件";
-    content.getChild("n2").visible = false;
-    content.getChild("n1").visible = false;
-    content.getChild("n3").visible = false;
 
     const pluginView = fgui.UIPackage.createObject("Builder", "PlugInView").asCom;
     pluginView.name = "browserPluginView";

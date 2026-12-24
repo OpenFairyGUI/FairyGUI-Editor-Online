@@ -43,11 +43,13 @@ const MAX_THUMBNAIL_CACHE_ENTRIES = 128;
 
 const RESOURCE_ICONS: Record<string, string> = {
     Component: "icon_component",
+    DragonBonesResource: "icon_misc",
     FontResource: "icon_font",
     ImageResource: "icon_image",
     MiscResource: "icon_misc",
     MovieClipResource: "icon_movieclip",
     SoundResource: "icon_sound",
+    SpineResource: "icon_misc",
 };
 
 export function normalizeLibraryFolderKey(path: string): string {

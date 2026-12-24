@@ -5,6 +5,7 @@ import {
 } from "../dialogs/CommonDisplayPropertyEditors";
 import {
     showComponentCustomPropertyValuesEditor,
+    showComponentInstanceComboItemsPropertiesEditor,
     showComponentInstancePropertiesEditor,
     type ExportedControllerDefinition,
 } from "../dialogs/ComponentInstancePropertyEditors";
@@ -37,7 +38,7 @@ import {
     type EditorDialogContext,
     type EditorPackageChoice,
 } from "../dialogs/EditorDialogs";
-import { showListPropertiesEditor } from "../dialogs/ListPropertyEditors";
+import { showListItemsPropertiesEditor, showListPropertiesEditor } from "../dialogs/ListPropertyEditors";
 import {
     showLoader3DPropertiesEditor,
     showLoaderPropertiesEditor,
@@ -52,6 +53,7 @@ import {
     showFontEditor,
     showImageEditor,
     showMovieClipEditor,
+    showSkeletonEditor,
     type ResourceEditorContext,
 } from "../dialogs/ResourceEditors";
 import {
@@ -196,6 +198,10 @@ export class AuthoringDialogController {
         showListPropertiesEditor(this.createPropertyEditorContext());
     }
 
+    showListItems(): void {
+        showListItemsPropertiesEditor(this.createPropertyEditorContext());
+    }
+
     showComponentCustomPropertyValues(): void {
         showComponentCustomPropertyValuesEditor(
             this.createPropertyEditorContext(),
@@ -206,6 +212,10 @@ export class AuthoringDialogController {
 
     showComponentInstanceProperties(): void {
         showComponentInstancePropertiesEditor(this.createPropertyEditorContext());
+    }
+
+    showComponentInstanceComboItems(): void {
+        showComponentInstanceComboItemsPropertiesEditor(this.createPropertyEditorContext());
     }
 
     showComponentCustomPropertyDefinitions(): void {
@@ -258,6 +268,10 @@ export class AuthoringDialogController {
 
     showMovieClipEditor(): void {
         showMovieClipEditor(this.createResourceEditorContext());
+    }
+
+    showSkeletonEditor(): void {
+        showSkeletonEditor(this.createResourceEditorContext());
     }
 
     showConfirmation(

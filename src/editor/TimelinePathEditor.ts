@@ -5,7 +5,10 @@ import {
     stringifyTimelinePathData,
     type TimelinePathPoint,
 } from "./model/TimelinePathData";
-import { bindModalDialogLifecycle } from "./ui/EditorFormControls";
+import {
+    bindModalDialogLifecycle,
+    prepareFixedConfirmDialog,
+} from "./ui/EditorFormControls";
 
 interface TimelinePathEditorOptions {
     mode: "path" | "ease";
@@ -178,10 +181,12 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = options.mode === "ease" ? "timelineEaseCurveEditorDialog" : "timelineMotionPathEditorDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(660, 438);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = options.mode === "ease" ? "Custom Ease Curve" : "Motion Path";
+    const content = prepareFixedConfirmDialog(
+        options.mode === "ease" ? "Custom Ease Curve" : "Motion Path",
+        660,
+        438,
+        { keepHint: true, keepButtons: true },
+    );
     const hint = content.getChild("n2").asTextField;
     hint.setXY(16, 32);
     hint.setSize(628, 18);

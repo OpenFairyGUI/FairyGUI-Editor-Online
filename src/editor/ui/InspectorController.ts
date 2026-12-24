@@ -247,10 +247,17 @@ export class InspectorController {
         const filter = this.fields.filter?.value ?? selectedNode.filter;
         if (filter !== selectedNode.filter) {
             props.filter = filter;
-            const values = selectedNode.filterData.split(",").map((value) => Number(value.trim()));
+            const sourceData = this.fields.filterData ?? selectedNode.filterData;
+            const values = sourceData.split(",").map((value) => Number(value.trim()));
             props.filterData = filter === "color"
-                ? values.length === 4 && values.every(Number.isFinite) ? selectedNode.filterData : "0,0,0,0"
+                ? values.length === 4 && values.every(Number.isFinite) ? sourceData : "0,0,0,0"
                 : "";
+        } else if (
+            filter === "color"
+            && this.fields.filterData !== null
+            && this.fields.filterData !== selectedNode.filterData
+        ) {
+            props.filterData = this.fields.filterData;
         }
         const textEditor = this.fields.textEditor;
         if (textEditor) {
@@ -377,6 +384,8 @@ export class InspectorController {
             MovieClipResource: "动画资源",
             FontResource: "字体资源",
             SoundResource: "声音资源",
+            SpineResource: "Spine 骨骼资源",
+            DragonBonesResource: "DragonBones 骨骼资源",
             Component: "组件资源",
             MiscResource: "其他资源",
         };
@@ -396,6 +405,8 @@ export class InspectorController {
             resource.type === "ImageResource"
             || resource.type === "MovieClipResource"
             || resource.type === "FontResource"
+            || resource.type === "SpineResource"
+            || resource.type === "DragonBonesResource"
         ) {
             this.panel.appendResourceEditAction(resource.type, editable);
         }

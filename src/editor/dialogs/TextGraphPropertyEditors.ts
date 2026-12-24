@@ -18,14 +18,16 @@ import {
     replaceFairyGuiColorRgb,
 } from "../runtime/FairyGuiColor";
 import {
-    addDialogBackground,
+    addDialogFooterDivider,
     bindColorInputWithPreset,
     bindFontSizePresetButton,
     bindModalDialogLifecycle,
+    createDialogButton,
     createInspectorButton,
     createInspectorTextInput,
     disposePopupMenu,
     openBrowserColorPicker,
+    prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
 import type { PropertyEditorContext } from "./PropertyEditorContext";
 
@@ -62,11 +64,7 @@ export function showImagePropertiesEditor(options: PropertyEditorContext): void 
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopImagePropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, 300);
-    addDialogBackground(content);
-    content.getChild("frame").asLabel.title = `${selectedNode.name || selectedNode.id} - Image`;
-    content.getChild("n2").visible = false;
+    const content = prepareFixedConfirmDialog(`${selectedNode.name || selectedNode.id} - 图片属性`, 310, 304, { keepButtons: true });
     const panel = fgui.UIPackage.createObject("Builder", "ImagePropsPanel").asCom;
     panel.name = "imagePropertiesPanel";
     panel.setXY(20, 34);
@@ -107,15 +105,19 @@ export function showImagePropertiesEditor(options: PropertyEditorContext): void 
     syncImageFillControls(current.fillOrigin);
     content.addChild(panel);
     const color = bindColorPicker(panel.getChild("color").asButton, current.color, options.eventOwner, "图片颜色");
-    const applyButton = createInspectorButton(content, "imagePropertiesApply", "应用", 20, 260, 80);
+    addDialogFooterDivider(content, "imageFooterDivider", 16, 254, 278);
+    const applyButton = createDialogButton(content, "imagePropertiesApply", "应用", 20, 264, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
-    saveButton.setXY(115, 260);
-    saveButton.setSize(80, 22);
+    saveButton.setXY(115, 264);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
-    closeButton.setXY(210, 260);
-    closeButton.setSize(80, 22);
+    closeButton.setXY(210, 264);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
+    content.setChildIndex(saveButton, content.numChildren - 1);
+    content.setChildIndex(closeButton, content.numChildren - 1);
     let busy = false;
     const apply = async (close: boolean): Promise<void> => {
         if (busy) return;
@@ -189,11 +191,7 @@ export function showMovieClipPropertiesEditor(options: PropertyEditorContext): v
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopMovieClipPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, 200);
-    addDialogBackground(content);
-    content.getChild("frame").asLabel.title = `${selectedNode.name || selectedNode.id} - MovieClip`;
-    content.getChild("n2").visible = false;
+    const content = prepareFixedConfirmDialog(`${selectedNode.name || selectedNode.id} - 动画属性`, 310, 204, { keepButtons: true });
     const panel = fgui.UIPackage.createObject("Builder", "MovieClipPropsPanel").asCom;
     panel.name = "movieClipPropertiesPanel";
     panel.setXY(20, 34);
@@ -203,15 +201,19 @@ export function showMovieClipPropertiesEditor(options: PropertyEditorContext): v
     panel.getChild("playing").asButton.selected = current.playing;
     content.addChild(panel);
     const color = bindColorPicker(panel.getChild("color").asButton, current.color, options.eventOwner, "MovieClip color");
-    const applyButton = createInspectorButton(content, "movieClipPropertiesApply", "应用", 20, 160, 80);
+    addDialogFooterDivider(content, "movieClipFooterDivider", 16, 154, 278);
+    const applyButton = createDialogButton(content, "movieClipPropertiesApply", "应用", 20, 164, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
-    saveButton.setXY(115, 160);
-    saveButton.setSize(80, 22);
+    saveButton.setXY(115, 164);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
-    closeButton.setXY(210, 160);
-    closeButton.setSize(80, 22);
+    closeButton.setXY(210, 164);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
+    content.setChildIndex(saveButton, content.numChildren - 1);
+    content.setChildIndex(closeButton, content.numChildren - 1);
     let busy = false;
     const apply = async (close: boolean): Promise<void> => {
         if (busy) return;
@@ -288,15 +290,15 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopTextPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
     const contentWidth = currentInputProperties ? 580 : 310;
-    const contentHeight = 530;
-    const buttonY = contentHeight - 40;
-    content.setSize(contentWidth, contentHeight);
-    addDialogBackground(content);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - 文本属性`;
-    content.getChild("n2").visible = false;
+    const contentHeight = 534;
+    const buttonY = contentHeight - 38;
+    const content = prepareFixedConfirmDialog(
+        `${selectedNode.name || selectedNode.id} - 文本属性`,
+        contentWidth,
+        contentHeight,
+        { keepButtons: true },
+    );
 
     const panel = fgui.UIPackage.createObject("Builder", "TextPropsPanel").asCom;
     panel.name = "textPropertiesPanel";
@@ -426,15 +428,19 @@ export function showTextPropertiesEditor(options: PropertyEditorContext): void {
     }
 
     const buttonBaseX = Math.floor((contentWidth - 270) / 2);
-    const applyButton = createInspectorButton(content, "textPropertiesApply", "应用", buttonBaseX, buttonY, 80);
+    addDialogFooterDivider(content, "textFooterDivider", 16, buttonY - 10, contentWidth - 32);
+    const applyButton = createDialogButton(content, "textPropertiesApply", "应用", buttonBaseX, buttonY, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
     saveButton.setXY(buttonBaseX + 95, buttonY);
-    saveButton.setSize(80, 22);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
     closeButton.setXY(buttonBaseX + 190, buttonY);
-    closeButton.setSize(80, 22);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
+    content.setChildIndex(saveButton, content.numChildren - 1);
+    content.setChildIndex(closeButton, content.numChildren - 1);
     content.setChildIndex(saveButton, content.numChildren - 1);
     content.setChildIndex(closeButton, content.numChildren - 1);
 
@@ -601,12 +607,7 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
     const dialog = new fgui.Window();
     dialog.modal = true;
     dialog.name = "desktopGraphPropertiesDialog";
-    const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-    content.setSize(310, 310);
-    addDialogBackground(content);
-    const frame = content.getChild("frame");
-    if (frame) frame.asLabel.title = `${selectedNode.name || selectedNode.id} - Graph`;
-    content.getChild("n2").visible = false;
+    const content = prepareFixedConfirmDialog(`${selectedNode.name || selectedNode.id} - 图形属性`, 310, 314, { keepButtons: true });
 
     const panel = fgui.UIPackage.createObject("Builder", "GraphPropsPanel").asCom;
     panel.name = "graphPropertiesPanel";
@@ -762,15 +763,19 @@ export function showGraphPropertiesEditor(options: PropertyEditorContext): void 
     };
     bindGraphColorControl(lineColorControl, lineColorSwatch, lineColorInput, "Graph line color");
     bindGraphColorControl(fillColorControl, fillColorSwatch, fillColorInput, "Graph fill color");
-    const applyButton = createInspectorButton(content, "graphPropertiesApply", "应用", 20, 260, 80);
+    addDialogFooterDivider(content, "graphFooterDivider", 16, 264, 278);
+    const applyButton = createDialogButton(content, "graphPropertiesApply", "应用", 20, 274, 80, 25);
     const saveButton = content.getChild("n1").asButton;
     saveButton.title = "保存";
-    saveButton.setXY(115, 260);
-    saveButton.setSize(80, 22);
+    saveButton.setXY(115, 274);
+    saveButton.setSize(80, 25);
     const closeButton = content.getChild("n3").asButton;
     closeButton.title = "关闭";
-    closeButton.setXY(210, 260);
-    closeButton.setSize(80, 22);
+    closeButton.setXY(210, 274);
+    closeButton.setSize(80, 25);
+    content.setChildIndex(applyButton, content.numChildren - 1);
+    content.setChildIndex(saveButton, content.numChildren - 1);
+    content.setChildIndex(closeButton, content.numChildren - 1);
     content.setChildIndex(saveButton, content.numChildren - 1);
     content.setChildIndex(closeButton, content.numChildren - 1);
 

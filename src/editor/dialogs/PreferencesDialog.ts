@@ -13,6 +13,7 @@ import {
     bindModalDialogLifecycle,
     createDialogButton,
     createInspectorButton,
+    prepareFixedConfirmDialog,
     setActionEnabled,
 } from "../ui/EditorFormControls";
 
@@ -32,15 +33,8 @@ export function showHotKeyDefineDialog(options: HotKeyDefineDialogOptions): Prom
         const dialog = new fgui.Window();
         dialog.modal = true;
         dialog.name = "desktopHotKeyDefineDialog";
-        const content = fgui.UIPackage.createObject("Builder", "ConfirmDialog").asCom;
-        content.setSize(340, 178);
-        addDialogBackground(content);
+        const content = prepareFixedConfirmDialog("录制快捷键", 340, 178);
         dialog.contentPane = content;
-        content.getChild("frame").asLabel.title = "录制快捷键";
-        for (const hiddenName of ["n1", "n2", "n3"]) {
-            const child = content.getChild(hiddenName);
-            if (child) child.visible = false;
-        }
         const promptField = addInspectorLine(
             content,
             "hotkeyPrompt",
