@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
+import { MemoryBrowserStorage } from "../browser-storage-fixture.mjs";
 import { importTypeScriptModule } from "../import-typescript-module.mjs";
 import * as browserBackend from "../../assets/resources/editor/runtime/openfairygui-backend-browser.js";
 
@@ -224,66 +225,10 @@ const files = new Map([
     ["assets/SpinePkg/hero.png", pngBytes],
 ]);
 
-const storage = {
-    async readFile(filePath) {
-        const key = filePath.replace(/^\/+/, "");
-        const bytes = files.get(key);
-        if (!bytes) throw Object.assign(new Error(`ENOENT: ${key}`), { code: "ENOENT" });
-        return new TextDecoder().decode(bytes);
-    },
-    async readFileRaw(filePath) {
-        const key = filePath.replace(/^\/+/, "");
-        const bytes = files.get(key);
-        if (!bytes) throw Object.assign(new Error(`ENOENT: ${key}`), { code: "ENOENT" });
-        return new Uint8Array(bytes);
-    },
-    async writeFile(filePath, content) {
-        const key = filePath.replace(/^\/+/, "");
-        files.set(key, typeof content === "string" ? enc.encode(content) : new Uint8Array(content));
-    },
-    async writeFileRaw(filePath, data) {
-        files.set(filePath.replace(/^\/+/, ""), new Uint8Array(data));
-    },
-    async exists(filePath) {
-        const key = filePath.replace(/^\/+/, "").replace(/\/+$/, "");
-        if (!key) return true;
-        if (files.has(key)) return true;
-        for (const candidate of files.keys()) {
-            if (candidate.startsWith(`${key}/`)) return true;
-        }
-        return false;
-    },
-    async readdir(dirPath) {
-        const prefix = dirPath.replace(/^\/+/, "").replace(/\/+$/, "");
-        const names = new Set();
-        for (const key of files.keys()) {
-            const rest = prefix ? (key.startsWith(`${prefix}/`) ? key.slice(prefix.length + 1) : null) : key;
-            if (!rest) continue;
-            names.add(rest.split("/")[0]);
-        }
-        return [...names];
-    },
-    async stat(filePath) {
-        const key = filePath.replace(/^\/+/, "").replace(/\/+$/, "");
-        if (files.has(key)) {
-            return { isDirectory: () => false, isFile: () => true, size: files.get(key).byteLength };
-        }
-        if (!key || [...files.keys()].some((candidate) => candidate.startsWith(`${key}/`))) {
-            return { isDirectory: () => true, isFile: () => false, size: 0 };
-        }
-        throw Object.assign(new Error(`ENOENT: ${key}`), { code: "ENOENT" });
-    },
-    async mkdir() {},
-    async rmdir() {},
-    async rename() {},
-    async unlink(filePath) { files.delete(filePath.replace(/^\/+/, "")); },
-    async deleteFile(filePath) { files.delete(filePath.replace(/^\/+/, "")); },
-    join(...parts) { return parts.filter(Boolean).join("/").replace(/\/+/g, "/"); },
-    dirname(filePath) {
-        const idx = filePath.lastIndexOf("/");
-        return idx >= 0 ? filePath.slice(0, idx) : "";
-    },
-};
+const storage = new MemoryBrowserStorage();
+for (const [filePath, data] of files) {
+    storage.writeRaw(filePath, data, false);
+}
 
 const fsAdapter = browserBackend.createBackendStorageFileSystem(storage);
 const reader = new browserBackend.ProjectReader(fsAdapter);
@@ -340,6 +285,9 @@ assert.equal(rawResolved.bundle.pages[0].fileName, "hero.png");
 const missingAtlas = await resolveRawSpineBundle("hero.json", enc.encode(spine38Json), () => null);
 assert.equal(missingAtlas.ok, false);
 assert.match(missingAtlas.reason, /缺少配套图集描述文件/);
+
+const closed = await runtime.closeSession({ sessionId: opened.data.sessionId });
+assert.equal(closed.ok, true, `closeSession failed: ${JSON.stringify(closed.error)}`);
 
 console.log(JSON.stringify({
     ok: true,
