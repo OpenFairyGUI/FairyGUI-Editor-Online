@@ -6,7 +6,7 @@ local
 release
 node_modules
 vite-dist
-bin/js/bundles
+bin/
 reference
 AGENTS.md
 .objs
