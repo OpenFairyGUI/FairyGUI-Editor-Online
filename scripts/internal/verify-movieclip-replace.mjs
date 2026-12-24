@@ -42,7 +42,10 @@ const {
     MAX_MOVIECLIP_IMAGE_SOURCE_BYTES,
     MAX_MOVIECLIP_TOTAL_SOURCE_BYTES,
 } = movieClipTransactions;
-const resourceEditorSource = readFileSync("src/editor/dialogs/ResourceEditors.ts", "utf8");
+const resourceEditorSource = [
+    readFileSync("src/editor/dialogs/ResourceEditorShared.ts", "utf8"),
+    readFileSync("src/editor/dialogs/MovieClipResourceEditor.ts", "utf8"),
+].join("\n");
 assert.ok(resourceEditorSource.includes('content.getChild("btnImport").asButton.onClick'));
 assert.ok(resourceEditorSource.includes('content.getChild("btnImport2").asButton.onClick'));
 assert.ok(resourceEditorSource.includes('content.getChild("btnExport").visible = true'));

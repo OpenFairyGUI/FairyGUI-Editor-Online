@@ -40,7 +40,13 @@ const resourceAuthoringControllerSource = readSource("src/editor/ui/ResourceAuth
 const publishedTestControllerSource = readSource("src/editor/runtime/PublishedTestController.ts");
 const projectTreeInteractionSource = readSource("src/editor/ui/ProjectTreeInteractionController.ts");
 const resourcePreviewSource = readSource("src/editor/ui/ResourcePreviewController.ts");
-const resourceEditorsSource = readSource("src/editor/dialogs/ResourceEditors.ts");
+const resourceEditorsSource = [
+    "ResourceEditors",
+    "ResourceEditorShared",
+    "ImageResourceEditor",
+    "FontAndSkeletonResourceEditors",
+    "MovieClipResourceEditor",
+].map((name) => readSource(`src/editor/dialogs/${name}.ts`)).join("\n");
 const publishSettingsEditorSource = readSource("src/editor/dialogs/PublishSettingsEditor.ts");
 const componentInstanceEditorSource = readSource("src/editor/dialogs/ComponentInstancePropertyEditors.ts");
 const componentPropertyEditorSource = readSource("src/editor/dialogs/ComponentPropertyEditors.ts");
@@ -66,7 +72,7 @@ const editorShell = [
     projectImportDialogSource,
     readSource("src/editor/dialogs/RelationGearEditors.ts"),
     readSource("src/editor/dialogs/ReplaceObjectDialog.ts"),
-    readSource("src/editor/dialogs/ResourceEditors.ts"),
+    resourceEditorsSource,
     resourceHealthDialogSource,
     resourceHealthModuleSource,
     projectSessionModuleSource,

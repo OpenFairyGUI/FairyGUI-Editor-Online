@@ -377,7 +377,10 @@ const disableTrimRestoredImage = disableTrimRestored.packages
 assert.equal(disableTrimRestoredImage?.kind, "image");
 assert.deepEqual(disableTrimRestoredImage.image, originalImageProps);
 
-const dialogSource = readFileSync("src/editor/dialogs/ResourceEditors.ts", "utf8");
+const dialogSource = [
+    readFileSync("src/editor/dialogs/ResourceEditorShared.ts", "utf8"),
+    readFileSync("src/editor/dialogs/ImageResourceEditor.ts", "utf8"),
+].join("\n");
 for (const snippet of [
     "prepareSafeSvgImage",
     'new DOMParser().parseFromString(source, "image/svg+xml")',
