@@ -31,7 +31,32 @@ project's `LICENSE` file, and `TRADEMARKS.md` with the build.
 - Version in the frozen Web runtime: 3.4.4
 - License: MIT
 - Copyright: Copyright (c) 2022 layabox
-- Included paths: `assets/laya/`, `engine/types/`
+- Included paths: `assets/laya/laya.core.js`, `assets/laya/laya.webgl_2D.js`,
+  `assets/laya/laya.spine.js`, `engine/types/LayaAir.d.ts`
+
+> Note: `assets/laya/spine-core-*.js` and `engine/types/spine.d.ts` are **not**
+> MIT-licensed LayaAir code; they are Esoteric Software Spine Runtimes covered
+> by the separate license notice below.
+
+### Esoteric Software Spine Runtimes
+
+- Upstream: https://github.com/EsotericSoftware/spine-runtimes
+- Redistributed runtime versions: `3.8`, `4.0`, `4.1`, `4.2` (lazy-loaded on
+  demand when previewing Spine skeletons)
+- License: **Spine Runtimes License Agreement** (proprietary / conditional
+  source-available license — **not** MIT)
+- Copyright: Copyright (c) 2013-2020, Esoteric Software LLC (and subsequent
+  Esoteric Software Spine 4.x runtime releases)
+- Included paths: `assets/laya/spine-core-3.8.js`,
+  `assets/laya/spine-core-4.0.js`, `assets/laya/spine-core-4.1.js`,
+  `assets/laya/spine-core-4.2.js`, `engine/types/spine.d.ts`
+
+Redistribution of the Spine Runtimes in any form must retain the Esoteric
+Software copyright and Spine Runtimes License Agreement notice (including when
+distributing `assets/laya/spine-core-4.2.js`, which omits an inline header in
+the minified/bundled file). Integration or use of products containing the Spine
+Runtimes is subject to the Spine Editor License Agreement terms reproduced
+below.
 
 ### FairyGUI for Layabox
 
@@ -48,7 +73,7 @@ MIT notice for zlib.js by imaya.
 ### OpenFairyGUI
 
 - Upstream: https://github.com/OpenFairyGUI/OpenFairyGUI
-- Version: 0.2.1
+- Version: 0.14.0
 - License: MIT
 - Copyright: Copyright (c) 2026 OpenFairyGUI Contributors
 - Packages: `@openfairygui/backend`, `@openfairygui/cli`,
@@ -61,7 +86,7 @@ dependencies:
 
 | Component | Version | License | Copyright | Upstream |
 | --- | --- | --- | --- | --- |
-| fast-xml-parser | 5.10.1 | MIT | Copyright (c) 2017 Amit Kumar Gupta | https://github.com/NaturalIntelligence/fast-xml-parser |
+| fast-xml-parser | 5.12.1 | MIT | Copyright (c) 2017 Amit Kumar Gupta | https://github.com/NaturalIntelligence/fast-xml-parser |
 | jpeg-js | 0.4.4 | BSD-3-Clause | Copyright (c) 2014 Eugene Ware | https://github.com/eugeneware/jpeg-js |
 | pako | 2.2.0 | MIT AND Zlib | Copyright (C) 2014-2017 Vitaly Puzrin and Andrei Tuputcyn | https://github.com/nodeca/pako |
 | property-graph | 4.1.0 | MIT | Copyright (c) 2021 Don McCurdy | https://github.com/donmccurdy/property-graph |
@@ -80,9 +105,39 @@ bundled. Their exact resolved versions are recorded in `package-lock.json`.
 ## License texts
 
 The complete MIT License text used by this project and the MIT-licensed
-components above is included in `LICENSE`. The full BSD-3-Clause notice for
-`jpeg-js` and the additional notices required by `pako` are reproduced below.
-Version-specific package metadata is recorded in `package-lock.json`.
+components above is included in `LICENSE`. The Esoteric Software Spine Runtimes
+License Agreement, the full BSD-3-Clause notice for `jpeg-js`, and the
+additional notices required by `pako` are reproduced below. Version-specific
+package metadata is recorded in `package-lock.json`.
+
+### Spine Runtimes License Agreement
+
+Spine Runtimes License Agreement
+Last updated January 1, 2020. Replaces all prior versions.
+
+Copyright (c) 2013-2020, Esoteric Software LLC
+
+Integration of the Spine Runtimes into software or otherwise creating
+derivative works of the Spine Runtimes is permitted under the terms and
+conditions of Section 2 of the Spine Editor License Agreement:
+http://esotericsoftware.com/spine-editor-license
+
+Otherwise, it is permitted to integrate the Spine Runtimes into software
+or otherwise create derivative works of the Spine Runtimes (collectively,
+"Products"), provided that each user of the Products must obtain their own
+Spine Editor license and redistribution of the Products in any form must
+include this license and copyright notice.
+
+THE SPINE RUNTIMES ARE PROVIDED BY ESOTERIC SOFTWARE LLC "AS IS" AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL ESOTERIC SOFTWARE LLC BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES,
+BUSINESS INTERRUPTION, OR LOSS OF USE, DATA, OR PROFITS) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### pako and zlib notices
 

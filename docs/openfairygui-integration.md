@@ -17,7 +17,7 @@
 
 ## 事务规则
 
-产品代码只调用公开的 UAM 事务（当前锁定 OpenFairyGUI `0.12.0`，Backend 契约 `5.0.0`，Capability Schema `20`）。每个编辑动作必须具备：
+产品代码只调用公开的 UAM 事务（当前锁定 OpenFairyGUI `0.14.0`，Backend 契约 `6.0.0`，Capability Schema `22`）。每个编辑动作必须具备：
 
 - 精确选择器和类型化操作。
 - 提交前依赖与引用校验。
@@ -25,13 +25,15 @@
 - 应用后的当前快照同步。
 - 保存并重载后的目标后验。
 
-显示节点、资源（含 `setImageResourceProps`、`setMovieClipResourceProps`、`setFontResourceProps` 与 `retargetResourceReferences`）、组件（含声明式 `componentExtensions` 注册表校验）、控制器、动效、关联和齿轮属性都遵循同一历史路径。跨包操作必须显式规划组件、图片、动画、字体、声音及 `ui://` 引用依赖；未知依赖结构、同包专用引用跨包替换或 `.fnt` 字形 `img=` 引用会在提交前 fail-closed 拒绝。
+显示节点、资源（含 `setImageResourceProps`、`setMovieClipResourceProps`、`setFontResourceProps`、`setSkeletonResourceProps` 与 `retargetResourceReferences`）、组件（含声明式 `componentExtensions` 注册表校验）、控制器、动效、关联和齿轮属性都遵循同一历史路径；交互式事务默认传入 `noopPolicy: "ignore"`，未产生实际变更的提交保持 `revision`、`dirty` 与撤销/重做栈不变。跨包操作必须显式规划组件、图片、动画、字体、声音及 `ui://` 引用依赖；未知依赖结构、同包专用引用跨包替换或 `.fnt` 字形 `img=` 引用会在提交前 fail-closed 拒绝。
+
+除核心验证外，会话层接入了可选 UI 工艺诊断 `lintUamProject`（四项规则：`css-stretch-trap`、`relation-cycle`、`button-scale-pivot-zero` 及启发式 `scaled-node-pivot-zero`），仅作为交互式诊断提示展示，不阻断保存或发布。
 
 ## 二进制资源与发布
 
 资源字节在 UAM 中以 `Uint8Array` 处理，历史快照使用 `structuredClone` 保持二进制安全。保存或执行反向 `addResource` 时不得携带只读 `sourcePath`。
 
-发布使用当前会话已经保存的存储检查点，不从运行时对象或未保存的工作副本生成。发布完成后由 `AuthoringRuntimePackageLoader` 加载 `.fairygui-runtime/manifest.json`，校验工程和包后为 `.fui`、图集和音频创建 Blob URL。
+发布使用当前会话已经保存的存储检查点，不从运行时对象或未保存的工作副本生成。发布完成后由 `AuthoringRuntimePackageLoader` 加载 `.fairygui-runtime/manifest.json`，校验工程和包后为 `.fui`、图集和音频创建 Blob URL；对于 `PackageItemType.Spine` 资源，按文件头自动探测 Spine `3.8`/`4.0`/`4.1`/`4.2` 版本并按需动态加载对应的 `assets/laya/spine-core-*.js` 与 `assets/laya/laya.spine.js` 在内存中构建 `Laya.SpineTemplet` 挂至 `item.templet`（卸载时对称销毁并释放 Blob URL）。当未发布工作区缺少运行时包或用户主动触发“即时编译预览当前组件”时，通过 `compileBackendSessionComponentPreview`（`allowDirty: true`）在浏览器内存即时编译当前组件及其传递依赖包并以 `live_preview` 租约挂载，同时拦截与壳 UI 包（`Basic`/`Builder`）的同名冲突。
 
 ## 升级流程
 

@@ -13,7 +13,7 @@ FairyGUI Editor Online 由编辑器外壳、统一编辑模型、浏览器工作
 
 ## 启动与构建
 
-Vite 以 `src/vite-entry.ts` 为 Web 入口。入口初始化冻结的 LayaAir 3.4.4 舞台，再调用 `src/Main.ts` 创建 FairyGUI `GRoot` 和 `Builder/MainView`。`assets/` 是 Vite 的 `publicDir`，其中的 LayaAir、FairyGUI 运行时、编辑器界面包和 OpenFairyGUI 浏览器包会原样进入构建产物。
+Vite 以 `src/vite-entry.ts` 为 Web 入口。入口初始化冻结的 LayaAir 3.4.4 舞台，再调用 `src/Main.ts` 创建 FairyGUI `GRoot` 和 `Builder/MainView`。`assets/` 是 Vite 的 `publicDir`，其中的 LayaAir、FairyGUI 运行时、编辑器界面包和 OpenFairyGUI 浏览器包会原样进入构建产物（`laya.spine.js` 与 `spine-core-3.8/4.0/4.1/4.2.js` 仅在加载 Spine 骨骼时按需动态注入，保持首屏零开销；构建期自动为所有静态运行时资产计算 SHA-256 短哈希并附加 `?v=<hash>` 防止部署缓存错配）。
 
 `npm run publish:editor-ui` 使用 OpenFairyGUI CLI 的 `--project-type layabox` 从 `vendor/FairyGUI-Editor/ui` 发布 `assets/resources/ui`。submodule 保持上游原样；运行时在 `MainView` 创建前注册统一 Loader 扩展，并在 `EditorShell` 初始化时设置浏览器版启动入口、可见性和提示文字。
 
@@ -46,7 +46,7 @@ Vite 以 `src/vite-entry.ts` 为 Web 入口。入口初始化冻结的 LayaAir 3
 
 ## 存储与导入
 
-`BrowserProjectStorage` 优先使用 OPFS，不可用时使用 IndexedDB。文件夹和 ZIP 导入会先构造文件树并显示预览，用户确认后才替换当前浏览器工作区。
+`BrowserProjectStorage` 优先使用 OPFS，不可用时使用 IndexedDB。文件夹、ZIP 与远程 URL（`?asset=` 启动链接或导入弹窗，支持 `.zip`、`ProjectManifestV1` 散文件目录与单包 `.fairypackage`，完整规范见 [远程 URL 加载工程](./remote-url-import.md)）导入会先构造文件树并校验安全限额，用户确认后才写入或替换浏览器工作区。
 
 文件夹绑定会保存目录句柄、工程路径和每个目标文件的 SHA-256 基线。保存时只写实际变化的文件；外部变化、缺失或新增冲突会阻断写回。写入中途失败时，已尝试文件按逆序恢复。没有可写目录句柄时仍可保存浏览器工作区并导出标准 ZIP。
 
