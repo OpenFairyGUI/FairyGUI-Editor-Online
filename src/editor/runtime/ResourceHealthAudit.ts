@@ -1,4 +1,5 @@
 import type { EditorResourceSelector } from "../model/EditorCommand";
+import { computeSha256Hex } from "../services/BrowserCryptoUtils";
 
 export type ResourceHealthIssueKind = "duplicate" | "unused" | "conflict";
 
@@ -51,8 +52,7 @@ function sourceBytes(value: unknown): Uint8Array | null {
 }
 
 async function digest(bytes: Uint8Array): Promise<string> {
-    const result = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
-    return Array.from(new Uint8Array(result), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return computeSha256Hex(bytes);
 }
 
 function issueLabel(kind: ResourceHealthIssueKind, entries: ResourceHealthEntry[]): string {

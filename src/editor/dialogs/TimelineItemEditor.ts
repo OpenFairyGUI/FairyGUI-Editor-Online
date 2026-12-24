@@ -13,7 +13,7 @@ import {
 import type { EditorComponentSelector } from "../model/EditorCommand";
 import type { ProjectSnapshotComponent, ProjectSnapshotResource } from "../model/ProjectSnapshot";
 import { createDefaultCustomEasePath, createDefaultTimelinePath } from "../model/TimelinePathData";
-import { showTimelinePathEditor } from "../TimelinePathEditor";
+import { showTimelinePathEditor } from "./TimelinePathEditor";
 import {
     addDialogFooterDivider,
     addInspectorLine,

@@ -100,6 +100,8 @@ npx ofgui manifest <projectDir>
 也可使用本仓库提供的薄包装脚本（底层调用 `@openfairygui/functions` 的 `generateProjectManifestNode`）：
 
 ```powershell
+npm run manifest -- <projectDir> [outputManifestPath] [options]
+# 或直接运行脚本
 node scripts/generate-project-manifest.mjs <projectDir> [outputManifestPath] [options]
 ```
 

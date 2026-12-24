@@ -3,6 +3,10 @@ import type {
     DirectoryWritebackConflict,
     BrowserWorkspaceFile,
 } from "../model/BrowserWorkspace";
+import {
+    computeSha256Hex,
+    isWebCryptoSha256Available,
+} from "./BrowserCryptoUtils";
 
 export interface DirectoryWritebackObservedEntry {
     path: string;
@@ -140,16 +144,13 @@ export function normalizeDirectoryWritebackPath(value: string): string {
 }
 
 async function sha256(data: Uint8Array): Promise<string> {
-    if (!globalThis.crypto?.subtle) {
+    if (!isWebCryptoSha256Available()) {
         throw createDirectoryWritebackPolicyError(
             "DIRECTORY_CONFLICT_HASH_UNAVAILABLE",
             "SHA-256 is unavailable, so Folder write-back cannot safely compare versions.",
         );
     }
-    const copy = new Uint8Array(data.byteLength);
-    copy.set(data);
-    const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", copy.buffer));
-    return Array.from(digest, (value) => value.toString(16).padStart(2, "0")).join("");
+    return computeSha256Hex(data);
 }
 
 function createDirectoryWritebackPolicyError(code: string, message: string): Error & { code: string } {

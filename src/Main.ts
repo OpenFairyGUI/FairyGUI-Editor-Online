@@ -91,12 +91,7 @@ export class Main extends Laya.Script {
         fgui.UIPackage.loadPackage(
             EDITOR_PACKAGE_PATHS,
             Laya.Handler.create(this, this.onEditorPackagesLoaded),
-            Laya.Handler.create(this, this.onEditorPackagesProgress, null, false),
         );
-    }
-
-    private onEditorPackagesProgress(progress: number): void {
-        console.log(`[FairyGUI Editor] Loading editor packages: ${Math.round(progress * 100)}%`);
     }
 
     private onEditorPackagesLoaded(): void {
@@ -118,7 +113,6 @@ export class Main extends Laya.Script {
         this.editorWorkbench = workbench;
         void workbench.start().then(() => {
             if (this.editorWorkbench !== workbench) return;
-            console.log("[FairyGUI Editor] Editor product modules activated and Builder/MainView shell is mounted.");
         }).catch((error) => {
             console.error("[FairyGUI Editor] Editor workbench activation failed.", error);
             if (this.editorWorkbench === workbench) {
@@ -164,10 +158,6 @@ export class Main extends Laya.Script {
         panel.addChild(detail);
 
         root.addChild(panel);
-        console.log("[FairyGUI Editor] FairyGUI GRoot mounted.", {
-            stageChildren: Laya.stage.numChildren,
-            rootChildren: root.numChildren,
-        });
     }
 }
 

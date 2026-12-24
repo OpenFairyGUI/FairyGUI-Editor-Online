@@ -4,11 +4,11 @@ import {
     parseTimelinePathData,
     stringifyTimelinePathData,
     type TimelinePathPoint,
-} from "./model/TimelinePathData";
+} from "../model/TimelinePathData";
 import {
     bindModalDialogLifecycle,
     prepareFixedConfirmDialog,
-} from "./ui/EditorFormControls";
+} from "../ui/EditorFormControls";
 
 interface TimelinePathEditorOptions {
     mode: "path" | "ease";

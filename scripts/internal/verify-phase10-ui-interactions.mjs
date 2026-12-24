@@ -107,7 +107,7 @@ const inspectorCommandPanel = readSource("src/editor/ui/InspectorCommandPanel.ts
 const timelinePanelSource = readSource("src/editor/ui/TimelinePanelController.ts");
 const activeDocumentControllerSource = readSource("src/editor/ui/ActiveDocumentController.ts");
 const libraryControllerSource = readSource("src/editor/ui/LibraryController.ts");
-const timelinePathEditor = readSource("src/editor/TimelinePathEditor.ts");
+const timelinePathEditor = readSource("src/editor/dialogs/TimelinePathEditor.ts");
 const timelinePathData = readSource("src/editor/model/TimelinePathData.ts");
 const runtimePreview = readSource("src/editor/runtime/RuntimePreviewController.ts");
 const desktopCanvasInteraction = readSource("src/editor/runtime/DesktopCanvasInteraction.ts");
@@ -1104,7 +1104,7 @@ assert(
     "Timeline record button must stay in the top-left header bar instead of overlapping the bottom horizontal scrollbar.",
 );
 const timelineItemEditorSource = readSource("src/editor/dialogs/TimelineItemEditor.ts");
-const timelinePathEditorSource = readSource("src/editor/TimelinePathEditor.ts");
+const timelinePathEditorSource = readSource("src/editor/dialogs/TimelinePathEditor.ts");
 const relationGearEditorSource = readSource("src/editor/dialogs/RelationGearEditors.ts");
 assert(
     editorFormControlsSource.includes("export function disposeGObject("),

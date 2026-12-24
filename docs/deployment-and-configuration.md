@@ -53,6 +53,7 @@
 | `npm run build` | 生成生产静态包至 `vite-dist/` |
 | `npm run preview` | 本地预览 `vite-dist/` |
 | `npm run publish:editor-ui` | 从官方 submodule `vendor/FairyGUI-Editor/ui` 以 Laya 单倍图配置发布壳 UI 至 `assets/resources/ui/` |
+| `npm run manifest -- <projectDir>` | 为散文件远程托管工程生成 `ProjectManifestV1` 清单（`scripts/generate-project-manifest.mjs`） |
 | `npm run generate` | 重建默认工程快照、静态运行时预览及 `assets/resources/editor/runtime/*` 浏览器产物 |
 | `npm run verify:fast` | 运行 **37 步**快速回归（含 typecheck、核心交互/安全/URL 导入/Spine/0.14 UI 特性、build 与构建卫生检查） |
 | `npm run verify` | 运行 **60 步**完整回归（串联产物重建、Phase 7C 全保真保存/重载/发布、Phase 9 的 256 条高风险事务矩阵与构建卫生检查，报告写入 `verification/reports/`） |

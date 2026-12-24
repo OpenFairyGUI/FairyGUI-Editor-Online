@@ -199,140 +199,16 @@ function isSkippableDirectoryEntryError(error: unknown): boolean {
     return name === "TypeMismatchError" || name === "NotFoundError";
 }
 
-async function pickDirectoryFilesFallback(): Promise<{
-    sourceName: string;
-    files: BrowserWorkspaceFile[];
-}> {
-    return await new Promise((resolve, reject) => {
-        activeFileInputDisposer?.();
-        const input = document.createElement("input") as DirectoryInputElement;
-        input.type = "file";
-        input.multiple = true;
-        input.webkitdirectory = true;
-        input.directory = true;
-        input.style.display = "none";
-
-        let settled = false;
-        let blurred = false;
-        let focusTimer: number | null = null;
-        const supportsNativeCancel = "oncancel" in input;
-        const cleanup = (): void => {
-            if (activeFileInputDisposer === cancelAsSuperseded) {
-                activeFileInputDisposer = null;
-            }
-            if (focusTimer !== null) {
-                window.clearTimeout(focusTimer);
-                focusTimer = null;
-            }
-            input.removeEventListener?.("cancel", onCancel);
-            if (!supportsNativeCancel) {
-                window.removeEventListener("blur", onBlur);
-                window.removeEventListener("focus", onFocus);
-            }
-            input.remove();
-        };
-        const rejectCancelled = (): void => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(new Error("Folder import was cancelled."));
-        };
-        const cancelAsSuperseded = (): void => {
-            rejectCancelled();
-        };
-        const onCancel = (): void => {
-            rejectCancelled();
-        };
-        const onBlur = (): void => {
-            blurred = true;
-        };
-        const onFocus = (): void => {
-            if (!blurred) return;
-            if (focusTimer !== null) window.clearTimeout(focusTimer);
-            focusTimer = window.setTimeout(() => {
-                focusTimer = null;
-                if (!settled && (!input.files || input.files.length === 0)) {
-                    rejectCancelled();
-                }
-            }, LEGACY_FILE_PICKER_FOCUS_CANCEL_DELAY_MS);
-        };
-
-        input.addEventListener?.("cancel", onCancel);
-        input.onchange = async () => {
-            if (settled) return;
-            settled = true;
-            try {
-                const selected = Array.from(input.files || []) as BrowserDirectoryFile[];
-                cleanup();
-                if (selected.length === 0) {
-                    reject(new Error("Folder import was cancelled."));
-                    return;
-                }
-
-                const stats = { fileCount: 0, totalBytes: 0 };
-                const files: BrowserWorkspaceFile[] = [];
-                let firstRelevantPath = "";
-                for (const file of selected) {
-                    const relativePath = file.webkitRelativePath || file.name;
-                    if (isIgnoredImportRelativePath(relativePath)) continue;
-                    if (!firstRelevantPath) firstRelevantPath = relativePath;
-                    assertImportFileBudget(relativePath, file.size, stats);
-                    files.push({
-                        path: relativePath,
-                        data: new Uint8Array(await file.arrayBuffer()),
-                    });
-                }
-                const firstPath = normalizeImportPath(
-                    firstRelevantPath || selected[0].webkitRelativePath || selected[0].name,
-                );
-                resolve({
-                    sourceName: firstPath.split("/")[0] || "selected-folder",
-                    files,
-                });
-            } catch (error) {
-                cleanup();
-                reject(error);
-            }
-        };
-
-        document.body.appendChild(input);
-        if (!supportsNativeCancel) {
-            window.addEventListener("blur", onBlur);
-            window.addEventListener("focus", onFocus);
-        }
-        activeFileInputDisposer = cancelAsSuperseded;
-        try {
-            input.click();
-        } catch (error) {
-            settled = true;
-            cleanup();
-            reject(error);
-        }
-    });
-}
-
-export async function pickBrowserFile(
-    accept: string,
+async function openHiddenFileInput(
+    configure: (input: DirectoryInputElement) => void,
     cancelledMessage: string,
-    debugName = "",
-): Promise<File> {
-    return (await pickBrowserFiles(accept, cancelledMessage, debugName, false))[0];
-}
-
-export async function pickBrowserFiles(
-    accept: string,
-    cancelledMessage: string,
-    debugName = "",
-    multiple = true,
 ): Promise<File[]> {
     return await new Promise<File[]>((resolve, reject) => {
         activeFileInputDisposer?.();
-        const input = document.createElement("input");
+        const input = document.createElement("input") as DirectoryInputElement;
         input.type = "file";
-        input.accept = accept;
-        input.multiple = multiple;
-        if (debugName) input.dataset.fairyEditorFilePicker = debugName;
         input.style.display = "none";
+        configure(input);
 
         let settled = false;
         let blurred = false;
@@ -406,6 +282,59 @@ export async function pickBrowserFiles(
             reject(error);
         }
     });
+}
+
+async function pickDirectoryFilesFallback(): Promise<{
+    sourceName: string;
+    files: BrowserWorkspaceFile[];
+}> {
+    const selected = await openHiddenFileInput((input) => {
+        input.multiple = true;
+        input.webkitdirectory = true;
+        input.directory = true;
+    }, "Folder import was cancelled.") as BrowserDirectoryFile[];
+
+    const stats = { fileCount: 0, totalBytes: 0 };
+    const files: BrowserWorkspaceFile[] = [];
+    let firstRelevantPath = "";
+    for (const file of selected) {
+        const relativePath = file.webkitRelativePath || file.name;
+        if (isIgnoredImportRelativePath(relativePath)) continue;
+        if (!firstRelevantPath) firstRelevantPath = relativePath;
+        assertImportFileBudget(relativePath, file.size, stats);
+        files.push({
+            path: relativePath,
+            data: new Uint8Array(await file.arrayBuffer()),
+        });
+    }
+    const firstPath = normalizeImportPath(
+        firstRelevantPath || selected[0].webkitRelativePath || selected[0].name,
+    );
+    return {
+        sourceName: firstPath.split("/")[0] || "selected-folder",
+        files,
+    };
+}
+
+export async function pickBrowserFile(
+    accept: string,
+    cancelledMessage: string,
+    debugName = "",
+): Promise<File> {
+    return (await pickBrowserFiles(accept, cancelledMessage, debugName, false))[0];
+}
+
+export async function pickBrowserFiles(
+    accept: string,
+    cancelledMessage: string,
+    debugName = "",
+    multiple = true,
+): Promise<File[]> {
+    return openHiddenFileInput((input) => {
+        input.accept = accept;
+        input.multiple = multiple;
+        if (debugName) input.dataset.fairyEditorFilePicker = debugName;
+    }, cancelledMessage);
 }
 
 async function pickZipFile(): Promise<File> {

@@ -4,6 +4,10 @@ import type {
     BrowserWorkspaceManifestPackageSummary,
 } from "../model/BrowserWorkspace";
 import {
+    computeSha256Hex as computeWebCryptoSha256Hex,
+    isWebCryptoSha256Available,
+} from "./BrowserCryptoUtils";
+import {
     createProjectImportResult,
     isIgnoredImportRelativePath,
     PROJECT_IMPORT_MAX_ARCHIVE_BYTES,
@@ -1218,11 +1222,8 @@ function safeDecodeUriComponent(value: string): string {
 }
 
 async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
-    if (typeof crypto === "undefined" || !crypto.subtle) {
+    if (!isWebCryptoSha256Available()) {
         throw new RemoteProjectImportError("integrity_mismatch", "当前运行环境不支持 Web Crypto SHA-256 校验。");
     }
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const digest = await crypto.subtle.digest("SHA-256", copy);
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return computeWebCryptoSha256Hex(bytes);
 }

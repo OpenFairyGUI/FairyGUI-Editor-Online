@@ -17,7 +17,7 @@ import {
     CONTAINER_SIZE_RELATION_TYPES,
     formatRelationSummaryZh,
 } from "../runtime/RelationTypeMapping";
-import { showTimelinePathEditor } from "../TimelinePathEditor";
+import { showTimelinePathEditor } from "./TimelinePathEditor";
 import {
     addDialogFooterDivider,
     addInspectorLine,
