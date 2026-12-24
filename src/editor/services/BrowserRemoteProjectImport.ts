@@ -1,7 +1,6 @@
 import type {
     BrowserRemoteProjectFormat,
     BrowserWorkspaceFile,
-    BrowserWorkspaceManifestPackageSummary,
 } from "../model/BrowserWorkspace";
 import {
     computeSha256Hex as computeWebCryptoSha256Hex,
@@ -9,7 +8,6 @@ import {
 } from "./BrowserCryptoUtils";
 import {
     createProjectImportResult,
-    isIgnoredImportRelativePath,
     PROJECT_IMPORT_MAX_ARCHIVE_BYTES,
     PROJECT_IMPORT_MAX_ENTRY_BYTES,
     PROJECT_IMPORT_MAX_ENTRY_COUNT,
@@ -18,112 +16,43 @@ import {
     type BrowserProjectImportResult,
 } from "./BrowserProjectImport";
 import {
-    findTypedPackageExternalDependencyIds,
-    readFairyPackageFiles,
-    type FairyPackageBackendModule,
-} from "./FairyPackageTransfer";
+    RemoteProjectImportError,
+    assertSafeRemoteUrl,
+    deriveRemoteWorkspaceDisplayName,
+    stripUtf8Bom,
+    type RemoteProjectImportErrorCode,
+    type RemoteProjectImportOptions,
+    type RemoteProjectImportProgress,
+    type RemoteProjectManifest,
+    type RemoteProjectManifestFileEntry,
+    type RemoteProjectManifestFileRole,
+    type ResolvedRemoteAssetUrl,
+    type ValidatedManifestEntry,
+} from "./RemoteProjectImportTypes";
+import { validateRemoteProjectManifest } from "./RemoteProjectManifestSupport";
+import {
+    buildSinglePackageProjectResult,
+    scanPackageExternalDependencyIdsFromFiles,
+    unwrapSingleFairyPackageArchive,
+} from "./RemoteSinglePackageSupport";
 
-const ENCODER = new TextEncoder();
+export {
+    RemoteProjectImportError,
+    deriveRemoteWorkspaceDisplayName,
+    scanPackageExternalDependencyIdsFromFiles,
+    type RemoteProjectImportErrorCode,
+    type RemoteProjectImportOptions,
+    type RemoteProjectImportProgress,
+    type RemoteProjectManifest,
+    type RemoteProjectManifestFileEntry,
+    type RemoteProjectManifestFileRole,
+    type ResolvedRemoteAssetUrl,
+};
+
 const DECODER = new TextDecoder("utf-8", { fatal: false });
 const MANIFEST_MAX_JSON_BYTES = 8 * 1024 * 1024;
 const MANIFEST_FETCH_CONCURRENCY = 6;
 const DEFAULT_REMOTE_FETCH_TIMEOUT_MS = 60_000;
-
-export type RemoteProjectImportErrorCode =
-    | "invalid_url"
-    | "unsupported_protocol"
-    | "cancelled"
-    | "timeout"
-    | "network_or_cors"
-    | "http_error"
-    | "size_limit"
-    | "html_response"
-    | "unsupported_format"
-    | "invalid_manifest"
-    | "invalid_project"
-    | "integrity_mismatch";
-
-export class RemoteProjectImportError extends Error {
-    constructor(
-        public readonly code: RemoteProjectImportErrorCode,
-        message: string,
-    ) {
-        super(message);
-        this.name = "RemoteProjectImportError";
-    }
-}
-
-export interface ResolvedRemoteAssetUrl {
-    href: string;
-    normalizedUrl: string;
-    remoteKey: string;
-    origin: string;
-    pathname: string;
-    sameOrigin: boolean;
-    trusted: boolean;
-    requiresConfirmation: boolean;
-}
-
-export interface RemoteProjectImportProgress {
-    stage: "fetching" | "parsing" | "fetching_manifest_files";
-    loadedBytes: number;
-    totalBytes?: number;
-    loadedFiles?: number;
-    totalFiles?: number;
-    currentPath?: string;
-}
-
-export type RemoteProjectManifestFileRole = "project" | "settings" | "package" | "asset" | "branch";
-
-export interface RemoteProjectManifestFileEntry {
-    path: string;
-    url?: string;
-    bytes?: number;
-    sha256?: string;
-    role?: RemoteProjectManifestFileRole;
-}
-
-export interface RemoteProjectManifest {
-    schemaVersion: 1;
-    generator?: {
-        name: string;
-        version: string;
-    };
-    name?: string;
-    fairyPath: string;
-    baseUrl?: string;
-    project?: {
-        id: string;
-        type: string;
-        version: string;
-        branches?: string[];
-    };
-    packages?: BrowserWorkspaceManifestPackageSummary[];
-    totals?: {
-        fileCount: number;
-        totalBytes: number;
-    };
-    files: Array<string | RemoteProjectManifestFileEntry>;
-}
-
-export interface RemoteProjectImportOptions {
-    format?: BrowserRemoteProjectFormat;
-    workspaceName?: string;
-    projectKey?: string;
-    baseHref?: string;
-    trustedOrigins?: Iterable<string>;
-    fetchImpl?: typeof fetch;
-    signal?: AbortSignal;
-    timeoutMs?: number;
-    maxArchiveBytes?: number;
-    maxEntryBytes?: number;
-    maxTotalBytes?: number;
-    maxEntryCount?: number;
-    concurrency?: number;
-    backend?: FairyPackageBackendModule | null;
-    parseManifest?: ((input: string | unknown) => unknown) | null;
-    onProgress?: (progress: RemoteProjectImportProgress) => void;
-}
 
 export function readConfiguredTrustedAssetOrigins(): Set<string> {
     const meta = import.meta as unknown as { env?: Record<string, unknown> };
@@ -309,63 +238,6 @@ export async function importProjectFromUrl(
     );
 }
 
-export function deriveRemoteWorkspaceDisplayName(
-    rawUrl: string,
-    preferredName?: string,
-    fairyPath?: string,
-): string {
-    const custom = preferredName?.trim();
-    if (custom) return custom;
-    if (fairyPath) {
-        const baseName = fairyPath.split("/").pop()?.replace(/\.fairy$/i, "").trim();
-        if (baseName) return baseName;
-    }
-    try {
-        const parsed = new URL(rawUrl, "https://localhost/");
-        const segments = parsed.pathname.split("/").filter(Boolean);
-        const last = segments.pop() || "";
-        const decoded = safeDecodeUriComponent(last);
-        if (decoded && !/^manifest\.json$/i.test(decoded)) {
-            const stripped = decoded.replace(/\.(?:zip|fairypackage|json)$/i, "").trim();
-            if (stripped) return stripped;
-        }
-        const parent = segments.pop();
-        if (parent) {
-            const decodedParent = safeDecodeUriComponent(parent).trim();
-            if (decodedParent) return decodedParent;
-        }
-        return parsed.hostname || "Remote Project";
-    } catch {
-        return "Remote Project";
-    }
-}
-
-export function scanPackageExternalDependencyIdsFromFiles(
-    archiveFiles: BrowserWorkspaceFile[],
-): string[] {
-    const packageXml = archiveFiles.find((file) => file.path === "package.xml");
-    if (!packageXml) return [];
-    const packageText = DECODER.decode(packageXml.data);
-    const ownerMatch = /<packageDescription\b[^>]*\bid=["']([A-Za-z0-9]{8})["']/i.exec(packageText);
-    const ownerPackageId = ownerMatch?.[1] || "";
-    if (!ownerPackageId) return [];
-
-    const external = new Set<string>();
-    const collectFromXml = (xml: string): void => {
-        for (const match of xml.matchAll(/\bpkg=["']([A-Za-z0-9]{8})["']/g)) {
-            if (match[1] !== ownerPackageId) external.add(match[1]);
-        }
-        for (const match of xml.matchAll(/ui:\/\/([A-Za-z0-9]{8})[A-Za-z0-9/]/g)) {
-            if (match[1] !== ownerPackageId) external.add(match[1]);
-        }
-    };
-    for (const file of archiveFiles) {
-        if (!file.path.toLowerCase().endsWith(".xml")) continue;
-        collectFromXml(DECODER.decode(file.data));
-    }
-    return [...external].sort();
-}
-
 async function importZipOrPackageBytes(
     bytes: Uint8Array,
     finalUrl: URL,
@@ -432,71 +304,6 @@ function buildZipProjectResult(
         const message = error instanceof Error ? error.message : String(error);
         throw new RemoteProjectImportError("invalid_project", message);
     }
-}
-
-async function buildSinglePackageProjectResult(
-    packageFiles: BrowserWorkspaceFile[],
-    archiveRootName: string,
-    finalUrl: URL,
-    resolved: ResolvedRemoteAssetUrl,
-    options: RemoteProjectImportOptions,
-): Promise<BrowserProjectImportResult> {
-    const rawPackageName = options.workspaceName
-        || archiveRootName
-        || deriveRemoteWorkspaceDisplayName(finalUrl.href)
-        || "Imported";
-    const packageName = sanitizePackageDirectoryName(rawPackageName);
-    const packageXml = packageFiles.find((file) => file.path === "package.xml");
-    const packageXmlText = packageXml ? DECODER.decode(packageXml.data) : "";
-    const ownerPackageId = /<packageDescription\b[^>]*\bid=["']([A-Za-z0-9]{8})["']/i.exec(packageXmlText)?.[1] || "";
-
-    let missingExternalPackageIds: string[] = [];
-    if (options.backend) {
-        try {
-            const liftedPackage = await readFairyPackageFiles(options.backend, packageFiles) as { id?: string };
-            const effectiveOwnerId = String(liftedPackage?.id || ownerPackageId || "");
-            if (effectiveOwnerId) {
-                missingExternalPackageIds = findTypedPackageExternalDependencyIds(liftedPackage, effectiveOwnerId);
-            }
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            throw new RemoteProjectImportError("invalid_project", `单包 .fairypackage 结构校验失败：${message}`);
-        }
-    } else {
-        missingExternalPackageIds = scanPackageExternalDependencyIdsFromFiles(packageFiles);
-    }
-
-    const projectId = createStableEightCharId(ownerPackageId || packageName);
-    const fairyPath = `${packageName}.fairy`;
-    const projectFiles: BrowserWorkspaceFile[] = [
-        {
-            path: fairyPath,
-            data: ENCODER.encode(
-                '<?xml version="1.0" encoding="utf-8"?>\n'
-                + `<projectDescription id="${projectId}" type="Layabox" version="3.0"/>\n`,
-            ),
-        },
-    ];
-    const seenPaths = new Set<string>([fairyPath]);
-    for (const file of packageFiles) {
-        if (isIgnoredImportRelativePath(file.path)) continue;
-        const mappedPath = mapSinglePackageFileToProjectPath(packageName, file.path);
-        if (seenPaths.has(mappedPath)) {
-            throw new RemoteProjectImportError("invalid_project", `单包文件路径冲突：${mappedPath}`);
-        }
-        seenPaths.add(mappedPath);
-        projectFiles.push({ path: mappedPath, data: file.data });
-    }
-
-    return createProjectImportResult({
-        source: "url",
-        sourceName: options.workspaceName?.trim() || packageName,
-        sourceUrl: resolved.normalizedUrl,
-        remoteFormat: "fairypackage",
-        projectKey: options.projectKey,
-        missingExternalPackageIds,
-        files: projectFiles,
-    });
 }
 
 async function importManifestProject(
@@ -634,200 +441,6 @@ async function importManifestProject(
         const message = error instanceof Error ? error.message : String(error);
         throw new RemoteProjectImportError("invalid_project", message);
     }
-}
-
-interface ValidatedManifestEntry {
-    path: string;
-    url: URL;
-    bytes?: number;
-    sha256?: string;
-}
-
-function validateRemoteProjectManifest(
-    parsed: unknown,
-    manifestFinalUrl: URL,
-    options: {
-        base: URL;
-        maxEntryBytes: number;
-        maxTotalBytes: number;
-        maxEntryCount: number;
-    },
-): {
-    name?: string;
-    fairyPath?: string;
-    packages?: BrowserWorkspaceManifestPackageSummary[];
-    entries: ValidatedManifestEntry[];
-} {
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new RemoteProjectImportError("invalid_manifest", "manifest.json 必须是 JSON 对象。");
-    }
-    const record = parsed as Partial<RemoteProjectManifest>;
-    if (record.schemaVersion !== 1) {
-        throw new RemoteProjectImportError(
-            "invalid_manifest",
-            `不支持的 manifest schemaVersion：${String(record.schemaVersion ?? "(missing)")}（需要 schemaVersion: 1）。`,
-        );
-    }
-    if (!Array.isArray(record.files) || record.files.length === 0) {
-        throw new RemoteProjectImportError("invalid_manifest", "manifest.json 必须包含非空的 files 数组。");
-    }
-    if (record.files.length > options.maxEntryCount) {
-        throw new RemoteProjectImportError(
-            "size_limit",
-            `manifest.json 文件数量超过 ${options.maxEntryCount} 上限。`,
-        );
-    }
-
-    let baseUrl: URL;
-    if (record.baseUrl !== undefined) {
-        if (typeof record.baseUrl !== "string" || !record.baseUrl.trim()) {
-            throw new RemoteProjectImportError("invalid_manifest", "manifest.json 中的 baseUrl 必须是非空字符串。");
-        }
-        try {
-            baseUrl = new URL(record.baseUrl, manifestFinalUrl);
-        } catch {
-            throw new RemoteProjectImportError("invalid_manifest", `manifest.json 中的 baseUrl 无效：${record.baseUrl}`);
-        }
-    } else {
-        baseUrl = new URL("./", manifestFinalUrl);
-    }
-    assertSameOriginManifestSubresource(baseUrl, manifestFinalUrl, options.base, "baseUrl");
-    if (!baseUrl.pathname.endsWith("/")) {
-        baseUrl.pathname = `${baseUrl.pathname}/`;
-    }
-
-    const entries: ValidatedManifestEntry[] = [];
-    const seenPaths = new Set<string>();
-    const seenLowerPaths = new Set<string>();
-    let declaredTotalBytes = 0;
-    let allDeclaredBytes = true;
-
-    for (const rawEntry of record.files) {
-        const entryObj: RemoteProjectManifestFileEntry = typeof rawEntry === "string"
-            ? { path: rawEntry }
-            : (rawEntry && typeof rawEntry === "object" ? rawEntry as RemoteProjectManifestFileEntry : { path: "" });
-        const safePath = normalizeSafeRelativeManifestPath(entryObj.path);
-        if (isIgnoredImportRelativePath(safePath)) continue;
-        const lowerPath = safePath.toLowerCase();
-        if (seenPaths.has(safePath) || seenLowerPaths.has(lowerPath)) {
-            throw new RemoteProjectImportError("invalid_manifest", `manifest.json 包含重复或大小写冲突路径：${safePath}`);
-        }
-        seenPaths.add(safePath);
-        seenLowerPaths.add(lowerPath);
-
-        let bytes: number | undefined;
-        if (entryObj.bytes !== undefined) {
-            if (typeof entryObj.bytes !== "number" || !Number.isFinite(entryObj.bytes) || entryObj.bytes < 0) {
-                throw new RemoteProjectImportError("invalid_manifest", `manifest.json 中 ${safePath} 的 bytes 字段无效。`);
-            }
-            if (entryObj.bytes > options.maxEntryBytes) {
-                throw new RemoteProjectImportError(
-                    "size_limit",
-                    `文件 ${safePath} 声明大小超过 ${options.maxEntryBytes / 1024 / 1024} MB 上限。`,
-                );
-            }
-            declaredTotalBytes += entryObj.bytes;
-            if (declaredTotalBytes > options.maxTotalBytes) {
-                throw new RemoteProjectImportError(
-                    "size_limit",
-                    `manifest.json 声明总大小超过 ${options.maxTotalBytes / 1024 / 1024} MB 上限。`,
-                );
-            }
-            bytes = entryObj.bytes;
-        } else {
-            allDeclaredBytes = false;
-        }
-
-        let sha256: string | undefined;
-        if (entryObj.sha256 !== undefined) {
-            const normalizedHash = String(entryObj.sha256).trim().toLowerCase();
-            if (!/^[0-9a-f]{64}$/.test(normalizedHash)) {
-                throw new RemoteProjectImportError("invalid_manifest", `manifest.json 中 ${safePath} 的 sha256 字段格式无效。`);
-            }
-            sha256 = normalizedHash;
-        }
-
-        let fileUrl: URL;
-        if (entryObj.url !== undefined) {
-            if (typeof entryObj.url !== "string" || !entryObj.url.trim()) {
-                throw new RemoteProjectImportError("invalid_manifest", `manifest.json 中 ${safePath} 的 url 字段无效。`);
-            }
-            try {
-                fileUrl = new URL(entryObj.url, manifestFinalUrl);
-            } catch {
-                throw new RemoteProjectImportError("invalid_manifest", `manifest.json 中 ${safePath} 的 url 无法解析。`);
-            }
-        } else {
-            const encodedRelative = safePath.split("/").map((segment) => encodeURIComponent(segment)).join("/");
-            fileUrl = new URL(encodedRelative, baseUrl);
-        }
-        assertSameOriginManifestSubresource(fileUrl, manifestFinalUrl, options.base, safePath);
-
-        entries.push({
-            path: safePath,
-            url: fileUrl,
-            ...(bytes !== undefined ? { bytes } : {}),
-            ...(sha256 ? { sha256 } : {}),
-        });
-    }
-
-    if (entries.length === 0) {
-        throw new RemoteProjectImportError("invalid_manifest", "manifest.json 中没有可导入的工程文件。");
-    }
-
-    if (record.totals !== undefined) {
-        if (
-            !record.totals
-            || typeof record.totals !== "object"
-            || !Number.isInteger(record.totals.fileCount)
-            || !Number.isInteger(record.totals.totalBytes)
-            || record.totals.fileCount !== entries.length
-            || (allDeclaredBytes && record.totals.totalBytes !== declaredTotalBytes)
-        ) {
-            throw new RemoteProjectImportError("invalid_manifest", "manifest.json 的 totals 统计字段与 files 列表不一致。");
-        }
-    }
-
-    const declaredFairyPath = typeof record.fairyPath === "string" && record.fairyPath.trim()
-        ? normalizeSafeRelativeManifestPath(record.fairyPath)
-        : undefined;
-    if (declaredFairyPath && !seenPaths.has(declaredFairyPath)) {
-        throw new RemoteProjectImportError(
-            "invalid_manifest",
-            `manifest.json 声明的 fairyPath (${declaredFairyPath}) 未出现在 files 列表中。`,
-        );
-    }
-    if (!entries.some((entry) => entry.path.toLowerCase().endsWith(".fairy"))) {
-        throw new RemoteProjectImportError("invalid_project", "manifest.json 的 files 列表中未包含 .fairy 工程文件。");
-    }
-
-    const packages = Array.isArray(record.packages)
-        ? record.packages
-            .filter((pkg): pkg is BrowserWorkspaceManifestPackageSummary => (
-                Boolean(pkg)
-                && typeof pkg === "object"
-                && typeof pkg.id === "string"
-                && Boolean(pkg.id.trim())
-                && typeof pkg.name === "string"
-                && Boolean(pkg.name.trim())
-                && typeof pkg.componentCount === "number"
-                && typeof pkg.resourceCount === "number"
-            ))
-            .map((pkg) => ({
-                id: pkg.id,
-                name: pkg.name,
-                ...(typeof pkg.publishName === "string" ? { publishName: pkg.publishName } : {}),
-                componentCount: pkg.componentCount,
-                resourceCount: pkg.resourceCount,
-            }))
-        : undefined;
-
-    return {
-        name: typeof record.name === "string" && record.name.trim() ? record.name.trim() : undefined,
-        fairyPath: declaredFairyPath,
-        ...(packages?.length ? { packages } : {}),
-        entries,
-    };
 }
 
 async function fetchManifestFileWithRetry(
@@ -1044,123 +657,6 @@ async function readResponseBytesWithLimit(
     return bytes;
 }
 
-function unwrapSingleFairyPackageArchive(
-    files: BrowserWorkspaceFile[],
-): { files: BrowserWorkspaceFile[]; rootName: string } | null {
-    if (files.some((file) => file.path === "package.xml")) {
-        return { files, rootName: "" };
-    }
-    const topSegments = new Set<string>();
-    for (const file of files) {
-        const first = file.path.split("/")[0];
-        if (!first) return null;
-        topSegments.add(first);
-    }
-    if (topSegments.size !== 1) return null;
-    const [rootName] = [...topSegments];
-    const prefix = `${rootName}/`;
-    const stripped = files
-        .filter((file) => file.path.startsWith(prefix))
-        .map((file) => ({ path: file.path.slice(prefix.length), data: file.data }))
-        .filter((file) => Boolean(file.path));
-    if (!stripped.some((file) => file.path === "package.xml")) return null;
-    return { files: stripped, rootName };
-}
-
-function mapSinglePackageFileToProjectPath(packageName: string, path: string): string {
-    const descriptor = /^package_([^/]+)\.xml$/i.exec(path);
-    if (descriptor) {
-        assertSafeBranchSegment(descriptor[1]);
-        return `assets_${descriptor[1]}/${packageName}/package_branch.xml`;
-    }
-    const branchAsset = /^assets_([^/]+)\/(.+)$/i.exec(path);
-    if (branchAsset) {
-        assertSafeBranchSegment(branchAsset[1]);
-        return `assets_${branchAsset[1]}/${packageName}/${branchAsset[2]}`;
-    }
-    return `assets/${packageName}/${path}`;
-}
-
-function assertSafeBranchSegment(branch: string): void {
-    if (!branch || branch === "." || branch === ".." || /[\\/:]/.test(branch)) {
-        throw new RemoteProjectImportError("invalid_project", `单包包含非法分支名称：${branch || "(empty)"}`);
-    }
-}
-
-function sanitizePackageDirectoryName(value: string): string {
-    const cleaned = String(value || "")
-        .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_")
-        .replace(/^\.+|\.+$/g, "")
-        .trim();
-    return cleaned || "Imported";
-}
-
-function createStableEightCharId(seed: string): string {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x9e3779b9;
-    for (let index = 0; index < seed.length; index += 1) {
-        const code = seed.charCodeAt(index);
-        h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
-        h2 = Math.imul(h2 ^ (code + index), 0x85ebca6b) >>> 0;
-    }
-    const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
-    let result = "";
-    let state = (BigInt(h1) << 32n) | BigInt(h2);
-    for (let i = 0; i < 8; i += 1) {
-        result += alphabet[Number(state % 36n)];
-        state = state / 36n + BigInt(i + 7);
-    }
-    return result;
-}
-
-function assertSafeRemoteUrl(target: URL, base: URL): void {
-    if (target.username || target.password) {
-        throw new RemoteProjectImportError("invalid_url", "安全策略禁止在 URL 中内嵌账号或密码凭据。");
-    }
-    if (target.protocol === "https:") return;
-    if (target.protocol === "http:") {
-        if (isLoopbackHost(target.hostname)) return;
-        if (base.protocol === "http:" && target.origin === base.origin) return;
-        throw new RemoteProjectImportError(
-            "unsupported_protocol",
-            base.protocol === "https:"
-                ? "HTTPS 页面不允许加载外部 HTTP 工程资源（Mixed Content 限制），请改用 HTTPS 地址。"
-                : "远程工程仅支持 HTTPS 地址（本地开发允许 http://localhost / 127.0.0.1）。",
-        );
-    }
-    throw new RemoteProjectImportError(
-        "unsupported_protocol",
-        `不支持的协议 "${target.protocol}"：远程工程仅允许 HTTPS 或同源路径。`,
-    );
-}
-
-function assertSameOriginManifestSubresource(
-    target: URL,
-    manifestFinalUrl: URL,
-    base: URL,
-    label: string,
-): void {
-    assertSafeRemoteUrl(target, base);
-    if (target.origin !== manifestFinalUrl.origin) {
-        throw new RemoteProjectImportError(
-            "invalid_manifest",
-            `manifest.json 中的 ${label} 指向了不同来源 (${target.origin})，出于安全策略仅允许同源子资源。`,
-        );
-    }
-}
-
-function normalizeSafeRelativeManifestPath(rawPath: string): string {
-    const value = String(rawPath || "").trim();
-    if (!value || value.includes("\0") || /^[\\/]/.test(value) || /^[A-Za-z]:/.test(value)) {
-        throw new RemoteProjectImportError("invalid_manifest", `manifest.json 包含非法路径：${value || "(empty)"}`);
-    }
-    const segments = value.replace(/\\/g, "/").split("/");
-    if (segments.some((segment) => !segment || segment === "." || segment === "..")) {
-        throw new RemoteProjectImportError("invalid_manifest", `manifest.json 包含不安全的相对路径：${value}`);
-    }
-    return segments.join("/");
-}
-
 function normalizeTrustedOriginSet(values: Iterable<string>): Set<string> {
     const set = new Set<string>();
     for (const raw of values) {
@@ -1169,11 +665,6 @@ function normalizeTrustedOriginSet(values: Iterable<string>): Set<string> {
         }
     }
     return set;
-}
-
-function isLoopbackHost(hostname: string): boolean {
-    const lower = hostname.toLowerCase();
-    return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]" || lower === "::1";
 }
 
 function hasZipMagic(bytes: Uint8Array): boolean {
@@ -1201,24 +692,9 @@ function looksLikeHtmlDocument(bytes: Uint8Array, contentType: string): boolean 
     return contentType.toLowerCase().includes("text/html") && sample.startsWith("<");
 }
 
-function stripUtf8Bom(bytes: Uint8Array): Uint8Array {
-    if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-        return bytes.subarray(3);
-    }
-    return bytes;
-}
-
 function isAbortError(error: unknown): boolean {
     if (!error || typeof error !== "object") return false;
     return (error as { name?: unknown }).name === "AbortError";
-}
-
-function safeDecodeUriComponent(value: string): string {
-    try {
-        return decodeURIComponent(value);
-    } catch {
-        return value;
-    }
 }
 
 async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
