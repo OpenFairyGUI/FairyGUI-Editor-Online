@@ -621,8 +621,21 @@ export class EditorShell {
             }, request),
             showRemoteImportProgress: (request) => showRemoteAssetProgressDialog({
                 ...request,
+                setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
                 eventOwner: this,
             }),
+            showModalWait: (message) => {
+                if (typeof fgui !== "undefined" && typeof fgui.GRoot?.inst?.showModalWait === "function") {
+                    fgui.GRoot.inst.showModalWait(message);
+                }
+                this.setDebugAttribute("data-fairy-editor-modal-wait", "open");
+            },
+            closeModalWait: () => {
+                if (typeof fgui !== "undefined" && typeof fgui.GRoot?.inst?.closeModalWait === "function") {
+                    fgui.GRoot.inst.closeModalWait();
+                }
+                this.setDebugAttribute("data-fairy-editor-modal-wait", "closed");
+            },
         });
         this.restoreEditorPreferences();
         this.restoreDesktopLayoutState();
@@ -649,6 +662,9 @@ export class EditorShell {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        if (typeof fgui !== "undefined" && typeof fgui.GRoot?.inst?.closeModalWait === "function") {
+            fgui.GRoot.inst.closeModalWait();
+        }
 
         Laya.stage.off(Laya.Event.RESIZE, this, this.onStageResize);
         Laya.stage.off(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);

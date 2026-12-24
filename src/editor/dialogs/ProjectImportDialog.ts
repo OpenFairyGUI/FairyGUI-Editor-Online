@@ -24,7 +24,7 @@ type ProjectImportDialogCallbacks = {
         rawUrl: string,
         options: {
             signal: AbortSignal;
-            onProgress: (message: string) => void;
+            onProgress: (message: string, percent?: number) => void;
         },
     ) => Promise<BrowserProjectImportResult>;
     setDebugAttribute: (name: string, value: string) => void;
@@ -46,6 +46,11 @@ export class ProjectImportDialog {
     private pending: BrowserProjectImportResult | null = null;
     private urlInput: fgui.GTextInput | null = null;
     private urlFetchButton: fgui.GButton | null = null;
+    private urlProgressBar: fgui.GProgressBar | null = null;
+    private urlProgressIndeterminate = false;
+    private urlProgressValue = 12;
+    private urlProgressDirection = 1;
+    private urlProgressTimerRunning = false;
     private createNewWorkspaceCheckbox: fgui.GButton | null = null;
     private activeUrlAbortController: AbortController | null = null;
     private interactionToken = 0;
@@ -163,11 +168,13 @@ export class ProjectImportDialog {
         const abortController = new AbortController();
         this.activeUrlAbortController = abortController;
         this.updateUrlFetchButtonState(true);
+        this.showUrlProgress(undefined);
         const token = this.interactionToken + 1;
         const promise = this.callbacks.pickUrl(url, {
             signal: abortController.signal,
-            onProgress: (message) => {
+            onProgress: (message, percent) => {
                 if (token !== this.interactionToken || this.activeUrlAbortController !== abortController) return;
+                this.showUrlProgress(percent);
                 this.render(message, {
                     line1: `来源地址：${url}`,
                     line3: "可点击“取消拉取”中止下载。",
@@ -178,6 +185,7 @@ export class ProjectImportDialog {
             if (this.activeUrlAbortController === abortController) {
                 this.activeUrlAbortController = null;
                 this.updateUrlFetchButtonState(false);
+                this.hideUrlProgress();
             }
         });
         void this.pick(
@@ -211,6 +219,7 @@ export class ProjectImportDialog {
 
     private clearWindowState(): void {
         this.abortActiveUrlFetch();
+        this.hideUrlProgress();
         this.interactionToken += 1;
         this.window = null;
         this.dialogContent = null;
@@ -218,6 +227,7 @@ export class ProjectImportDialog {
         this.pending = null;
         this.urlInput = null;
         this.urlFetchButton = null;
+        this.urlProgressBar = null;
         this.createNewWorkspaceCheckbox = null;
         this.callbacks.setDebugAttribute("data-fairy-editor-workspace-import-dialog", "closed");
         this.callbacks.setDebugAttribute("data-fairy-editor-workspace-pending-import", "false");
@@ -342,6 +352,19 @@ export class ProjectImportDialog {
             "#8ccf7e",
         );
 
+        const rawProgress = fgui.UIPackage.createObject("Basic", "ProgressBar");
+        const progressBar = rawProgress?.asProgress || null;
+        if (progressBar) {
+            progressBar.name = "projectImportUrlProgress";
+            progressBar.setXY(92, 252);
+            progressBar.setSize(396, 14);
+            progressBar.max = 100;
+            progressBar.value = 0;
+            progressBar.visible = false;
+            dialog.addChild(progressBar);
+            this.urlProgressBar = progressBar;
+        }
+
         const okButton = dialog.getChild("ok").asButton;
         okButton.name = "projectImportConfirm";
         okButton.title = "导入";
@@ -376,6 +399,57 @@ export class ProjectImportDialog {
         this.activeUrlAbortController = null;
         controller.abort();
         this.updateUrlFetchButtonState(false);
+        this.hideUrlProgress();
+    }
+
+    private showUrlProgress(percent?: number): void {
+        const bar = this.urlProgressBar;
+        if (!bar) return;
+        bar.visible = true;
+        if (typeof percent === "number" && Number.isFinite(percent)) {
+            this.stopUrlProgressPulse();
+            bar.value = Math.max(0, Math.min(100, Math.round(percent)));
+            return;
+        }
+        this.urlProgressIndeterminate = true;
+        if (!this.urlProgressTimerRunning && typeof Laya !== "undefined" && typeof Laya.timer?.frameLoop === "function") {
+            this.urlProgressTimerRunning = true;
+            Laya.timer.frameLoop(1, this, this.tickUrlProgressPulse);
+        }
+    }
+
+    private hideUrlProgress(): void {
+        this.stopUrlProgressPulse();
+        if (this.urlProgressBar) {
+            this.urlProgressBar.visible = false;
+            this.urlProgressBar.value = 0;
+        }
+    }
+
+    private stopUrlProgressPulse(): void {
+        this.urlProgressIndeterminate = false;
+        if (!this.urlProgressTimerRunning) return;
+        this.urlProgressTimerRunning = false;
+        if (typeof Laya !== "undefined" && typeof Laya.timer?.clear === "function") {
+            Laya.timer.clear(this, this.tickUrlProgressPulse);
+        }
+    }
+
+    private tickUrlProgressPulse(): void {
+        const bar = this.urlProgressBar;
+        if (!this.urlProgressIndeterminate || !bar || bar.isDisposed) {
+            this.stopUrlProgressPulse();
+            return;
+        }
+        this.urlProgressValue += this.urlProgressDirection * 1.4;
+        if (this.urlProgressValue >= 92) {
+            this.urlProgressValue = 92;
+            this.urlProgressDirection = -1;
+        } else if (this.urlProgressValue <= 8) {
+            this.urlProgressValue = 8;
+            this.urlProgressDirection = 1;
+        }
+        bar.value = this.urlProgressValue;
     }
 
     private updateUrlFetchButtonState(fetching: boolean): void {
@@ -521,6 +595,9 @@ export class ProjectImportDialog {
             cancel.touchable = false;
         }
         this.render(`正在导入 ${pending.imported.fileCount} 个文件...`);
+        if (typeof this.window?.showModalWait === "function") {
+            this.window.showModalWait();
+        }
         try {
             const applied = await this.callbacks.applyImport(
                 pending,
@@ -529,10 +606,16 @@ export class ProjectImportDialog {
             );
             if (applied) {
                 this.importing = false;
+                if (typeof this.window?.closeModalWait === "function") {
+                    this.window.closeModalWait();
+                }
                 this.close();
             }
         } finally {
             this.importing = false;
+            if (typeof this.window?.closeModalWait === "function") {
+                this.window.closeModalWait();
+            }
             if (cancel && this.window) {
                 cancel.title = "取消";
                 cancel.grayed = false;

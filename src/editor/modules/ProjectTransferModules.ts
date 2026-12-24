@@ -28,6 +28,7 @@ import { DOCUMENT_AUTHORING_SERVICE, EditorDocumentAuthoring } from "./DocumentA
 import { EditorProjectExplorer, PROJECT_EXPLORER_SERVICE } from "./ProjectExplorerModule";
 import { EditorResourceAuthoring, RESOURCE_AUTHORING_SERVICE } from "./ResourceAuthoringModule";
 import {
+    computeRemoteImportProgressPercent,
     EditorWorkspaceLifecycle,
     formatRemoteImportProgress,
     recordWorkspaceLifecycleDebug,
@@ -542,7 +543,10 @@ export function createWorkspaceImportModule(): EditorModule<FairyGuiEditorWorkbe
                 pickUrl: typeof workspace.importProjectFromUrl === "function"
                     ? (rawUrl, options) => workspace.importProjectFromUrl(rawUrl, {
                         signal: options.signal,
-                        onProgress: (progress) => options.onProgress(formatRemoteImportProgress(progress)),
+                        onProgress: (progress) => options.onProgress(
+                            formatRemoteImportProgress(progress),
+                            computeRemoteImportProgressPercent(progress),
+                        ),
                     })
                     : undefined,
                 setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),

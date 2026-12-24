@@ -51,7 +51,10 @@ function resolveGearValueForPage(
 }
 
 function readDisplayGearPages(gear: UamGearLike): string[] {
-    const candidate = gear as UamGearLike & { pages?: unknown };
+    const candidate = gear as UamGearLike & { visibleOnPageIds?: unknown; pages?: unknown };
+    if (Array.isArray(candidate.visibleOnPageIds)) {
+        return candidate.visibleOnPageIds.map((entry) => String(entry));
+    }
     if (Array.isArray(candidate.pages)) {
         return candidate.pages.map((entry) => String(entry));
     }

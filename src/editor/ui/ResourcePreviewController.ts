@@ -183,6 +183,7 @@ export class ResourcePreviewController {
             if (preview.width <= 0 || preview.height <= 0) {
                 preview.setSize(Math.max(1, component.width), Math.max(1, component.height));
             }
+            preview.setPivot(0, 0, false);
             preview.touchable = false;
             this.componentPreview = preview;
             this.loader.visible = false;

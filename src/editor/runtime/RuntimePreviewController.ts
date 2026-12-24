@@ -321,6 +321,7 @@ export class RuntimePreviewController {
     private lastClickNodeId = "";
     private lastClickAt = 0;
     private refreshRevision = 0;
+    private currentLoadPromise: Promise<void> | null = null;
     private disposed = false;
 
     constructor(
@@ -557,7 +558,8 @@ export class RuntimePreviewController {
         }
 
         this.clearPreview();
-        void this.loadRuntimePackage(refreshRevision, projectId, packageName, component, packageId, false);
+        const loadPromise = this.loadRuntimePackage(refreshRevision, projectId, packageName, component, packageId, false);
+        this.trackPreviewLoad(loadPromise);
     }
 
     compileLivePreview(
@@ -573,7 +575,40 @@ export class RuntimePreviewController {
         const refreshRevision = ++this.refreshRevision;
         this.selectNodes(selectedNodeIds);
         this.clearPreview();
-        return this.loadRuntimePackage(refreshRevision, projectId, packageName, component, packageId, true);
+        const loadPromise = this.loadRuntimePackage(refreshRevision, projectId, packageName, component, packageId, true);
+        this.trackPreviewLoad(loadPromise);
+        return loadPromise;
+    }
+
+    async waitForPreviewReady(timeoutMs = 15_000): Promise<void> {
+        const deadline = Date.now() + Math.max(0, timeoutMs);
+        while (!this.disposed && this.currentLoadPromise) {
+            const pending = this.currentLoadPromise;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) return;
+            let timerId: ReturnType<typeof setTimeout> | null = null;
+            try {
+                await Promise.race([
+                    pending,
+                    new Promise<void>((resolve) => {
+                        timerId = setTimeout(resolve, remaining);
+                    }),
+                ]);
+            } finally {
+                if (timerId !== null) clearTimeout(timerId);
+            }
+            if (this.currentLoadPromise === pending) return;
+        }
+    }
+
+    private trackPreviewLoad(loadPromise: Promise<void>): void {
+        const tracked = loadPromise.catch(() => undefined);
+        this.currentLoadPromise = tracked;
+        void tracked.finally(() => {
+            if (this.currentLoadPromise === tracked) {
+                this.currentLoadPromise = null;
+            }
+        });
     }
 
     resetRuntimePackages(): void {
@@ -631,9 +666,26 @@ export class RuntimePreviewController {
         sourceRevision: string,
         authoringOnly = false,
     ): void {
-        const created = authoringOnly ? null : fgui.UIPackage.createObject(packageName, component.name);
+        let created: fgui.GObject | null = null;
+        if (!authoringOnly) {
+            const uiPackageCtor = fgui.UIPackage as unknown as { _constructing?: number };
+            const prevConstructing = typeof uiPackageCtor._constructing === "number" ? uiPackageCtor._constructing : null;
+            try {
+                created = fgui.UIPackage.createObject(packageName, component.name);
+            } catch (error) {
+                if (prevConstructing !== null && uiPackageCtor._constructing !== prevConstructing) {
+                    uiPackageCtor._constructing = prevConstructing;
+                }
+                console.warn(
+                    `[RuntimePreviewController] Failed to instantiate ${packageName}/${component.name}; falling back to authoring projection:`,
+                    error,
+                );
+                created = null;
+            }
+        }
         const root = created?.asCom || new fgui.GComponent();
         if (!created) root.setSize(Math.max(1, component.width), Math.max(1, component.height));
+        root.setPivot(0, 0, false);
         this.publishedRuntimeNodeOrder = created
             ? Array.from({ length: root.numChildren }, (_, index) => root.getChildAt(index).id).filter(Boolean)
             : [];
@@ -685,6 +737,9 @@ export class RuntimePreviewController {
         const x = viewportX + Math.floor((viewportWidth - width) / 2) + this.panX;
         const y = viewportY + Math.floor((viewportHeight - height) / 2) + this.panY;
 
+        if (root.pivotX !== 0 || root.pivotY !== 0 || root.pivotAsAnchor) {
+            root.setPivot(0, 0, false);
+        }
         this.layoutComponentCanvas(x, y, width, height, scale);
         root.setScale(scale, scale);
         root.setXY(x, y);
@@ -2522,7 +2577,7 @@ export class RuntimePreviewController {
         const selected = getDesktopCanvasMarqueeSelection(
             [...this.previewObjects].flatMap(([id, object]) => {
                 const node = nodeById.get(id);
-                if (!object.visible || node?.locked || !this.isNodeInInteractionScope(id)) return [];
+                if (!this.isObjectVisibleOnCanvas(object) || node?.locked || !this.isNodeInInteractionScope(id)) return [];
                 const bounds = this.getObjectGlobalBounds(object, node);
                 return [{
                     id,
@@ -2553,10 +2608,12 @@ export class RuntimePreviewController {
             return;
         }
 
-        const objects = [...this.selectedNodeIds]
-            .map((nodeId) => this.findPreviewObjectById(nodeId))
-            .filter((object): object is fgui.GObject => !!object && object.visible);
-        if (objects.length === 0) {
+        const visibleEntries = [...this.selectedNodeIds]
+            .map((nodeId) => ({ id: nodeId, object: this.findPreviewObjectById(nodeId) }))
+            .filter((entry): entry is { id: string; object: fgui.GObject } => (
+                this.isObjectVisibleOnCanvas(entry.object)
+            ));
+        if (visibleEntries.length === 0) {
             this.selectionFrame.visible = false;
             this.hideResizeHandles();
             this.rotateHandle.visible = false;
@@ -2564,18 +2621,23 @@ export class RuntimePreviewController {
             this.hideGraphPointHandles();
             return;
         }
+        const objects = visibleEntries.map((entry) => entry.object);
 
         const nodeById = new Map((this.projectedComponent?.children || []).map((child) => [child.id, child]));
-        const globalRect = objects.length > 1
+        const globalRect = visibleEntries.length > 1
             ? (() => {
                 let minX = Number.POSITIVE_INFINITY;
                 let minY = Number.POSITIVE_INFINITY;
                 let maxX = Number.NEGATIVE_INFINITY;
                 let maxY = Number.NEGATIVE_INFINITY;
-                for (const nodeId of this.selectedNodeIds) {
-                    const object = this.findPreviewObjectById(nodeId);
-                    if (!object || !object.visible) continue;
-                    const rect = this.getObjectGlobalBounds(object, nodeById.get(nodeId));
+                for (const entry of visibleEntries) {
+                    const rect = this.getObjectGlobalBounds(entry.object, nodeById.get(entry.id));
+                    if (
+                        !Number.isFinite(rect.x)
+                        || !Number.isFinite(rect.y)
+                        || !Number.isFinite(rect.width)
+                        || !Number.isFinite(rect.height)
+                    ) continue;
                     minX = Math.min(minX, rect.x);
                     minY = Math.min(minY, rect.y);
                     maxX = Math.max(maxX, rect.x + rect.width);
@@ -2583,7 +2645,20 @@ export class RuntimePreviewController {
                 }
                 return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
             })()
-            : this.getObjectGlobalBounds(objects[0], nodeById.get(this.selectedNodeId));
+            : this.getObjectGlobalBounds(visibleEntries[0].object, nodeById.get(visibleEntries[0].id));
+        if (
+            !Number.isFinite(globalRect.x)
+            || !Number.isFinite(globalRect.y)
+            || !Number.isFinite(globalRect.width)
+            || !Number.isFinite(globalRect.height)
+        ) {
+            this.selectionFrame.visible = false;
+            this.hideResizeHandles();
+            this.rotateHandle.visible = false;
+            this.pivotHandle.visible = false;
+            this.hideGraphPointHandles();
+            return;
+        }
         const localRect = this.ownerGlobalToLocalRect(
             globalRect.x,
             globalRect.y,
@@ -2975,22 +3050,71 @@ export class RuntimePreviewController {
         return { x, y, width: Math.max(1, width), height: Math.max(1, height) };
     }
 
+    private isObjectVisibleOnCanvas(object: fgui.GObject | null | undefined): object is fgui.GObject {
+        if (!object || !object.visible) return false;
+        const candidate = object as fgui.GObject & {
+            internalVisible?: boolean;
+            internalVisible2?: boolean;
+        };
+        if (candidate.internalVisible === false || candidate.internalVisible2 === false) return false;
+        return true;
+    }
+
     private getObjectGlobalBounds(
         object: fgui.GObject,
         node?: ProjectSnapshotDisplayNode | null,
     ): { x: number; y: number; width: number; height: number } {
         const local = this.getObjectVisualLocalRect(object, node);
-        const corners = [
-            object.localToGlobal(local.x, local.y),
-            object.localToGlobal(local.x + local.width, local.y),
-            object.localToGlobal(local.x + local.width, local.y + local.height),
-            object.localToGlobal(local.x, local.y + local.height),
-        ];
+        const detachedFromStage = Boolean(
+            this.previewRoot
+            && object !== this.previewRoot
+            && !object.displayObject?.parent,
+        );
+        const corners = detachedFromStage && this.previewRoot
+            ? (() => {
+                const width = Math.max(0, object.width || 0);
+                const height = Math.max(0, object.height || 0);
+                const pivotX = Number.isFinite(object.pivotX) ? object.pivotX : (node?.pivotX || 0);
+                const pivotY = Number.isFinite(object.pivotY) ? object.pivotY : (node?.pivotY || 0);
+                const pivotAsAnchor = Boolean(object.pivotAsAnchor ?? node?.pivotAsAnchor);
+                const originX = pivotAsAnchor ? object.x : object.x + pivotX * width;
+                const originY = pivotAsAnchor ? object.y : object.y + pivotY * height;
+                const scaleX = Number.isFinite(object.scaleX) ? object.scaleX : 1;
+                const scaleY = Number.isFinite(object.scaleY) ? object.scaleY : 1;
+                const radians = ((Number.isFinite(object.rotation) ? object.rotation : 0) * Math.PI) / 180;
+                const cos = Math.cos(radians);
+                const sin = Math.sin(radians);
+                const ox0 = -pivotX * width;
+                const oy0 = -pivotY * height;
+                const ox1 = ox0 + local.width;
+                const oy1 = oy0 + local.height;
+                const localCorners: Array<[number, number]> = [
+                    [ox0, oy0],
+                    [ox1, oy0],
+                    [ox1, oy1],
+                    [ox0, oy1],
+                ];
+                return localCorners.map(([ox, oy]) => {
+                    const sx = ox * scaleX;
+                    const sy = oy * scaleY;
+                    return this.previewRoot!.localToGlobal(
+                        originX + sx * cos - sy * sin,
+                        originY + sx * sin + sy * cos,
+                    );
+                });
+            })()
+            : [
+                object.localToGlobal(local.x, local.y),
+                object.localToGlobal(local.x + local.width, local.y),
+                object.localToGlobal(local.x + local.width, local.y + local.height),
+                object.localToGlobal(local.x, local.y + local.height),
+            ];
         let minX = Number.POSITIVE_INFINITY;
         let minY = Number.POSITIVE_INFINITY;
         let maxX = Number.NEGATIVE_INFINITY;
         let maxY = Number.NEGATIVE_INFINITY;
         for (const pt of corners) {
+            if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
             minX = Math.min(minX, pt.x);
             minY = Math.min(minY, pt.y);
             maxX = Math.max(maxX, pt.x);
@@ -3020,7 +3144,7 @@ export class RuntimePreviewController {
             candidateY.push(rootLocal.y, rootLocal.y + rootLocal.height / 2, rootLocal.y + rootLocal.height);
         }
         for (const [id, object] of this.previewObjects) {
-            if (!object.visible || this.selectedNodeIds.has(id) || !this.isNodeInInteractionScope(id)) continue;
+            if (!this.isObjectVisibleOnCanvas(object) || this.selectedNodeIds.has(id) || !this.isNodeInInteractionScope(id)) continue;
             const global = this.getObjectGlobalBounds(object, nodeById.get(id));
             const local = this.ownerGlobalToLocalRect(global.x, global.y, global.width, global.height);
             candidateX.push(local.x, local.x + local.width / 2, local.x + local.width);
@@ -3073,7 +3197,8 @@ export class RuntimePreviewController {
             const node = component.children[index];
             if (node.locked || !this.isNodeInInteractionScope(node.id)) continue;
             const object = this.previewObjects.get(node.id);
-            if (!object || !object.visible) continue;
+            if (!this.isObjectVisibleOnCanvas(object)) continue;
+            if (!object.displayObject?.parent) continue;
 
             const point = object.globalToLocal(stageX, stageY);
             const visual = this.getObjectVisualLocalRect(object, node);
@@ -3133,6 +3258,23 @@ export class RuntimePreviewController {
 
     private disableAuthoringChildRuntimeBehaviors(object: fgui.GObject): void {
         object.relations?.clearAll?.();
+        const gears = (object as unknown as {
+            _gears?: Array<{ controller: fgui.Controller | null } | null>;
+            checkGearDisplay?: () => void;
+        })._gears;
+        if (Array.isArray(gears)) {
+            let detachedDisplayGear = false;
+            for (const index of [0, 8]) {
+                const gear = gears[index];
+                if (gear && gear.controller) {
+                    gear.controller = null;
+                    detachedDisplayGear = true;
+                }
+            }
+            if (detachedDisplayGear) {
+                (object as unknown as { checkGearDisplay?: () => void }).checkGearDisplay?.();
+            }
+        }
         const childScrollPane = object.asCom?.scrollPane;
         if (childScrollPane) {
             childScrollPane.touchEffect = false;

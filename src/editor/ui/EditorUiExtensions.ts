@@ -14,11 +14,17 @@ import {
     type EditorResourceDescriptor,
     type EditorResourceUrlResolver,
 } from "../runtime/EditorResourceInputBridge";
+import {
+    createEditorLoadingSpinner,
+    type EditorLoadingSpinnerHandle,
+} from "./EditorFormControls";
 
 export type EditorNumericInputOptions = EditorNumericStepOptions;
 export {
+    createEditorLoadingSpinner,
     EDITOR_NUMERIC_COMMIT_EVENT,
     stepEditorNumericValue,
+    type EditorLoadingSpinnerHandle,
     type EditorResourceDescriptor,
     type EditorResourceUrlResolver,
 };
@@ -580,6 +586,178 @@ export class EditorPopupMenuItem extends fgui.GButton {
     }
 }
 
+const WAITING_DIALOG_COMPACT_WIDTH = 400;
+const WAITING_DIALOG_COMPACT_HEIGHT = 80;
+const WAITING_DIALOG_DEFAULT_TEXT = "正在加载，请稍候…";
+
+/**
+ * Runtime extension for Builder/WaitingDialog. Supports both:
+ * 1) Native FairyGUI modal wait overlays (GRoot.showModalWait / Window.showModalWait),
+ *    where the component is stretched to fill the root or window contentArea with a dimmed scrim.
+ * 2) Direct compact waiting dialogs (400x80) used by publish/import actions.
+ */
+export class EditorWaitingDialog extends fgui.GComponent {
+    private scrim: fgui.GGraph | null = null;
+    private cardBackground: fgui.GGraph | null = null;
+    private borderGraph: fgui.GObject | null = null;
+    private titleField: fgui.GTextField | null = null;
+    private cancelButton: fgui.GButton | null = null;
+    private spinner: EditorLoadingSpinnerHandle | null = null;
+    private messageText = WAITING_DIALOG_DEFAULT_TEXT;
+    private overlayMode = false;
+
+    override get text(): string {
+        return this.titleField?.text ?? this.messageText;
+    }
+
+    override set text(value: string) {
+        const normalized = typeof value === "string" && value.trim()
+            ? value.trim()
+            : WAITING_DIALOG_DEFAULT_TEXT;
+        this.messageText = normalized;
+        this.applyTitleText(normalized);
+    }
+
+    protected override onConstruct(): void {
+        super.onConstruct();
+        this.borderGraph = this.getChild("n1");
+        this.titleField = this.getChild("title")?.asTextField || null;
+        this.cancelButton = this.getChild("cancel")?.asButton || null;
+        if (this.titleField) {
+            this.titleField.relations?.clearAll?.();
+            this.titleField.fontSize = 13;
+            this.titleField.color = "#e6e6e6";
+            this.titleField.singleLine = true;
+            if (typeof fgui.AutoSizeType?.None === "number") {
+                this.titleField.autoSize = fgui.AutoSizeType.None;
+            }
+            if (this.titleField.displayObject && typeof Laya !== "undefined" && Laya.Text?.ELLIPSIS) {
+                this.titleField.displayObject.overflow = Laya.Text.ELLIPSIS;
+            }
+            if (this.titleField.text) {
+                this.messageText = this.titleField.text;
+            }
+        }
+
+        const scrim = new fgui.GGraph();
+        scrim.name = "waitingModalScrim";
+        scrim.visible = false;
+        this.addChildAt(scrim, 0);
+        this.scrim = scrim;
+
+        const cardBg = new fgui.GGraph();
+        cardBg.name = "waitingCardBackground";
+        this.addChildAt(cardBg, 1);
+        this.cardBackground = cardBg;
+
+        this.spinner = createEditorLoadingSpinner(22);
+        this.addChild(this.spinner.object);
+
+        this.displayObject?.on?.(Laya.Event.DISPLAY, this, this.onWaitingDisplay);
+        this.displayObject?.on?.(Laya.Event.UNDISPLAY, this, this.onWaitingUndisplay);
+        this.syncWaitingLayout();
+        if (this.onStage) {
+            this.spinner.start();
+        }
+    }
+
+    protected override handleSizeChanged(): void {
+        super.handleSizeChanged();
+        this.syncWaitingLayout();
+    }
+
+    override dispose(): void {
+        this.displayObject?.off?.(Laya.Event.DISPLAY, this, this.onWaitingDisplay);
+        this.displayObject?.off?.(Laya.Event.UNDISPLAY, this, this.onWaitingUndisplay);
+        this.spinner?.dispose();
+        this.spinner = null;
+        this.scrim = null;
+        this.cardBackground = null;
+        this.borderGraph = null;
+        this.titleField = null;
+        this.cancelButton = null;
+        super.dispose();
+    }
+
+    private onWaitingDisplay(): void {
+        this.syncWaitingLayout();
+        this.spinner?.start();
+    }
+
+    private onWaitingUndisplay(): void {
+        this.spinner?.stop();
+    }
+
+    private applyTitleText(value: string): void {
+        if (!this.titleField) return;
+        this.titleField.text = value;
+        this.titleField.tooltips = value;
+    }
+
+    private syncWaitingLayout(): void {
+        const w = Math.max(1, Math.round(this.width || WAITING_DIALOG_COMPACT_WIDTH));
+        const h = Math.max(1, Math.round(this.height || WAITING_DIALOG_COMPACT_HEIGHT));
+        const isOverlay = w > WAITING_DIALOG_COMPACT_WIDTH + 20 || h > WAITING_DIALOG_COMPACT_HEIGHT + 30;
+        this.overlayMode = isOverlay;
+        this.opaque = isOverlay;
+
+        if (this.scrim) {
+            this.scrim.visible = isOverlay;
+            if (isOverlay) {
+                this.scrim.setXY(0, 0);
+                this.scrim.setSize(w, h);
+                this.scrim.drawRect(0, "rgba(0,0,0,0)", "rgba(0,0,0,0.45)");
+            }
+        }
+
+        const cardWidth = isOverlay ? Math.min(420, Math.max(260, w - 40)) : WAITING_DIALOG_COMPACT_WIDTH;
+        const cardHeight = isOverlay ? 58 : WAITING_DIALOG_COMPACT_HEIGHT;
+        const cardX = isOverlay ? Math.round((w - cardWidth) / 2) : 0;
+        const cardY = isOverlay ? Math.round((h - cardHeight) / 2) : 0;
+
+        if (this.cardBackground) {
+            if (isOverlay) {
+                this.cardBackground.setXY(cardX, cardY);
+                this.cardBackground.setSize(cardWidth, cardHeight);
+                this.cardBackground.drawRect(1, "#666666", "#2b2b2b", [4, 4, 4, 4]);
+            } else {
+                this.cardBackground.setXY(0, 0);
+                this.cardBackground.setSize(cardWidth, cardHeight);
+                this.cardBackground.drawRect(0, "#2b2b2b", "#2b2b2b");
+            }
+        }
+
+        if (this.borderGraph) {
+            this.borderGraph.visible = !isOverlay;
+        }
+
+        if (this.cancelButton && isOverlay) {
+            this.cancelButton.visible = false;
+        }
+
+        const spinnerX = cardX + (isOverlay ? 28 : 26);
+        const spinnerY = cardY + (isOverlay ? Math.round(cardHeight / 2) : 34);
+        if (this.spinner) {
+            this.spinner.object.setXY(spinnerX, spinnerY);
+        }
+
+        if (this.titleField) {
+            const showCancel = Boolean(this.cancelButton && this.cancelButton.visible && !isOverlay);
+            const textX = cardX + (isOverlay ? 50 : 46);
+            const rightReserve = showCancel ? 44 : 16;
+            const textWidth = Math.max(80, cardWidth - (textX - cardX) - rightReserve);
+            const textY = cardY + (isOverlay ? Math.round((cardHeight - 24) / 2) : 23);
+            this.titleField.setXY(textX, textY);
+            this.titleField.setSize(textWidth, 24);
+            this.titleField.valign = "middle";
+        }
+    }
+
+    isOverlayMode(): boolean {
+        return this.overlayMode;
+    }
+}
+
 export class EditorConsoleItem extends fgui.GButton {
     private typeController!: fgui.Controller;
     private backgroundController!: fgui.Controller;
@@ -673,4 +851,5 @@ export function registerEditorUiExtensions(): void {
     fgui.UIObjectFactory.setExtension("ui://Basic/TooltipsWin", EditorTooltipsWin);
     fgui.UIObjectFactory.setExtension("ui://Builder/CustomArrangePanel", EditorCustomArrangePanel);
     fgui.UIObjectFactory.setExtension("ui://Builder/ConsoleView_item", EditorConsoleItem);
+    fgui.UIObjectFactory.setExtension("ui://Builder/WaitingDialog", EditorWaitingDialog);
 }

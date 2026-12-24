@@ -966,3 +966,74 @@ export function bindFontSizePresetButton(
         activeMenu = null;
     };
 }
+
+const SPINNER_DOT_COUNT = 8;
+const SPINNER_ROTATION_STEP_DEG = 6;
+
+export interface EditorLoadingSpinnerHandle {
+    readonly object: fgui.GGraph;
+    start(): void;
+    stop(): void;
+    dispose(): void;
+}
+
+/**
+ * Draws a crisp segmented circular spinner in FairyGUI/Laya WebGL graphics
+ * and rotates it on Laya.timer.frameLoop with symmetric teardown.
+ */
+export function createEditorLoadingSpinner(size = 24): EditorLoadingSpinnerHandle {
+    const spinner = new fgui.GGraph();
+    spinner.name = "editorLoadingSpinner";
+    spinner.touchable = false;
+    spinner.setSize(size, size);
+    spinner.setPivot(0.5, 0.5, true);
+
+    const graphics = (spinner.displayObject as unknown as {
+        graphics?: {
+            clear?: () => void;
+            drawCircle?: (x: number, y: number, radius: number, fillColor: string) => void;
+        };
+    })?.graphics;
+    if (graphics && typeof graphics.drawCircle === "function") {
+        graphics.clear?.();
+        const center = size / 2;
+        const orbitRadius = Math.max(4, size * 0.34);
+        const dotRadius = Math.max(1.4, size * 0.095);
+        for (let i = 0; i < SPINNER_DOT_COUNT; i += 1) {
+            const angle = (i / SPINNER_DOT_COUNT) * Math.PI * 2;
+            const x = center + Math.cos(angle) * orbitRadius;
+            const y = center + Math.sin(angle) * orbitRadius;
+            const alpha = (0.2 + ((i + 1) / SPINNER_DOT_COUNT) * 0.8).toFixed(2);
+            graphics.drawCircle(x, y, dotRadius, `rgba(224,232,240,${alpha})`);
+        }
+    }
+
+    let running = false;
+    let disposed = false;
+    const owner = {};
+    const tick = (): void => {
+        if (disposed || spinner.isDisposed) {
+            stop();
+            return;
+        }
+        spinner.rotation = (spinner.rotation + SPINNER_ROTATION_STEP_DEG) % 360;
+    };
+    const start = (): void => {
+        if (disposed || running || typeof Laya === "undefined" || typeof Laya.timer?.frameLoop !== "function") return;
+        running = true;
+        Laya.timer.frameLoop(1, owner, tick);
+    };
+    const stop = (): void => {
+        if (!running) return;
+        running = false;
+        if (typeof Laya !== "undefined" && typeof Laya.timer?.clear === "function") {
+            Laya.timer.clear(owner, tick);
+        }
+    };
+    const dispose = (): void => {
+        if (disposed) return;
+        stop();
+        disposed = true;
+    };
+    return { object: spinner, start, stop, dispose };
+}

@@ -478,35 +478,48 @@ const {
     assert.equal(findBrowserWorkspaceByRemoteSource(cleared, "key:hero-v1"), null);
 }
 
-// 8. ProjectImportDialog URL fetch & toggleable createNewWorkspace checkbox.
+// 8. ProjectImportDialog URL fetch progress bar, window.showModalWait, & toggleable createNewWorkspace checkbox.
 {
     const originalLaya = globalThis.Laya;
     const originalFgui = globalThis.fgui;
+    let modalWaitShowCount = 0;
+    let modalWaitCloseCount = 0;
     class MockWindow {
         constructor() { this.listeners = new Map(); this.shown = false; this.modal = false; }
         on(type, owner, fn) {
             if (!this.listeners.has(type)) this.listeners.set(type, []);
             this.listeners.get(type).push({ owner, fn });
         }
+        off() {}
         show() { this.shown = true; }
+        showModalWait() { modalWaitShowCount += 1; }
+        closeModalWait() { modalWaitCloseCount += 1; }
         centerOn() {}
         dispose() { this.shown = false; }
     }
     const createMockNode = () => {
         const children = [];
+        const controllers = new Map();
         return {
             name: "", title: "", text: "", visible: true, selected: false,
             touchable: true, grayed: false, editable: false, color: "", tooltips: "",
-            width: 0, height: 0, autoSize: 0, displayObject: {},
+            width: 0, height: 0, autoSize: 0, max: 100, value: 0, rotation: 0,
+            isDisposed: false, displayObject: {},
             get asCom() { return this; },
             get asButton() { return this; },
             get asLabel() { return this; },
             get asTextField() { return this; },
             get asTextInput() { return this; },
+            get asProgress() { return this; },
             setXY() {},
+            setPivot() {},
             setSize(w, h) { this.width = w; this.height = h; },
             addChild(c) { if (c) children.push(c); },
             onClick(owner, fn) { this._click = { owner, fn }; },
+            getController(name) {
+                if (!controllers.has(name)) controllers.set(name, { selectedIndex: 0 });
+                return controllers.get(name);
+            },
             getChild(k) {
                 let found = children.find((child) => child.name === k);
                 if (!found) {
@@ -518,11 +531,34 @@ const {
             },
         };
     };
-    globalThis.Laya = { Event: { UNDISPLAY: "undisplay" }, Text: { ELLIPSIS: "ellipsis" } };
+    const activeTimers = new Set();
+    globalThis.Laya = {
+        Event: { UNDISPLAY: "undisplay" },
+        Text: { ELLIPSIS: "ellipsis" },
+        timer: {
+            frameLoop(_delay, caller, method) { activeTimers.add(`${Boolean(caller)}:${method.name}`); },
+            clear(_caller, method) {
+                for (const entry of [...activeTimers]) {
+                    if (entry.endsWith(`:${method.name}`)) activeTimers.delete(entry);
+                }
+            },
+        },
+    };
     globalThis.fgui = {
         AutoSizeType: { None: 0, Both: 1, Height: 2, Shrink: 3, Ellipsis: 4 },
         Window: MockWindow,
         GRoot: { inst: {} },
+        GComponent: class { constructor() {} },
+        GLabel: class { constructor() {} },
+        GButton: class { constructor() {} },
+        GLoader: class { constructor() {} },
+        GGraph: class {
+            constructor() { this.name = ""; this.visible = true; this.touchable = true; this.rotation = 0; this.isDisposed = false; this.displayObject = { graphics: { clear() {}, drawCircle() {} } }; }
+            setXY() {}
+            setSize() {}
+            setPivot() {}
+            drawRect() {}
+        },
         GTextField: class {
             constructor() { this.name = ""; this.width = 0; this.height = 0; this.autoSize = 1; this.singleLine = false; this.tooltips = ""; this.text = ""; this.color = ""; this.displayObject = {}; }
             setXY() {}
@@ -543,20 +579,23 @@ const {
             onError() {},
             pickDirectory: async () => { throw new Error("unused"); },
             pickZip: async () => { throw new Error("unused"); },
-            pickUrl: async (rawUrl) => ({
-                files: [{ path: "Demo.fairy", data: encoder.encode("<projectDescription/>") }],
-                imported: {
-                    source: "url",
-                    sourceName: "Demo",
-                    sourceUrl: rawUrl,
-                    remoteFormat: "fairypackage",
-                    missingExternalPackageIds: ["ext00001"],
-                    projectRoot: ".",
-                    fairyPath: "Demo.fairy",
-                    fileCount: 1,
-                    totalBytes: 21,
-                },
-            }),
+            pickUrl: async (rawUrl, options) => {
+                options.onProgress("正在下载远程工程：64%…", 64);
+                return {
+                    files: [{ path: "Demo.fairy", data: encoder.encode("<projectDescription/>") }],
+                    imported: {
+                        source: "url",
+                        sourceName: "Demo",
+                        sourceUrl: rawUrl,
+                        remoteFormat: "fairypackage",
+                        missingExternalPackageIds: ["ext00001"],
+                        projectRoot: ".",
+                        fairyPath: "Demo.fairy",
+                        fileCount: 1,
+                        totalBytes: 21,
+                    },
+                };
+            },
             setDebugAttribute: (k, v) => debugAttrs.set(k, v),
             setStatus() {},
             showWorkspace() {},
@@ -572,12 +611,61 @@ const {
         await new Promise((resolve) => setTimeout(resolve, 10));
         assert.equal(debugAttrs.get("data-fairy-editor-workspace-pending-import"), "true");
         assert.equal(debugAttrs.get("data-fairy-editor-workspace-pending-import-source"), "url");
+        assert.equal(dialog.dialogContent.getChild("projectImportUrlProgress").visible, false, "Progress bar must hide after URL fetch settles.");
 
         const confirmBtn = dialog.dialogContent.getChild("projectImportConfirm");
         await confirmBtn._click.fn.call(confirmBtn._click.owner);
         assert.equal(appliedCalls.length, 1);
         assert.equal(appliedCalls[0].label, "URL (FairyPackage)");
         assert.deepEqual(appliedCalls[0].options, { createNewWorkspace: true });
+        assert.equal(modalWaitShowCount, 1, "ProjectImportDialog.confirm must call window.showModalWait().");
+        assert.ok(modalWaitCloseCount >= 1, "ProjectImportDialog.confirm must call window.closeModalWait().");
+
+        // 9. Remote loading progress dialog (Builder/DownloadDialog) & FairyGUI modal wait configuration.
+        const { showRemoteAssetProgressDialog } = await importTypeScriptModule("src/editor/dialogs/BrowserWorkspaceDialog.ts");
+        const { computeRemoteImportProgressPercent } = await importTypeScriptModule("src/editor/modules/WorkspaceLifecycleModule.ts");
+        assert.equal(computeRemoteImportProgressPercent({ stage: "fetching", loadedBytes: 50, totalBytes: 200 }), 25);
+        assert.equal(computeRemoteImportProgressPercent({ stage: "fetching_manifest_files", loadedBytes: 100, loadedFiles: 3, totalFiles: 6 }), 50);
+        assert.equal(computeRemoteImportProgressPercent({ stage: "parsing", loadedBytes: 100 }), undefined);
+
+        let cancelTriggered = false;
+        let lastCreatedDialog = null;
+        const origCreate = globalThis.fgui.UIPackage.createObject;
+        globalThis.fgui.UIPackage.createObject = (pkg, res) => {
+            const node = origCreate(pkg, res);
+            if (pkg === "Builder" && res === "DownloadDialog") lastCreatedDialog = node;
+            return node;
+        };
+        const progressHandle = showRemoteAssetProgressDialog({
+            title: "加载远程工程",
+            detail: "正在连接…",
+            onCancel: () => { cancelTriggered = true; },
+            setDebugAttribute: (k, v) => debugAttrs.set(k, v),
+        });
+        assert.ok(lastCreatedDialog, "Remote loading dialog must instantiate Builder/DownloadDialog.");
+        assert.equal(debugAttrs.get("data-fairy-editor-remote-loading-dialog"), "open");
+        assert.equal(lastCreatedDialog.getController("c1").selectedIndex, 0);
+
+        progressHandle.update({ detail: "正在下载远程工程：48%…", percent: 48, stage: "downloading", cancellable: true });
+        assert.equal(lastCreatedDialog.getChild("n8").value, 48);
+        assert.equal(lastCreatedDialog.getController("c1").selectedIndex, 0);
+
+        progressHandle.update({ detail: "正在导入工程到浏览器工作区…", stage: "importing", cancellable: false });
+        assert.equal(lastCreatedDialog.getController("c1").selectedIndex, 2, "Importing stage must switch DownloadDialog c1 controller to page 2.");
+
+        const cancelBtn = lastCreatedDialog.getChild("btnCancel");
+        cancelBtn._click.fn.call(cancelBtn._click.owner);
+        assert.equal(cancelTriggered, true);
+
+        progressHandle.close();
+        assert.equal(debugAttrs.get("data-fairy-editor-remote-loading-dialog"), "closed");
+        assert.equal(activeTimers.size, 0, "Closing remote loading dialog must clear all animation timers.");
+
+        const mainSource = readFileSync("src/Main.ts", "utf8");
+        assert.ok(mainSource.includes('fgui.UIConfig.globalModalWaiting = "ui://Builder/WaitingDialog";'));
+        assert.ok(mainSource.includes('fgui.UIConfig.windowModalWaiting = "ui://Builder/WaitingDialog";'));
+        const uiExtSource = readFileSync("src/editor/ui/EditorUiExtensions.ts", "utf8");
+        assert.ok(uiExtSource.includes('fgui.UIObjectFactory.setExtension("ui://Builder/WaitingDialog", EditorWaitingDialog);'));
     } finally {
         globalThis.Laya = originalLaya;
         globalThis.fgui = originalFgui;
@@ -594,5 +682,6 @@ console.log(JSON.stringify({
         "Manifest generator script + manifest.json concurrent fetch, transient 503 retry, SHA-256 verification, and same-origin subresource lock",
         "Single .fairypackage packaging into Layabox project with branch preservation and missing external package ID warning",
         "Workspace registry remoteSource persistence/reuse and ProjectImportDialog URL input + create-new-workspace toggle",
+        "FairyGUI native modal wait (UIConfig.globalModalWaiting/windowModalWaiting) and Builder/DownloadDialog remote progress lifecycle",
     ],
 }));

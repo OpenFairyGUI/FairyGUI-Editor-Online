@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
     createDesktopCanvasPositionCommands,
@@ -468,6 +469,30 @@ assert.equal(
     "Removing a vertex from a 3-vertex polygon must be rejected.",
 );
 
+// Verify RuntimePreviewController guards:
+// 1) Component root pivot is reset to (0, 0, false) so non-zero pivot components stay aligned with canvas background at any zoom.
+// 2) Runtime GearDisplay/GearDisplay2 controllers on authoring children are detached so UAM gear preview drives visibility without detaching displayObjects.
+// 3) Detached objects (e.g., GGroup) compute bounds via previewRoot.localToGlobal instead of unparented localToGlobal(0, 0).
+const runtimePreviewSource = readFileSync("src/editor/runtime/RuntimePreviewController.ts", "utf8");
+assert.ok(
+    runtimePreviewSource.includes("root.setPivot(0, 0, false);"),
+    "RuntimePreviewController must reset preview root pivot to (0, 0, false).",
+);
+assert.ok(
+    runtimePreviewSource.includes("private isObjectVisibleOnCanvas(")
+        && runtimePreviewSource.includes("candidate.internalVisible === false"),
+    "RuntimePreviewController must filter out internalVisible === false objects in selection/marquee/guides/hit-testing.",
+);
+assert.ok(
+    runtimePreviewSource.includes("!object.displayObject?.parent")
+        && runtimePreviewSource.includes("this.previewRoot!.localToGlobal("),
+    "RuntimePreviewController must compute bounds for detached objects (such as GGroup) via previewRoot.localToGlobal.",
+);
+assert.ok(
+    runtimePreviewSource.includes("checkGearDisplay?.()"),
+    "RuntimePreviewController must detach runtime GearDisplay/GearDisplay2 controllers and refresh child attachment.",
+);
+
 console.log(JSON.stringify({
     ok: true,
     verified: [
@@ -489,5 +514,6 @@ console.log(JSON.stringify({
         "shared-center group rotation",
         "selection alignment, primary-size matching, and even distribution",
         "reference-compatible custom row, column, and table arrangement",
+        "canvas root pivot alignment, GearDisplay detachment, and detached-node selection bounds safety",
     ],
 }, null, 2));

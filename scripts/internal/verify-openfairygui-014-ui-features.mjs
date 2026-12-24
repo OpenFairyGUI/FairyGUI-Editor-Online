@@ -86,14 +86,18 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
     assert.ok(compiledTargetPkg.fuiBytes instanceof Uint8Array && compiledTargetPkg.fuiBytes.byteLength > 0);
     assert.ok(compiledTargetPkg.resources instanceof Map, "Compiled preview package resources must be a Map<string, Uint8Array>.");
 
-    // Test AuthoringRuntimePackageLoader live_preview mount, cache reuse, shell collision guard, and Blob revocation.
+    // Test AuthoringRuntimePackageLoader live_preview mount, cache reuse, shell collision guard,
+    // publishName-prefixed atlas/sound lookup, missing-atlas fail-closed, and Blob/BitmapFont cleanup.
     const packages = [];
     const createdBlobUrls = [];
     const revokedBlobUrls = [];
+    const loadedAssets = new Map();
+    const unregisteredBitmapFonts = [];
     let blobSeq = 0;
     let added = 0;
     let removed = 0;
     let unloaded = 0;
+    let missingAtlasMode = false;
 
     const prevFgui = globalThis.fgui;
     const prevLaya = globalThis.Laya;
@@ -108,19 +112,44 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
     URL.revokeObjectURL = (url) => {
         revokedBlobUrls.push(url);
     };
-    globalThis.Laya = { Loader: { IMAGE: "image", SOUND: "sound" } };
+    globalThis.Laya = {
+        Loader: { IMAGE: "image", SOUND: "sound" },
+        Text: {
+            unregisterBitmapFont(name, destroy) {
+                unregisteredBitmapFonts.push({ name, destroy });
+            },
+        },
+    };
     globalThis.fgui = {
-        PackageItemType: { Atlas: 1, Sound: 2 },
-        AssetProxy: { inst: { load: async () => undefined } },
+        PackageItemType: { Atlas: 4, Sound: 2, Font: 5 },
+        AssetProxy: {
+            inst: {
+                async load(urls) {
+                    const list = Array.isArray(urls) ? urls : [urls];
+                    for (const entry of list) {
+                        const url = typeof entry === "string" ? entry : entry.url;
+                        loadedAssets.set(url, { url, width: 64, height: 64 });
+                    }
+                },
+                getItemRes(item) {
+                    return loadedAssets.get(item.file) || null;
+                },
+            },
+        },
         UIPackage: {
             addPackage(resKey) {
                 added += 1;
-                const pkgName = compiled.data.packages[Math.min(added - 1, compiled.data.packages.length - 1)]?.packageName || targetPkg.name;
                 const pkg = {
-                    name: pkgName,
+                    id: targetPkg.id,
+                    name: targetPkg.name,
                     resKey,
                     customId: "",
-                    items: [{ file: "atlas0.png", type: 1 }],
+                    items: [
+                        // Mirror real FairyGUI UIPackage.loadPackage: Atlas/Sound/Misc get `${resKey}_` prefix.
+                        { id: "atlas_img01", file: `${resKey}_atlas_img01.png`, type: 4 },
+                        { id: "snd01", file: `${resKey}_snd01.wav`, type: 2 },
+                        { id: "font01", file: null, type: 5, bitmapFont: { fontSize: 32 } },
+                    ],
                     unloadAssets() { unloaded += 1; },
                 };
                 packages.push(pkg);
@@ -187,6 +216,12 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
                         },
                     };
                 }
+                const resources = missingAtlasMode
+                    ? new Map([[`${targetPkg.name}_snd01.wav`, new Uint8Array([82, 73, 70, 70])]])
+                    : new Map([
+                        [`${targetPkg.name}_atlas_img01.png`, new Uint8Array([137, 80, 78, 71])],
+                        [`${targetPkg.name}_snd01.wav`, new Uint8Array([82, 73, 70, 70])],
+                    ]);
                 return {
                     ok: true,
                     data: {
@@ -206,7 +241,7 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
                             publishName: targetPkg.name,
                             fileName: `${targetPkg.name}.fui`,
                             fuiBytes: compiledTargetPkg.fuiBytes,
-                            resources: new Map([["atlas0.png", new Uint8Array([137, 80, 78, 71])]]),
+                            resources,
                             includedResourceIds: [targetComp.id],
                             dependencyPackageIds: [],
                         }],
@@ -216,14 +251,27 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
             () => `${currentRevision}:`,
         );
 
-        const loaded1 = await loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
-            packageId: targetPkg.id,
-            componentResourceId: targetComp.id,
-        });
+        // Concurrent same-target ensureLoaded calls must coalesce without colliding on pending packages.
+        const [loaded1, loaded1Concurrent] = await Promise.all([
+            loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
+                packageId: targetPkg.id,
+                componentResourceId: targetComp.id,
+            }),
+            loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
+                packageId: targetPkg.id,
+                componentResourceId: targetComp.id,
+            }),
+        ]);
         assert.equal(loaded1.ok, true, `Auto live_preview fallback failed: ${loaded1.message}`);
+        assert.equal(loaded1Concurrent.ok, true, `Concurrent live_preview load must coalesce: ${loaded1Concurrent.message}`);
         assert.equal(loaded1.source, "live_preview");
         assert.equal(compileCalls, 1);
-        assert.equal(createdBlobUrls.length, 1);
+        assert.equal(createdBlobUrls.length, 2, "Live preview must resolve both publishName-prefixed atlas and sound items.");
+        const mountedPkg = packages.find((pkg) => pkg.name === targetPkg.name);
+        assert.ok(mountedPkg, "Mounted live preview package must be registered.");
+        const mountedAtlas = mountedPkg.items.find((item) => item.id === "atlas_img01");
+        assert.ok(mountedAtlas && mountedAtlas.file.startsWith("blob:live-preview-"), "Atlas item.file must be replaced with its loaded Blob URL.");
+        assert.ok(loadedAssets.has(mountedAtlas.file), "Atlas Blob URL must be loaded through AssetProxy.");
 
         // Same revision + same component without forceCompile must reuse mounted live_preview lease!
         const cached = await loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
@@ -234,16 +282,40 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
         assert.equal(cached.source, "live_preview");
         assert.equal(compileCalls, 1, "Unchanged revision and component must reuse cached live preview without recompiling.");
 
-        // Force compile must recompile and revoke the previous Blob URL cleanly.
-        const forced = await loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
+        // Concurrent overlapping force-compile mounts must serialize cleanly without false shell-package collision.
+        const [supersededForce, latestForce] = await Promise.all([
+            loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
+                packageId: targetPkg.id,
+                componentResourceId: targetComp.id,
+                forceCompile: true,
+            }),
+            loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
+                packageId: targetPkg.id,
+                componentResourceId: targetComp.id,
+                forceCompile: true,
+            }),
+        ]);
+        assert.equal(supersededForce.ok, false, "Superseded overlapping forceCompile must exit cleanly.");
+        assert.equal(supersededForce.status, "unavailable");
+        assert.equal(latestForce.ok, true, `Latest overlapping forceCompile must mount cleanly: ${latestForce.message}`);
+        assert.equal(latestForce.source, "live_preview");
+        assert.equal(compileCalls, 3);
+        assert.equal(revokedBlobUrls.length, 2, "Recompiling live preview must revoke all prior Blob URLs.");
+        assert.ok(
+            unregisteredBitmapFonts.some((entry) => entry.name === `ui://${targetPkg.id}font01` && entry.destroy === true),
+            "Releasing a live preview package must unregister its registered BitmapFont.",
+        );
+
+        // Missing atlas in compiledPkg.resources must fail closed instead of leaving a null texture.
+        missingAtlasMode = true;
+        const missingAtlas = await loader.ensureLoaded(baselineProject.id, targetPkg.name, true, {
             packageId: targetPkg.id,
             componentResourceId: targetComp.id,
             forceCompile: true,
         });
-        assert.equal(forced.ok, true);
-        assert.equal(forced.source, "live_preview");
-        assert.equal(compileCalls, 2);
-        assert.equal(revokedBlobUrls.length, 1, "Recompiling live preview must revoke prior Blob URLs.");
+        assert.equal(missingAtlas.ok, false, "Missing atlas in compiled live preview must fail closed.");
+        assert.match(missingAtlas.message, /atlas is missing/i);
+        missingAtlasMode = false;
 
         // Shell package collision guard: simulate external shell package "Basic".
         packages.push({ name: "Basic", customId: "shell-basic", items: [], unloadAssets() {} });

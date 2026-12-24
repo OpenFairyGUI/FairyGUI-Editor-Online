@@ -777,6 +777,10 @@ export class EditorDocumentAuthoring {
         this.events?.refreshPreview();
     }
 
+    waitForPreviewReady(timeoutMs = 15_000): Promise<void> {
+        return this.preview.waitForPreviewReady(timeoutMs);
+    }
+
     async compileActiveComponentPreview(): Promise<boolean> {
         const snapshot = this.session.snapshot;
         const pkg = this.activeDocument.getPackage(snapshot);

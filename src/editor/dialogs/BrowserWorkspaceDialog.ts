@@ -9,11 +9,12 @@ import type {
 import type {
     WorkspaceRemoteImportConfirmRequest,
     WorkspaceRemoteImportProgressHandle,
+    WorkspaceRemoteImportProgressUpdate,
 } from "../modules/WorkspaceLifecycleModule";
 import {
-    addDialogBackground,
     addInspectorLine,
     bindModalDialogLifecycle,
+    createEditorLoadingSpinner,
     createInspectorButton,
     prepareFixedConfirmDialog,
     setActionEnabled,
@@ -446,44 +447,180 @@ export function showRemoteAssetProgressDialog(request: {
     title: string;
     detail: string;
     onCancel: () => void;
+    setDebugAttribute?: (name: string, value: string) => void;
     eventOwner?: object;
 }): WorkspaceRemoteImportProgressHandle {
-    const waitingDialog = new fgui.Window();
-    waitingDialog.modal = true;
-    waitingDialog.name = "remoteAssetImportWaitingDialog";
-    const waitingContent = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom;
-    addDialogBackground(waitingContent, "#2b2b2b");
-    waitingDialog.contentPane = waitingContent;
-    const titleField = waitingContent.getChild("title")?.asTextField;
-    if (titleField) {
-        titleField.fontSize = 13;
-        setOverflowText(titleField, request.detail || request.title);
+    const dialogWidth = 440;
+    const dialogHeight = 158;
+    const progressDialog = new fgui.Window();
+    progressDialog.modal = true;
+    progressDialog.name = "remoteAssetImportWaitingDialog";
+
+    const content = fgui.UIPackage.createObject("Builder", "DownloadDialog").asCom;
+    content.setSize(dialogWidth, dialogHeight);
+    const frame = content.getChild("frame");
+    if (frame) {
+        frame.setSize(dialogWidth, dialogHeight);
+        frame.asLabel.title = request.title || "加载远程工程";
+        const closeBtn = frame.asCom?.getChild("closeButton");
+        if (closeBtn) closeBtn.visible = false;
     }
-    const cancelButton = waitingContent.getChild("cancel")?.asButton;
-    const owner = request.eventOwner || waitingDialog;
+
+    const stateController = content.getController("c1");
+    if (stateController) stateController.selectedIndex = 0;
+
+    const statusField = content.getChild("n9")?.asTextField || null;
+    if (statusField) {
+        statusField.relations?.clearAll?.();
+        statusField.fontSize = 12;
+        statusField.color = "#dcdcdc";
+        statusField.align = "center";
+        statusField.valign = "middle";
+        statusField.singleLine = true;
+        if (typeof fgui.AutoSizeType?.None === "number") {
+            statusField.autoSize = fgui.AutoSizeType.None;
+        }
+        statusField.setXY(20, 38);
+        statusField.setSize(dialogWidth - 40, 20);
+        setOverflowText(statusField, request.detail || request.title);
+    }
+
+    const progressBar = content.getChild("n8")?.asProgress || null;
+    if (progressBar) {
+        progressBar.relations?.clearAll?.();
+        progressBar.setXY(24, 68);
+        progressBar.setSize(dialogWidth - 48, 16);
+        progressBar.max = 100;
+        progressBar.value = 12;
+    }
+
+    const cancelButton = content.getChild("btnCancel")?.asButton || null;
+    const owner = request.eventOwner || progressDialog;
     let closed = false;
     if (cancelButton) {
-        cancelButton.visible = true;
+        cancelButton.relations?.clearAll?.();
+        cancelButton.title = "取消";
         cancelButton.tooltips = "取消远程工程拉取";
+        cancelButton.setXY(Math.round((dialogWidth - 96) / 2), 106);
+        cancelButton.setSize(96, 26);
         cancelButton.onClick(owner, () => {
             if (closed) return;
             cancelButton.grayed = true;
             cancelButton.touchable = false;
-            if (titleField) setOverflowText(titleField, "正在取消远程工程拉取…");
+            if (statusField) setOverflowText(statusField, "正在取消远程工程拉取…");
             request.onCancel();
         });
     }
-    waitingDialog.show();
-    waitingDialog.centerOn(fgui.GRoot.inst, true);
+
+    const finalizingField = content.getChild("n11")?.asTextField || null;
+    if (finalizingField) {
+        finalizingField.relations?.clearAll?.();
+        finalizingField.fontSize = 13;
+        finalizingField.color = "#e6e6e6";
+        finalizingField.align = "left";
+        finalizingField.valign = "middle";
+        finalizingField.singleLine = true;
+        if (typeof fgui.AutoSizeType?.None === "number") {
+            finalizingField.autoSize = fgui.AutoSizeType.None;
+        }
+        finalizingField.setXY(62, 74);
+        finalizingField.setSize(dialogWidth - 84, 24);
+        setOverflowText(finalizingField, "正在导入并打开远程工程，请稍候…");
+    }
+
+    const spinner = createEditorLoadingSpinner(22);
+    spinner.object.setXY(38, 86);
+    spinner.object.visible = false;
+    content.addChild(spinner.object);
+
+    let indeterminate = true;
+    let indeterminateValue = 12;
+    let indeterminateDirection = 1;
+    let pulseRunning = false;
+    const pulseOwner = {};
+    const tickIndeterminate = (): void => {
+        if (closed || !indeterminate || !progressBar || progressBar.isDisposed) {
+            stopIndeterminate();
+            return;
+        }
+        indeterminateValue += indeterminateDirection * 1.4;
+        if (indeterminateValue >= 92) {
+            indeterminateValue = 92;
+            indeterminateDirection = -1;
+        } else if (indeterminateValue <= 8) {
+            indeterminateValue = 8;
+            indeterminateDirection = 1;
+        }
+        progressBar.value = indeterminateValue;
+    };
+    const startIndeterminate = (): void => {
+        if (closed || pulseRunning || !progressBar || typeof Laya === "undefined" || typeof Laya.timer?.frameLoop !== "function") return;
+        pulseRunning = true;
+        Laya.timer.frameLoop(1, pulseOwner, tickIndeterminate);
+    };
+    const stopIndeterminate = (): void => {
+        if (!pulseRunning) return;
+        pulseRunning = false;
+        if (typeof Laya !== "undefined" && typeof Laya.timer?.clear === "function") {
+            Laya.timer.clear(pulseOwner, tickIndeterminate);
+        }
+    };
+
+    const cleanupTimers = (): void => {
+        stopIndeterminate();
+        spinner.dispose();
+    };
+
+    progressDialog.contentPane = content;
+    progressDialog.on?.(Laya.Event.UNDISPLAY, pulseOwner, cleanupTimers);
+    progressDialog.show();
+    progressDialog.centerOn(fgui.GRoot.inst, true);
+    startIndeterminate();
+    request.setDebugAttribute?.("data-fairy-editor-remote-loading-dialog", "open");
+
     return {
-        update(detail: string): void {
-            if (closed || !titleField) return;
-            setOverflowText(titleField, detail || request.title);
+        update(update: string | WorkspaceRemoteImportProgressUpdate): void {
+            if (closed) return;
+            const normalized: WorkspaceRemoteImportProgressUpdate = typeof update === "string"
+                ? { detail: update }
+                : update;
+            const text = normalized.detail || request.title;
+            const isFinalizingStage = normalized.stage === "importing"
+                || normalized.stage === "opening"
+                || normalized.cancellable === false;
+
+            if (isFinalizingStage) {
+                indeterminate = false;
+                stopIndeterminate();
+                if (stateController) stateController.selectedIndex = 2;
+                spinner.object.visible = true;
+                spinner.start();
+                if (finalizingField) setOverflowText(finalizingField, text);
+                return;
+            }
+
+            if (stateController) stateController.selectedIndex = 0;
+            spinner.object.visible = false;
+            spinner.stop();
+            if (statusField) setOverflowText(statusField, text);
+            if (progressBar) {
+                if (typeof normalized.percent === "number" && Number.isFinite(normalized.percent)) {
+                    indeterminate = false;
+                    stopIndeterminate();
+                    progressBar.value = Math.max(0, Math.min(100, Math.round(normalized.percent)));
+                } else {
+                    indeterminate = true;
+                    startIndeterminate();
+                }
+            }
         },
         close(): void {
             if (closed) return;
             closed = true;
-            waitingDialog.dispose();
+            cleanupTimers();
+            progressDialog.off?.(Laya.Event.UNDISPLAY, pulseOwner, cleanupTimers);
+            request.setDebugAttribute?.("data-fairy-editor-remote-loading-dialog", "closed");
+            progressDialog.dispose();
         },
     };
 }

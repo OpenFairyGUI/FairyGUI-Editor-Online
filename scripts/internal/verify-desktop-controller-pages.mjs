@@ -227,6 +227,37 @@ assert.equal(previewPage1.touchable, false);
 assert.equal(previewPage1.text, "Active");
 assert.equal(previewPage1.color, "#ff8800");
 
+const uamDisplayComponent = {
+    controllers: [
+        {
+            name: "dayState",
+            selectedIndex: 0,
+            pages: [{ id: "0", name: "locked" }, { id: "1", name: "claimable" }, { id: "2", name: "claimed" }],
+        },
+    ],
+    displayList: [
+        {
+            id: "bgNormal",
+            kind: "component",
+            gears: [{ kind: "display", controllerName: "dayState", visibleOnPageIds: ["0"] }],
+        },
+        {
+            id: "bgHighlight",
+            kind: "component",
+            gears: [{ kind: "display", controllerName: "dayState", visibleOnPageIds: ["1"] }],
+        },
+    ],
+};
+const dayPage0 = resolveComponentPreviewControllerPages(uamDisplayComponent, new Map([["dayState", 0]]));
+const dayOverrides0 = evaluateComponentGearsForPreview(uamDisplayComponent, dayPage0);
+assert.equal(dayOverrides0.get("bgNormal")?.visible, true, "UAM visibleOnPageIds must show matching page node.");
+assert.equal(dayOverrides0.get("bgHighlight")?.visible, false, "UAM visibleOnPageIds must hide non-matching page node.");
+
+const dayPage1 = resolveComponentPreviewControllerPages(uamDisplayComponent, new Map([["dayState", 1]]));
+const dayOverrides1 = evaluateComponentGearsForPreview(uamDisplayComponent, dayPage1);
+assert.equal(dayOverrides1.get("bgNormal")?.visible, false);
+assert.equal(dayOverrides1.get("bgHighlight")?.visible, true);
+
 console.log(JSON.stringify({
     ok: true,
     verified: [
@@ -239,6 +270,6 @@ console.log(JSON.stringify({
         "typed controller action add/reorder/remove",
         "controller action target rejection",
         "malformed controller action rejection",
-        "pure-UI live Gear authoring preview evaluator",
+        "pure-UI live Gear authoring preview evaluator (including UAM visibleOnPageIds)",
     ],
 }, null, 2));

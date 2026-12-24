@@ -62,6 +62,8 @@ export class Main extends Laya.Script {
         fgui.UIConfig.popupMenu = "ui://Basic/PopupMenu";
         fgui.UIConfig.popupMenu_seperator = "ui://Basic/MenuSeperator";
         fgui.UIConfig.tooltipsWin = "ui://Basic/TooltipsWin";
+        fgui.UIConfig.globalModalWaiting = "ui://Builder/WaitingDialog";
+        fgui.UIConfig.windowModalWaiting = "ui://Builder/WaitingDialog";
         fgui.UIConfig.buttonSound = "";
     }
 
