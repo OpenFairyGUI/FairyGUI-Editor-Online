@@ -1,10 +1,20 @@
+import type {
+    BrowserLiveComponentPreviewData,
+    BrowserLiveComponentPreviewResult,
+    CompiledPreviewPackageSnapshot,
+} from "../model/BrowserLiveSession";
 import {
     getRuntimeAssetVersion,
     withRuntimeAssetVersion,
 } from "../services/RuntimeAssetUrls";
+import {
+    createSpineTempletFromBundle,
+    resolveRawSpineBundle,
+    type LoadedSpineTempletHandle,
+} from "./SpineRuntimeLoader";
 
 export type AuthoringRuntimePackageLoadStatus = "loaded" | "unavailable" | "failed";
-export type AuthoringRuntimePackageSource = "workspace" | "static";
+export type AuthoringRuntimePackageSource = "workspace" | "static" | "live_preview";
 
 export interface AuthoringRuntimePackageLoadResult {
     ok: boolean;
@@ -13,7 +23,20 @@ export interface AuthoringRuntimePackageLoadResult {
     source?: AuthoringRuntimePackageSource;
     sourceRevision: string;
     message: string;
+    durationMs?: number;
+    packageCount?: number;
+    warnings?: string[];
 }
+
+export interface AuthoringLivePreviewTarget {
+    packageId: string;
+    componentResourceId: string;
+    forceCompile?: boolean;
+}
+
+export type AuthoringLivePreviewCompiler = (
+    selector: { packageId: string; componentResourceId: string },
+) => Promise<BrowserLiveComponentPreviewResult>;
 
 export interface AuthoringRuntimeWorkspaceStorage {
     readFile(filePath: string): Promise<string>;
@@ -61,6 +84,7 @@ interface RuntimePackageLease {
     projectId: string;
     sourceKey: string;
     blobUrls: string[];
+    spineHandles: LoadedSpineTempletHandle[];
 }
 
 const MANIFEST_URLS = [
@@ -85,12 +109,22 @@ export class AuthoringRuntimePackageLoader {
     } | null = null;
     private packageLoads = new Map<string, Promise<AuthoringRuntimePackageLoadResult>>();
     private leases = new Map<string, RuntimePackageLease>();
-    private pendingPackages = new Set<{ pkg: fgui.UIPackage; blobUrls: string[] }>();
+    private pendingPackages = new Set<{
+        pkg: fgui.UIPackage;
+        blobUrls: string[];
+        spineHandles: LoadedSpineTempletHandle[];
+    }>();
     private lifecycleRevision = 0;
+    private livePreviewSequence = 0;
+    private activeLivePreviewKey = "";
     private observedWorkspaceRevision: string | null = null;
     private resolvedSourceRevision = "static";
 
-    constructor(private readonly resolveWorkspaceSource: AuthoringRuntimeWorkspaceSourceResolver = () => null) {}
+    constructor(
+        private readonly resolveWorkspaceSource: AuthoringRuntimeWorkspaceSourceResolver = () => null,
+        private readonly compileLivePreview?: AuthoringLivePreviewCompiler,
+        private readonly getLivePreviewRevision?: () => string | number,
+    ) {}
 
     getSourceRevision(): string {
         const revision = this.resolveWorkspaceSource()?.revision ?? null;
@@ -103,13 +137,14 @@ export class AuthoringRuntimePackageLoader {
 
     reset(): void {
         this.lifecycleRevision += 1;
+        this.activeLivePreviewKey = "";
         this.staticManifestPromise = null;
         this.workspaceManifestPromise = null;
         this.observedWorkspaceRevision = null;
         this.resolvedSourceRevision = "static";
         this.packageLoads.clear();
         for (const pending of [...this.pendingPackages]) {
-            this.discardPackage(pending.pkg, pending.blobUrls);
+            this.discardPackage(pending.pkg, pending.blobUrls, pending.spineHandles);
         }
         this.pendingPackages.clear();
         for (const [packageName, lease] of this.leases) {
@@ -121,18 +156,45 @@ export class AuthoringRuntimePackageLoader {
         projectId: string,
         packageName: string,
         retrySourceChange = true,
+        livePreviewTarget?: AuthoringLivePreviewTarget,
     ): Promise<AuthoringRuntimePackageLoadResult> {
         const requestRevision = this.lifecycleRevision;
         this.releasePackagesForOtherProjects(projectId);
+
+        if (livePreviewTarget?.forceCompile && this.compileLivePreview) {
+            return await this.loadLiveCompiledPreview(projectId, packageName, livePreviewTarget, requestRevision);
+        }
+
+        if (livePreviewTarget && !livePreviewTarget.forceCompile && this.compileLivePreview) {
+            const currentLiveRev = this.getLivePreviewRevision?.();
+            if (currentLiveRev !== undefined) {
+                const expectedKey = `${projectId}:${String(currentLiveRev)}:${livePreviewTarget.packageId}:${livePreviewTarget.componentResourceId}`;
+                const existingLease = this.leases.get(packageName);
+                if (this.activeLivePreviewKey === expectedKey && existingLease?.sourceKey.startsWith("live_preview:")) {
+                    return this.loaded(
+                        packageName,
+                        "Matching live-compiled preview package is already available.",
+                        "live_preview",
+                        existingLease.sourceKey,
+                    );
+                }
+            }
+        }
 
         let candidate: RuntimePackageCandidate | null;
         try {
             candidate = await this.resolveCandidate(projectId, packageName, requestRevision);
         } catch (error) {
+            if (livePreviewTarget && this.compileLivePreview) {
+                return await this.loadLiveCompiledPreview(projectId, packageName, livePreviewTarget, requestRevision);
+            }
             return this.failed(packageName, this.formatError(error), undefined, this.getSourceRevision());
         }
 
         if (!candidate) {
+            if (livePreviewTarget && this.compileLivePreview) {
+                return await this.loadLiveCompiledPreview(projectId, packageName, livePreviewTarget, requestRevision);
+            }
             return this.unavailable(
                 packageName,
                 "No prepared runtime package matches the current authoring project. Import a .fairygui-runtime bundle for this project.",
@@ -161,6 +223,9 @@ export class AuthoringRuntimePackageLoader {
             );
         }
         if (currentLease) {
+            if (currentLease.sourceKey.startsWith("live_preview:")) {
+                this.activeLivePreviewKey = "";
+            }
             this.releaseLease(packageName, currentLease);
         }
 
@@ -191,10 +256,174 @@ export class AuthoringRuntimePackageLoader {
                 && requestRevision === this.lifecycleRevision
                 && candidate.sourceRevision !== this.getSourceRevision()
             ) {
-                return await this.ensureLoaded(projectId, packageName, false);
+                return await this.ensureLoaded(projectId, packageName, false, livePreviewTarget);
             }
         }
         return result;
+    }
+
+    private async loadLiveCompiledPreview(
+        projectId: string,
+        packageName: string,
+        target: AuthoringLivePreviewTarget,
+        requestRevision: number,
+    ): Promise<AuthoringRuntimePackageLoadResult> {
+        if (!this.compileLivePreview) {
+            return this.unavailable(packageName, "Live component preview compiler is unavailable.");
+        }
+        const compiled = await this.compileLivePreview({
+            packageId: target.packageId,
+            componentResourceId: target.componentResourceId,
+        });
+        if (requestRevision !== this.lifecycleRevision) {
+            return this.unavailable(packageName, RUNTIME_PACKAGE_REQUEST_SUPERSEDED, "live_preview");
+        }
+        if (!compiled.ok) {
+            return this.failed(packageName, compiled.message, "live_preview");
+        }
+        return await this.mountCompiledPreviewPackages(projectId, packageName, compiled.data, requestRevision);
+    }
+
+    private async mountCompiledPreviewPackages(
+        projectId: string,
+        packageName: string,
+        preview: BrowserLiveComponentPreviewData,
+        requestRevision: number,
+    ): Promise<AuthoringRuntimePackageLoadResult> {
+        const sequence = ++this.livePreviewSequence;
+        const sourceRevision = `live_preview:${preview.revision}:${preview.target.packageId}:${preview.target.componentResourceId}:${sequence}`;
+        const liveRevision = this.getLivePreviewRevision
+            ? String(this.getLivePreviewRevision())
+            : String(preview.revision);
+        const targetKey = `${projectId}:${liveRevision}:${preview.target.packageId}:${preview.target.componentResourceId}`;
+
+        // Release previously mounted live-preview leases and any loader-owned leases matching incoming package names.
+        const incomingNames = new Set(preview.packages.map((pkg) => pkg.packageName));
+        for (const [leasedName, lease] of [...this.leases.entries()]) {
+            if (lease.sourceKey.startsWith("live_preview:") || incomingNames.has(leasedName)) {
+                this.releaseLease(leasedName, lease);
+            }
+        }
+
+        // Guard against colliding with shell-owned packages (e.g., Basic/Builder) outside loader leases.
+        for (const compiledPkg of preview.packages) {
+            const external = fgui.UIPackage.getByName(compiledPkg.packageName);
+            if (external) {
+                return this.failed(
+                    packageName,
+                    `即时编译预览的包名 ${compiledPkg.packageName} 与编辑器壳 UI 包冲突，无法挂载。`,
+                    "live_preview",
+                    sourceRevision,
+                );
+            }
+        }
+
+        const mounted: Array<{
+            compiledPkg: CompiledPreviewPackageSnapshot;
+            pkg: fgui.UIPackage;
+            blobUrls: string[];
+            spineHandles: LoadedSpineTempletHandle[];
+            sourceKey: string;
+        }> = [];
+        try {
+            for (const compiledPkg of preview.packages) {
+                const sourceKey = `live_preview:${sourceRevision}:${projectId}:${compiledPkg.packageId}`;
+                const resourceKey = `live-preview-runtime/${projectId}/${compiledPkg.packageId}/${sequence}`;
+                const pkg = fgui.UIPackage.addPackage(resourceKey, copyArrayBuffer(compiledPkg.fuiBytes));
+                const blobUrls: string[] = [];
+                const spineHandles: LoadedSpineTempletHandle[] = [];
+                const pendingEntry = { pkg, blobUrls, spineHandles };
+                this.pendingPackages.add(pendingEntry);
+                try {
+                    await this.attachCompiledPreviewAssets(pkg, compiledPkg, blobUrls, spineHandles);
+                    if (requestRevision !== this.lifecycleRevision) {
+                        throw new Error(RUNTIME_PACKAGE_REQUEST_SUPERSEDED);
+                    }
+                    this.pendingPackages.delete(pendingEntry);
+                    mounted.push({ compiledPkg, pkg, blobUrls, spineHandles, sourceKey });
+                } catch (error) {
+                    this.pendingPackages.delete(pendingEntry);
+                    this.discardPackage(pkg, blobUrls, spineHandles);
+                    throw error;
+                }
+            }
+
+            for (const entry of mounted) {
+                const token = `fairygui-editor-runtime:${entry.sourceKey}`;
+                entry.pkg.customId = token;
+                this.leases.set(entry.compiledPkg.packageName, {
+                    token,
+                    projectId,
+                    sourceKey: entry.sourceKey,
+                    blobUrls: entry.blobUrls,
+                    spineHandles: entry.spineHandles,
+                });
+            }
+            this.activeLivePreviewKey = targetKey;
+            const warningNote = preview.warnings.length > 0 ? `，${preview.warnings.length} 条提示` : "";
+            return {
+                ok: true,
+                packageName,
+                status: "loaded",
+                source: "live_preview",
+                sourceRevision,
+                durationMs: preview.durationMs,
+                packageCount: preview.packages.length,
+                warnings: [...preview.warnings],
+                message: `已即时编译预览 ${preview.target.packageName}/${preview.target.componentName}（${preview.packages.length} 个包，${preview.durationMs} ms${warningNote}）。`,
+            };
+        } catch (error) {
+            for (const entry of mounted.reverse()) {
+                this.discardPackage(entry.pkg, entry.blobUrls, entry.spineHandles);
+            }
+            return this.failed(packageName, this.formatError(error), "live_preview", sourceRevision);
+        }
+    }
+
+    private async attachCompiledPreviewAssets(
+        pkg: fgui.UIPackage,
+        compiledPkg: CompiledPreviewPackageSnapshot,
+        blobUrls: string[],
+        spineHandles: LoadedSpineTempletHandle[],
+    ): Promise<void> {
+        const urls: Laya.ILoadURL[] = [];
+        const spineType = fgui.PackageItemType?.Spine;
+        for (const item of pkg.items) {
+            if (!item.file) continue;
+            const bytes = findCompiledPreviewResourceBytes(compiledPkg.resources, item.file);
+            if (!bytes) continue;
+            if (typeof spineType === "number" && item.type === spineType) {
+                const resolved = await resolveRawSpineBundle(
+                    basename(item.file),
+                    bytes,
+                    (candidates) => findCompiledPreviewCompanionBytes(compiledPkg.resources, compiledPkg.publishName, candidates),
+                );
+                if (resolved.ok) {
+                    try {
+                        const handle = await createSpineTempletFromBundle(resolved.bundle);
+                        const spineItem = item as unknown as { templet?: unknown; decoded?: boolean };
+                        spineItem.templet = handle.templet;
+                        spineItem.decoded = true;
+                        spineHandles.push(handle);
+                    } catch (error) {
+                        console.warn(`[AuthoringRuntimePackageLoader] Spine live preview decode skipped for ${item.file}:`, error);
+                    }
+                }
+                continue;
+            }
+            const blobUrl = URL.createObjectURL(new Blob([copyArrayBuffer(bytes)], { type: mimeTypeForPath(item.file) }));
+            item.file = blobUrl;
+            blobUrls.push(blobUrl);
+
+            if (item.type === fgui.PackageItemType.Atlas) {
+                urls.push({ url: blobUrl, type: Laya.Loader.IMAGE });
+            } else if (item.type === fgui.PackageItemType.Sound) {
+                urls.push({ url: blobUrl, type: Laya.Loader.SOUND });
+            }
+        }
+        if (urls.length > 0) {
+            await fgui.AssetProxy.inst.load(urls);
+        }
     }
 
     private async resolveCandidate(
@@ -253,22 +482,28 @@ export class AuthoringRuntimePackageLoader {
         const descriptorPath = workspace.adapter.join(workspace.rootPath, `${candidate.entry.publishName}.fui`);
         let pkg: fgui.UIPackage | null = null;
         const blobUrls: string[] = [];
-        let pendingEntry: { pkg: fgui.UIPackage; blobUrls: string[] } | null = null;
+        const spineHandles: LoadedSpineTempletHandle[] = [];
+        let pendingEntry: {
+            pkg: fgui.UIPackage;
+            blobUrls: string[];
+            spineHandles: LoadedSpineTempletHandle[];
+        } | null = null;
         try {
             const descriptor = await workspace.adapter.readFileRaw(descriptorPath);
             this.assertCurrentRequest(requestRevision, candidate.sourceRevision);
 
             const resourceKey = `workspace-runtime/${projectId}/${candidate.entry.packageId}`;
             pkg = fgui.UIPackage.addPackage(resourceKey, copyArrayBuffer(descriptor));
-            pendingEntry = { pkg, blobUrls };
+            pendingEntry = { pkg, blobUrls, spineHandles };
             this.pendingPackages.add(pendingEntry);
-            await this.attachWorkspaceAssets(pkg, candidate.entry, workspace, resourceKey, blobUrls);
+            await this.attachWorkspaceAssets(pkg, candidate.entry, workspace, resourceKey, blobUrls, spineHandles);
             this.assertCurrentRequest(requestRevision, candidate.sourceRevision);
 
             this.pendingPackages.delete(pendingEntry);
             pendingEntry = null;
             const leasedBlobUrls = blobUrls.splice(0);
-            const result = this.registerLease(projectId, candidate, sourceKey, pkg, leasedBlobUrls);
+            const leasedSpineHandles = spineHandles.splice(0);
+            const result = this.registerLease(projectId, candidate, sourceKey, pkg, leasedBlobUrls, leasedSpineHandles);
             pkg = null;
             return result;
         } catch (error) {
@@ -276,7 +511,7 @@ export class AuthoringRuntimePackageLoader {
                 this.pendingPackages.delete(pendingEntry);
                 pendingEntry = null;
             }
-            this.discardPackage(pkg, blobUrls);
+            this.discardPackage(pkg, blobUrls, spineHandles);
             return this.failed(
                 candidate.entry.packageName,
                 this.formatError(error),
@@ -292,8 +527,10 @@ export class AuthoringRuntimePackageLoader {
         workspace: NonNullable<RuntimePackageCandidate["workspace"]>,
         resourceKey: string,
         blobUrls: string[],
+        spineHandles: LoadedSpineTempletHandle[],
     ): Promise<string[]> {
         const urls: Laya.ILoadURL[] = [];
+        const spineType = fgui.PackageItemType?.Spine;
 
         for (const item of pkg.items) {
             if (!item.file) continue;
@@ -303,6 +540,38 @@ export class AuthoringRuntimePackageLoader {
             }
 
             const bytes = await workspace.adapter.readFileRaw(assetPath);
+            if (typeof spineType === "number" && item.type === spineType) {
+                const resolved = await resolveRawSpineBundle(
+                    basename(assetPath),
+                    bytes,
+                    async (candidates) => {
+                        for (const candidateName of candidates) {
+                            const companionPath = await this.findWorkspaceAssetPath(
+                                workspace,
+                                entry,
+                                resourceKey,
+                                candidateName,
+                            );
+                            if (companionPath) {
+                                return await workspace.adapter.readFileRaw(companionPath);
+                            }
+                        }
+                        return null;
+                    },
+                );
+                if (resolved.ok) {
+                    try {
+                        const handle = await createSpineTempletFromBundle(resolved.bundle);
+                        const spineItem = item as unknown as { templet?: unknown; decoded?: boolean };
+                        spineItem.templet = handle.templet;
+                        spineItem.decoded = true;
+                        spineHandles.push(handle);
+                    } catch (error) {
+                        console.warn(`[AuthoringRuntimePackageLoader] Spine workspace decode skipped for ${item.file}:`, error);
+                    }
+                }
+                continue;
+            }
             const blobUrl = URL.createObjectURL(new Blob([copyArrayBuffer(bytes)], { type: mimeTypeForPath(assetPath) }));
             item.file = blobUrl;
             blobUrls.push(blobUrl);
@@ -410,6 +679,7 @@ export class AuthoringRuntimePackageLoader {
         sourceKey: string,
         pkg: fgui.UIPackage,
         blobUrls: string[],
+        spineHandles: LoadedSpineTempletHandle[] = [],
     ): AuthoringRuntimePackageLoadResult {
         const token = `fairygui-editor-runtime:${sourceKey}`;
         pkg.customId = token;
@@ -418,6 +688,7 @@ export class AuthoringRuntimePackageLoader {
             projectId,
             sourceKey,
             blobUrls,
+            spineHandles,
         });
         return this.loaded(
             candidate.entry.packageName,
@@ -440,12 +711,16 @@ export class AuthoringRuntimePackageLoader {
     private releaseLease(packageName: string, lease: RuntimePackageLease): void {
         const pkg = fgui.UIPackage.getById(lease.token);
         if (pkg) {
+            this.detachPackageSpineTemplets(pkg);
             try {
                 pkg.unloadAssets();
             } catch {
                 // The package is being replaced; dispose below still removes its registration.
             }
             fgui.UIPackage.removePackage(lease.token);
+        }
+        for (const handle of lease.spineHandles) {
+            handle.dispose();
         }
         for (const blobUrl of lease.blobUrls) {
             this.clearLoaderResource(blobUrl);
@@ -455,8 +730,13 @@ export class AuthoringRuntimePackageLoader {
         this.leases.delete(packageName);
     }
 
-    private discardPackage(pkg: fgui.UIPackage | null, blobUrls: string[]): void {
+    private discardPackage(
+        pkg: fgui.UIPackage | null,
+        blobUrls: string[],
+        spineHandles: LoadedSpineTempletHandle[] = [],
+    ): void {
         if (pkg && fgui.UIPackage.getByName(pkg.name) === pkg) {
+            this.detachPackageSpineTemplets(pkg);
             try {
                 pkg.unloadAssets();
             } catch {
@@ -464,9 +744,24 @@ export class AuthoringRuntimePackageLoader {
             }
             fgui.UIPackage.removePackage(pkg.name);
         }
+        for (const handle of spineHandles.splice(0)) {
+            handle.dispose();
+        }
         for (const blobUrl of blobUrls.splice(0)) {
             this.clearLoaderResource(blobUrl);
             URL.revokeObjectURL(blobUrl);
+        }
+    }
+
+    private detachPackageSpineTemplets(pkg: fgui.UIPackage): void {
+        const spineType = fgui.PackageItemType?.Spine;
+        if (typeof spineType !== "number" || !Array.isArray(pkg.items)) return;
+        for (const item of pkg.items) {
+            if (item.type === spineType) {
+                const spineItem = item as unknown as { templet?: unknown; decoded?: boolean };
+                spineItem.templet = null;
+                spineItem.decoded = false;
+            }
         }
     }
 
@@ -607,6 +902,38 @@ export class AuthoringRuntimePackageLoader {
     private formatError(error: unknown): string {
         return error instanceof Error ? error.message : String(error);
     }
+}
+
+function findCompiledPreviewResourceBytes(
+    resources: Map<string, Uint8Array>,
+    itemFile: string,
+): Uint8Array | undefined {
+    const exact = resources.get(itemFile);
+    if (exact) return exact;
+    const base = basename(itemFile);
+    const byBase = resources.get(base);
+    if (byBase) return byBase;
+    const lowerBase = base.toLowerCase();
+    for (const [key, bytes] of resources.entries()) {
+        if (basename(key).toLowerCase() === lowerBase) return bytes;
+    }
+    return undefined;
+}
+
+function findCompiledPreviewCompanionBytes(
+    resources: Map<string, Uint8Array>,
+    publishName: string,
+    candidates: readonly string[],
+): Uint8Array | null {
+    for (const candidate of candidates) {
+        const direct = findCompiledPreviewResourceBytes(resources, candidate);
+        if (direct) return direct;
+        if (publishName) {
+            const prefixed = findCompiledPreviewResourceBytes(resources, `${publishName}_${candidate}`);
+            if (prefixed) return prefixed;
+        }
+    }
+    return null;
 }
 
 function basename(value: string): string {

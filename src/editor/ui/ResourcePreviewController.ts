@@ -1,5 +1,11 @@
 import { findResource } from "../commands/AuthoringTransactionSupport";
 import { parseMovieClipJta, type MovieClipJta } from "../commands/MovieClipJtaCodec";
+import {
+    createLayaSpineSkeletonInstance,
+    createSpineTempletFromBundle,
+    resolveUamSpineBundle,
+    type LoadedSpineTempletHandle,
+} from "../runtime/SpineRuntimeLoader";
 import type {
     ProjectSnapshotComponent,
     ProjectSnapshotPackage,
@@ -23,6 +29,12 @@ export class ResourcePreviewController {
     private urls: string[] = [];
     private readonly externalUrls = new Map<string, number>();
     private componentPreview: fgui.GObject | null = null;
+    private spineHandle: LoadedSpineTempletHandle | null = null;
+    private spineSkeleton: ReturnType<typeof createLayaSpineSkeletonInstance> | null = null;
+    private spineAnimation = "";
+    private spineSkin = "";
+    private spinePlaying = false;
+    private spineLabel = "";
     private optionsMenu: fgui.PopupMenu | null = null;
     private componentRevision = 0;
     private activeComponent: {
@@ -92,13 +104,20 @@ export class ResourcePreviewController {
         const label = `${resource.name || resource.id}${size ? ` ${size}` : ""}`;
 
         try {
+            if (resource.type === "SpineResource") {
+                this.showSpine(workingProject, packageId, resource, label);
+                return;
+            }
             if (resource.type === "MovieClipResource" && bytes instanceof Uint8Array) {
                 this.showMovieClip(bytes);
                 setOverflowText(this.desc, `${label} · 动画 · ${this.movieClip?.frames.length || 0} 帧`);
             } else if (resource.type === "FontResource") {
-                const textureId = String(
-                    (liveResource?.metadata as { textureId?: unknown } | null | undefined)?.textureId || "",
-                );
+                const fontProps = (
+                    liveResource?.font && typeof liveResource.font === "object"
+                        ? liveResource.font
+                        : liveResource?.metadata
+                ) as { textureId?: unknown } | null | undefined;
+                const textureId = String(fontProps?.textureId || "");
                 const texture = textureId
                     ? findResource(workingProject, { packageId, resourceId: textureId })
                     : null;
@@ -174,6 +193,26 @@ export class ResourcePreviewController {
     }
 
     play(): boolean {
+        if (this.spineSkeleton && this.spineHandle) {
+            if (this.spineHandle.animations.length === 0) return true;
+            if (this.spinePlaying) {
+                this.spineSkeleton.paused();
+                this.spinePlaying = false;
+                this.playButton.selected = false;
+            } else {
+                const animName = this.spineAnimation || this.spineHandle.animations[0];
+                if (this.spineAnimation === animName) {
+                    this.spineSkeleton.resume();
+                } else {
+                    this.spineAnimation = animName;
+                    this.spineSkeleton.play(animName, true, true);
+                }
+                this.spinePlaying = true;
+                this.playButton.selected = true;
+            }
+            this.updateSpineSummary();
+            return true;
+        }
         if (!this.audio) return false;
         if (!this.audio.paused) {
             this.audio.pause();
@@ -267,6 +306,32 @@ export class ResourcePreviewController {
 
     private showOptionsMenu(): void {
         disposePopupMenu(this.optionsMenu);
+        if (this.spineHandle && this.spineSkeleton) {
+            const menu = new fgui.PopupMenu();
+            const handle = this.spineHandle;
+            if (handle.animations.length > 0) {
+                for (let index = 0; index < handle.animations.length; index += 1) {
+                    const animName = handle.animations[index];
+                    const item = menu.addItem(`动画：${animName}`, () => this.selectSpineAnimation(animName));
+                    item.name = `resourcePreviewSpineAnim_${index}`;
+                    menu.setItemCheckable(item.name, true);
+                    menu.setItemChecked(item.name, this.spineAnimation === animName);
+                }
+            }
+            if (handle.skins.length > 1) {
+                if (handle.animations.length > 0) menu.addSeperator();
+                for (let index = 0; index < handle.skins.length; index += 1) {
+                    const skinName = handle.skins[index];
+                    const item = menu.addItem(`皮肤：${skinName}`, () => this.selectSpineSkin(skinName));
+                    item.name = `resourcePreviewSpineSkin_${index}`;
+                    menu.setItemCheckable(item.name, true);
+                    menu.setItemChecked(item.name, this.spineSkin === skinName);
+                }
+            }
+            this.optionsMenu = menu;
+            menu.show(this.optionButton);
+            return;
+        }
         const menu = new fgui.PopupMenu();
         const item = menu.addItem("组件缩略图", this.toggleComponentPreview.bind(this));
         item.name = "resourcePreviewComponentThumbnail";
@@ -274,6 +339,116 @@ export class ResourcePreviewController {
         menu.setItemChecked(item.name, this.getComponentPreviewEnabled());
         this.optionsMenu = menu;
         menu.show(this.optionButton);
+    }
+
+    private showSpine(
+        workingProject: unknown,
+        packageId: string,
+        resource: ProjectSnapshotResource,
+        label: string,
+    ): void {
+        const resolved = resolveUamSpineBundle(workingProject, packageId, resource.id);
+        if (resolved.ok === false) {
+            setOverflowText(this.desc, `${label} · 预览不可用`);
+            this.setDebugAttribute("data-fairy-editor-resource-preview", `unavailable:${packageId}/${resource.id}`);
+            this.setStatus(`Spine 预览不可用：${resolved.reason}`);
+            return;
+        }
+
+        const revision = this.componentRevision;
+        this.spineLabel = label;
+        setOverflowText(this.desc, `${label} · 正在加载 Spine ${resolved.bundle.version.rawVersion}…`);
+        this.setStatus(`正在按需加载 Spine ${resolved.bundle.version.runtimeVersion} 运行时并解析 ${resource.name || resource.id}…`);
+
+        void createSpineTempletFromBundle(resolved.bundle).then((handle) => {
+            if (revision !== this.componentRevision || !this.matches(packageId, resource.id)) {
+                handle.dispose();
+                return;
+            }
+            const skeleton = createLayaSpineSkeletonInstance(handle.templet);
+            this.spineHandle = handle;
+            this.spineSkeleton = skeleton;
+            this.spineSkin = handle.skins[0] || "";
+            if (this.spineSkin) {
+                skeleton.showSkinByName(this.spineSkin);
+            } else {
+                skeleton.showSkinByIndex(0);
+            }
+            if (handle.animations.length > 0) {
+                this.spineAnimation = handle.animations[0];
+                this.spinePlaying = true;
+                skeleton.play(this.spineAnimation, true, true);
+                this.playButton.visible = true;
+                this.playButton.selected = true;
+            } else {
+                this.spineAnimation = "";
+                this.spinePlaying = false;
+                skeleton.stop();
+                this.playButton.visible = false;
+                this.playButton.selected = false;
+            }
+            this.optionButton.visible = handle.animations.length > 0 || handle.skins.length > 1;
+            this.optionButton.tooltips = "切换 Spine 动画或皮肤";
+            this.loader.visible = false;
+            this.host.displayObject.addChild(skeleton);
+            this.host.visible = true;
+            this.renderCurrent();
+            this.updateSpineSummary();
+            this.setDebugAttribute(
+                "data-fairy-editor-resource-preview",
+                `SpineResource:${packageId}/${resource.id}:${handle.version.rawVersion}:${this.spineAnimation || "setup"}`,
+            );
+            this.setStatus(
+                `正在预览 Spine ${handle.version.rawVersion} 骨骼：${resource.name || resource.id}（${handle.animations.length} 个动画）。`,
+            );
+        }).catch((error) => {
+            if (revision !== this.componentRevision || !this.matches(packageId, resource.id)) return;
+            const message = error instanceof Error ? error.message : String(error);
+            this.resetMedia();
+            this.host.visible = false;
+            this.playButton.visible = false;
+            this.optionButton.visible = false;
+            setOverflowText(this.desc, `${label} · 预览不可用`);
+            this.setDebugAttribute("data-fairy-editor-resource-preview", `unavailable:${packageId}/${resource.id}`);
+            this.setStatus(`Spine 预览失败：${message}`);
+        });
+    }
+
+    private selectSpineAnimation(name: string): void {
+        if (!this.spineSkeleton || !this.spineHandle) return;
+        this.spineAnimation = name;
+        this.spinePlaying = true;
+        this.spineSkeleton.play(name, true, true);
+        this.playButton.visible = true;
+        this.playButton.selected = true;
+        this.updateSpineSummary();
+        if (this.active) {
+            this.setDebugAttribute(
+                "data-fairy-editor-resource-preview",
+                `SpineResource:${this.active.packageId}/${this.active.resourceId}:${this.spineHandle.version.rawVersion}:${name}`,
+            );
+        }
+        this.setStatus(`已切换 Spine 动画：${name}。`);
+    }
+
+    private selectSpineSkin(skinName: string): void {
+        if (!this.spineSkeleton || !this.spineHandle) return;
+        this.spineSkin = skinName;
+        this.spineSkeleton.showSkinByName(skinName);
+        this.updateSpineSummary();
+        this.setStatus(`已切换 Spine 皮肤：${skinName}。`);
+    }
+
+    private updateSpineSummary(): void {
+        if (!this.spineHandle) return;
+        const animPart = this.spineAnimation
+            ? `${this.spineAnimation}${this.spinePlaying ? "" : " (暂停)"}`
+            : "Setup";
+        const skinPart = this.spineSkin && this.spineHandle.skins.length > 1 ? ` · ${this.spineSkin}` : "";
+        setOverflowText(
+            this.desc,
+            `${this.spineLabel} · Spine ${this.spineHandle.version.rawVersion} · ${animPart}${skinPart}`,
+        );
     }
 
     private showSound(bytes: Uint8Array, fileName: string): void {
@@ -302,6 +477,28 @@ export class ResourcePreviewController {
 
     private renderCurrent(): void {
         if (!this.host.visible) return;
+        if (this.spineSkeleton && this.spineHandle) {
+            const spineComp = (this.spineSkeleton as unknown as {
+                _spineComponent?: { rect?: { x: number; y: number; z: number; w: number } };
+            })._spineComponent;
+            const rect = spineComp?.rect;
+            const minX = rect && Number.isFinite(rect.x) ? rect.x : 0;
+            const minY = rect && Number.isFinite(rect.y) ? rect.y : 0;
+            const rectWidth = rect && Number.isFinite(rect.z - rect.x) ? rect.z - rect.x : 0;
+            const rectHeight = rect && Number.isFinite(rect.w - rect.y) ? rect.w - rect.y : 0;
+            const boxWidth = Math.max(1, rectWidth || this.spineHandle.width || 128);
+            const boxHeight = Math.max(1, rectHeight || this.spineHandle.height || 128);
+            const padding = 12;
+            const availableWidth = Math.max(16, this.host.width - padding * 2);
+            const availableHeight = Math.max(16, this.host.height - padding * 2);
+            const scale = Math.min(1, availableWidth / boxWidth, availableHeight / boxHeight);
+            this.spineSkeleton.scale(scale, scale);
+            this.spineSkeleton.pos(
+                (this.host.width - boxWidth * scale) / 2 - minX * scale,
+                (this.host.height - boxHeight * scale) / 2 - minY * scale,
+            );
+            return;
+        }
         if (this.componentPreview) {
             const scale = Math.min(
                 1,
@@ -397,6 +594,19 @@ export class ResourcePreviewController {
         this.audio = null;
         this.componentPreview?.dispose();
         this.componentPreview = null;
+        if (this.spineSkeleton) {
+            this.spineSkeleton.removeSelf();
+            this.spineSkeleton.destroy();
+            this.spineSkeleton = null;
+        }
+        if (this.spineHandle) {
+            this.spineHandle.dispose();
+            this.spineHandle = null;
+        }
+        this.spineAnimation = "";
+        this.spineSkin = "";
+        this.spinePlaying = false;
+        this.spineLabel = "";
         for (const url of new Set(this.urls)) {
             Laya.loader.clearRes(url);
             window.setTimeout(() => URL.revokeObjectURL(url), 1_000);

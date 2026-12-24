@@ -43,15 +43,22 @@ export class EditorAuthoringPreview {
     private runtimeBundleRevision = 0;
 
     constructor(chrome: EditorShellChrome, session: EditorProjectSession) {
-        this.loader = new AuthoringRuntimePackageLoader(() => {
-            const adapter = session.projectStorage.getAdapter();
-            return adapter
-                ? {
-                    adapter,
-                    revision: `${session.projectStorage.getWorkspaceName()}:${this.runtimeBundleRevision}`,
-                }
-                : null;
-        });
+        this.loader = new AuthoringRuntimePackageLoader(
+            () => {
+                const adapter = session.projectStorage.getAdapter();
+                return adapter
+                    ? {
+                        adapter,
+                        revision: `${session.projectStorage.getWorkspaceName()}:${this.runtimeBundleRevision}`,
+                    }
+                    : null;
+            },
+            (selector) => session.liveSessionBridge.compileComponentPreview(selector, {
+                branch: chrome.toolbar.getChild("branches")?.asComboBox?.value || "",
+                allowDirty: true,
+            }),
+            () => `${session.commandAdapter.getRevision()}:${chrome.toolbar.getChild("branches")?.asComboBox?.value || ""}`,
+        );
         const container = chrome.panels.document.getChild("docContainer")?.asCom;
         if (!container) throw new Error("Builder/DocumentView is missing docContainer.");
         this.controller = new RuntimePreviewController(
