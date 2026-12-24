@@ -199,7 +199,8 @@ npm run publish:editor-ui
 | [编辑工作流](./docs/editor-workflows.md) | 工程生命周期、画布、Inspector、历史和预览行为 |
 | [远程 URL 加载工程](./docs/remote-url-import.md) | `?asset=` 参数、ZIP / Manifest / `.fairypackage` 规范、CORS 白名单、限额安全与排障 |
 | [OpenFairyGUI 集成](./docs/openfairygui-integration.md) | package、session、transaction、save 和升级约束 |
-| [浏览器插件](./docs/browser-plugins.md) | manifest、权限、沙箱和第一版写入边界 |
+| [浏览器插件](./docs/browser-plugins.md) | manifest Schema、权限、ESM 入口契约、沙箱和第一版写入边界 |
+| [部署、配置、Spine 边界与验证](./docs/deployment-and-configuration.md) | 静态资产哈希缓存、环境变量总表、Spine 按需运行时与 CI 验证分层 |
 
 ## 相关项目与链接
 

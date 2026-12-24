@@ -35,6 +35,15 @@
 
 发布使用当前会话已经保存的存储检查点，不从运行时对象或未保存的工作副本生成。发布完成后由 `AuthoringRuntimePackageLoader` 加载 `.fairygui-runtime/manifest.json`，校验工程和包后为 `.fui`、图集和音频创建 Blob URL；对于 `PackageItemType.Spine` 资源，按文件头自动探测 Spine `3.8`/`4.0`/`4.1`/`4.2` 版本并按需动态加载对应的 `assets/laya/spine-core-*.js` 与 `assets/laya/laya.spine.js` 在内存中构建 `Laya.SpineTemplet` 挂至 `item.templet`（卸载时对称销毁并释放 Blob URL）。当未发布工作区缺少运行时包或用户主动触发“即时编译预览当前组件”时，通过 `compileBackendSessionComponentPreview`（`allowDirty: true`）在浏览器内存即时编译当前组件及其传递依赖包并以 `live_preview` 租约挂载，同时拦截与壳 UI 包（`Basic`/`Builder`）的同名冲突。
 
+## 已知能力边界与 fail-closed 规则
+
+项目严格遵循上游 OpenFairyGUI 契约，不在应用层绕过 UAM 或做私有 XML hack：
+
+- **发布与代码生成**：浏览器端仅开放 Laya exporter（不开放非 Laya exporter 与 definition-only）；浏览器端代码生成（codegen）在零输出前显式拒绝；不复刻桌面 AIR 全量本地化编辑面板。
+- **资源审计与引用替换**：跨分支重复资源、未水合位图字体及 `.fnt` 字形 `img=` 引用按上游契约 fail-closed 保持只读拦截；位图字体在 `package.xml` 中无独立 `atlas` 属性，其图集归属由绑定图片的纹理集决定。
+- **节点与动效约束**：悬空 transition target 由 preflight 拒绝而非静默修复；`GGroup`/`GLoader3D` 无 pivot，`GMovieClip` 无 anchor，`Loader`/`Loader3D` 拒绝加入 group membership。
+- **二进制资产导入边界**：所有二进制导入必须携带真实 `File.arrayBuffer()` 字节；BMFont 与 Sprite Sheet 多文件导入采用单次原生多选以符合 Chromium 手势策略；多页/二进制 BMFont、嵌入复合 URI 以及含跨包外部依赖的整包 `.fairypackage` 导入保持 preflight 拒绝。
+
 ## 升级流程
 
 升级 OpenFairyGUI 时必须同步：
