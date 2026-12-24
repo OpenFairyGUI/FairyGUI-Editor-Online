@@ -500,11 +500,20 @@ const gearUpdatePrep = prepareUpdateDisplayNodeGears(gearFixture, btnSelector, [
 assert.equal(gearUpdatePrep.ok, true, "Rebound Button gears must pass prepareUpdateDisplayNodeGears validation.");
 
 // 5) Static UI wiring guards for P0 fixes
-const [cmdPanelSrc, inlinePanelsSrc, shellSrc] = await Promise.all([
+const [cmdPanelSrc, inlinePanelsParts, shellSrc] = await Promise.all([
     readFile(path.resolve("src/editor/ui/InspectorCommandPanel.ts"), "utf8"),
-    readFile(path.resolve("src/editor/ui/InspectorInlinePanels.ts"), "utf8"),
+    Promise.all([
+        "InspectorInlinePanels",
+        "InspectorInlineControls",
+        "InspectorInlinePopups",
+        "InspectorInlineBasicPanels",
+        "InspectorInlineListAndComponentPanels",
+        "InspectorInlineComponentInstancePanel",
+        "InspectorInlineRelationGearPanels",
+    ].map((name) => readFile(path.resolve(`src/editor/ui/${name}.ts`), "utf8"))),
     readFile(path.resolve("src/editor/EditorShell.ts"), "utf8"),
 ]);
+const inlinePanelsSrc = inlinePanelsParts.join("\n");
 for (const panelName of [
     "commandMovieClipPanel",
     "commandLoader3DPanel",

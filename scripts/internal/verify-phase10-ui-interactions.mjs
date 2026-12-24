@@ -2438,7 +2438,15 @@ assert.equal(pastedInGroup.transaction.operations[0].node.group, "g0");
 const editorUiExtensionsSource = readSource("src/editor/ui/EditorUiExtensions.ts");
 const editorDialogsSource = readSource("src/editor/dialogs/EditorDialogs.ts");
 const runtimePreviewSource = readSource("src/editor/runtime/RuntimePreviewController.ts");
-const inspectorInlinePanelsSource = readSource("src/editor/ui/InspectorInlinePanels.ts");
+const inspectorInlinePanelsSource = [
+    "InspectorInlinePanels",
+    "InspectorInlineControls",
+    "InspectorInlinePopups",
+    "InspectorInlineBasicPanels",
+    "InspectorInlineListAndComponentPanels",
+    "InspectorInlineComponentInstancePanel",
+    "InspectorInlineRelationGearPanels",
+].map((name) => readSource(`src/editor/ui/${name}.ts`)).join("\n");
 const shellChromeSource = readSource("src/editor/modules/ShellChromeModule.ts");
 assert(editorUiExtensionsSource.includes("EditorPopupMenuItem"), "PopupMenuItem extension must clear native shortcut placeholders.");
 assert(editorUiExtensionsSource.includes('shortcut.text = ""'), "PopupMenu.addItem patch must clear default shortcut placeholder text.");
