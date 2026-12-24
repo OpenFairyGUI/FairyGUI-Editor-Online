@@ -19,7 +19,7 @@ const [core, projectIo, backend, transfer] = await Promise.all([
     importFile(path.join(moduleRoot, "backend/dist/index.mjs")),
     importTypeScriptModule("src/editor/services/FairyPackageTransfer.ts"),
 ]);
-const expectedVersion = "0.12.0";
+const expectedVersion = "0.14.0";
 for (const packageName of ["core", "functions", "backend", "cli"]) {
     const version = JSON.parse(readFileSync(path.join(moduleRoot, packageName, "package.json"), "utf8")).version;
     assert.equal(version, expectedVersion, `${packageName} must use OpenFairyGUI ${expectedVersion}`);
@@ -157,8 +157,8 @@ const metadataProject = structuredClone(baseline);
 const metadataBag = metadataProject.packages.find((pkg) => pkg.id === bag.id);
 const metadataBagWin = metadataBag.resources.find((resource) => resource.id === bagWin.id);
 const metadataBasics = metadataProject.packages.find((pkg) => pkg.name === "Basics");
-const sourceFont = metadataBasics.resources.find((resource) => resource.kind === "font" && resource.metadata?.textureId);
-const sourceFontTexture = sourceFont && metadataBasics.resources.find((resource) => resource.id === sourceFont.metadata.textureId);
+const sourceFont = metadataBasics.resources.find((resource) => resource.kind === "font" && resource.font?.textureId);
+const sourceFontTexture = sourceFont && metadataBasics.resources.find((resource) => resource.id === sourceFont.font.textureId);
 assert(metadataBagWin?.component && sourceFont && sourceFontTexture, "Metadata closure fixtures are unavailable.");
 const freeText = `literal ui://${bag.id}thi7h tail; short ui://abc; unresolved ui://${bag.id}not-a-typed-token remains text`;
 metadataBagWin.component.properties = { ...(metadataBagWin.component.properties || {}), remark: freeText };
@@ -187,7 +187,7 @@ const skeletonBranchItem = {
     file: "skeleton_branch_item_fixture.json",
     sourceBytes: new TextEncoder().encode('{"armature":[]}'),
     dimensions: { width: 0, height: 0 },
-    metadata: { requireIds: [], atlasNames: [], anchorX: 0, anchorY: 0 },
+    skeleton: { requireIds: [], atlasNames: [], anchorX: 0, anchorY: 0 },
 };
 const skeletonResource = {
     ...structuredClone(skeletonBranchItem),
@@ -195,7 +195,7 @@ const skeletonResource = {
     name: "skeleton_fixture",
     file: "skeleton_fixture.json",
     branchItemIds: [],
-    metadata: {
+    skeleton: {
         requireIds: [skeletonDependency.id, "thi7h"],
         atlasNames: [],
         anchorX: 0,
@@ -216,7 +216,7 @@ const fontResource = {
     name: "subset_font",
     path: "/font/",
     fileName: "subset_font.fnt",
-    metadata: { ...structuredClone(sourceFont.metadata), textureId: fontTexture.id },
+    font: { ...structuredClone(sourceFont.font), textureId: fontTexture.id },
 };
 delete fontResource.sourcePath;
 const secondFontTexture = {
@@ -254,11 +254,11 @@ const parsedSecondFontTexture = parsedMetadataSubset.resources.find((resource) =
 const parsedMetadataBagWin = parsedMetadataSubset.resources.find((resource) => resource.name === metadataBagWin.name);
 assert(parsedSkeleton && parsedSkeletonDependency && parsedFont && parsedFontTexture && parsedSecondFontTexture && parsedMetadataBagWin);
 assert.deepEqual(
-    parsedSkeleton.metadata.requireIds,
+    parsedSkeleton.skeleton.requireIds,
     [parsedSkeletonDependency.id, parsedMetadataSubset.resources.find((resource) => resource.name === "8")?.id],
     "Skeleton requireIds were not closed and remapped.",
 );
-assert.equal(parsedFont.metadata.textureId, parsedFontTexture.id, "Bitmap font texture dependency was not closed and remapped.");
+assert.equal(parsedFont.font.textureId, parsedFontTexture.id, "Bitmap font texture dependency was not closed and remapped.");
 const parsedMultiPageFont = new TextDecoder().decode(parsedFont.sourceBytes);
 assert(parsedMultiPageFont.includes(`file="${parsedFontTexture.fileName}"`));
 assert(parsedMultiPageFont.includes(`file='${parsedSecondFontTexture.fileName}'`));
@@ -446,7 +446,7 @@ const atlasSkeleton = {
     ...structuredClone(skeletonResource),
     id: "atlas003",
     name: "fixture-skeleton",
-    metadata: { ...structuredClone(skeletonResource.metadata), requireIds: [atlasFile.id, atlasImage.id], atlasNames: ["fixture-atlas"] },
+    skeleton: { ...structuredClone(skeletonResource.skeleton), requireIds: [atlasFile.id, atlasImage.id], atlasNames: ["fixture-atlas"] },
 };
 skeletonAtlasBag.resources.push(atlasCollision);
 skeletonAtlasBasics.resources.push(atlasFile, atlasImage, atlasSkeleton);
@@ -458,10 +458,10 @@ const atlasExport = await transfer.exportFairyPackageResources(transferBackend, 
 const parsedAtlasSubset = await transfer.readFairyPackageFiles(transferBackend, await readArchiveFiles(atlasExport.blob));
 const parsedAtlasSkeleton = parsedAtlasSubset.resources.find((resource) => resource.id === atlasSkeleton.id);
 assert(parsedAtlasSkeleton, `Skeleton atlas resource is missing: ${JSON.stringify(parsedAtlasSubset.resources.map((resource) => ({ id: resource.id, name: resource.name, kind: resource.kind })))}`);
-const parsedAtlasRequires = parsedAtlasSkeleton.metadata.requireIds.map((id) => parsedAtlasSubset.resources.find((resource) => resource.id === id));
+const parsedAtlasRequires = parsedAtlasSkeleton.skeleton.requireIds.map((id) => parsedAtlasSubset.resources.find((resource) => resource.id === id));
 const parsedAtlasStems = new Set(parsedAtlasRequires.map((resource) => (resource.fileName || resource.file).replace(/\.[^.]+$/, "")));
 assert.equal(parsedAtlasStems.size, 1, "Partially colliding skeleton atlas files were not renamed as a group.");
-assert.deepEqual(parsedAtlasSkeleton.metadata.atlasNames, [...parsedAtlasStems]);
+assert.deepEqual(parsedAtlasSkeleton.skeleton.atlasNames, [...parsedAtlasStems]);
 
 const unknownTypedUriProject = structuredClone(baseline);
 const unknownTypedBagWin = unknownTypedUriProject.packages.find((pkg) => pkg.id === bag.id).resources
@@ -495,7 +495,7 @@ console.log(JSON.stringify({
     crossResources: parsedCrossSubset.resources.length,
     crossArchiveFiles: crossArchiveFiles.length,
     crossDependencyIdRemapped: parsedCrossDependency.id !== crossDependency.id,
-    skeletonRequireIds: parsedSkeleton.metadata.requireIds.length,
+    skeletonRequireIds: parsedSkeleton.skeleton.requireIds.length,
     bitmapFontDependency: true,
     multiPageBitmapFont: true,
     imageBasedFontGlyphClosure: sourceGlyphIds.length,

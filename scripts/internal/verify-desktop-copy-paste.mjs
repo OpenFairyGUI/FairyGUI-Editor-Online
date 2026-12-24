@@ -385,7 +385,7 @@ const realCopiedFont = realPasted.transaction.operations[1].resource;
 const realPastedNode = realPasted.transaction.operations[2].node;
 assert.equal(realCopiedTexture.kind, "image");
 assert.equal(realCopiedFont.kind, "font");
-assert.equal(realCopiedFont.metadata.textureId, realCopiedTexture.id);
+assert.equal(realCopiedFont.font.textureId, realCopiedTexture.id);
 assert.equal(realPastedNode.font, `ui://rbw1tv9t${realCopiedFont.id}`);
 
 const runtime = new BackendRuntime();
@@ -412,7 +412,7 @@ const realReloaded = liftDocumentToUamProject(await new ProjectReader(fileSystem
 ));
 const reloadedBag = realReloaded.packages.find((pkg) => pkg.id === "rbw1tv9t");
 assert.equal(
-    reloadedBag.resources.find((resource) => resource.id === realCopiedFont.id).metadata.textureId,
+    reloadedBag.resources.find((resource) => resource.id === realCopiedFont.id).font.textureId,
     realCopiedTexture.id,
 );
 assert.equal(

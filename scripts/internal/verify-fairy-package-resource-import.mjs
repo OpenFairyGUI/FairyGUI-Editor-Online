@@ -13,7 +13,7 @@ const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const projectDir = path.dirname(projectPath);
 const fairyPath = path.basename(projectPath);
 const importFile = (filePath) => import(pathToFileURL(filePath).href);
-const expectedVersion = "0.12.0";
+const expectedVersion = "0.14.0";
 for (const packageName of ["core", "functions", "backend", "cli"]) {
     const version = JSON.parse(readFileSync(path.join(moduleRoot, packageName, "package.json"), "utf8")).version;
     assert.equal(version, expectedVersion, `${packageName} must use OpenFairyGUI ${expectedVersion}`);
@@ -204,7 +204,7 @@ const skeletonImportedResource = {
     file: "import_skeleton_fixture.json",
     sourceBytes: new TextEncoder().encode('{"armature":[]}'),
     dimensions: { width: 0, height: 0 },
-    metadata: { requireIds: [skeletonRequiredResource.id], atlasNames: [skeletonAtlasName], anchorX: 0, anchorY: 0 },
+    skeleton: { requireIds: [skeletonRequiredResource.id], atlasNames: [skeletonAtlasName], anchorX: 0, anchorY: 0 },
 };
 skeletonImportedPackage.resources.push(skeletonImportedResource);
 skeletonImportedPackage.folders.push({ path: "/skeleton/", branch: "", favorite: false, atlas: "" });
@@ -241,9 +241,9 @@ const addedRequiredResource = skeletonPreparation.transaction.operations
     ));
 assert(addedSkeleton && addedRequiredResource, "Skeleton import operations are incomplete.");
 assert.notEqual(addedRequiredResource.id, skeletonRequiredResource.id, "Incoming dependency id collision was not remapped.");
-assert.deepEqual(addedSkeleton.metadata.requireIds, [addedRequiredResource.id], "Skeleton requireIds did not use the prebuilt target id map.");
+assert.deepEqual(addedSkeleton.skeleton.requireIds, [addedRequiredResource.id], "Skeleton requireIds did not use the prebuilt target id map.");
 assert.deepEqual(
-    addedSkeleton.metadata.atlasNames,
+    addedSkeleton.skeleton.atlasNames,
     [String(addedRequiredResource.fileName || addedRequiredResource.file).replace(/\.[^.]+$/, "")],
     "Skeleton atlasNames did not follow the imported dependency rename.",
 );

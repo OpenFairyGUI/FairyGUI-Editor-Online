@@ -50,7 +50,7 @@ const font = added.find((resource) => resource?.kind === "font");
 assert.equal(added.length, 2);
 assert.ok(image?.id);
 assert.ok(font?.id);
-assert.equal(font.metadata.textureId, image.id);
+assert.equal(font.font.textureId, image.id);
 assert.equal(font.fileName, "BMFontTest.fnt");
 assert.deepEqual(
     prepared.transaction.inverseOperations?.map((operation) =>
@@ -64,7 +64,7 @@ const saveTarget = createTransactionSaveTarget(
 assert.equal(saveTarget.kind, "transactionBatch");
 assert.equal(saveTarget.expected[0].value.resource.sourceBytes.byteLength, textureBytes.byteLength);
 assert.equal(saveTarget.expected[1].value.resource.sourceBytes.byteLength, fontBytes.byteLength);
-assert.equal(saveTarget.expected[1].value.resource.metadata.textureId, image.id);
+assert.equal(saveTarget.expected[1].value.resource.font.textureId, image.id);
 
 const importedProject = {
     packages: [{
@@ -125,7 +125,7 @@ const sharedProject = structuredClone(importedProject);
 sharedProject.packages[0].resources.push({
     ...structuredClone(font),
     id: "shared_font",
-    metadata: { ...structuredClone(font.metadata), textureId: image.id },
+    font: { ...structuredClone(font.font), textureId: image.id },
 });
 const removeSharedFont = prepareRemoveAssetResource(sharedProject, {
     packageId: "pkg",
@@ -233,14 +233,14 @@ assert.equal(clearTexturePrep.ok, true, JSON.stringify(clearTexturePrep));
 if (!clearTexturePrep.ok) throw new Error(clearTexturePrep.message);
 const fontCleared = applyUamTransaction(projectedImport, [clearTexturePrep.transaction.operation]);
 const clearedFontResource = fontCleared.packages[0].resources.find((candidate) => candidate.id === font.id);
-assert.equal(String(clearedFontResource?.metadata?.textureId || ""), "");
+assert.equal(String(clearedFontResource?.font?.textureId || ""), "");
 const clearSaveTarget = createTransactionSaveTarget(fontCleared, [clearTexturePrep.transaction.operation]);
 assert.equal(clearSaveTarget.kind, "transaction");
 assert.equal(clearSaveTarget.expected.entity, "fontResource");
 assert.equal(clearSaveTarget.expected.value.textureId, "");
 const fontRebound = applyUamTransaction(fontCleared, [clearTexturePrep.transaction.inverseOperation]);
 const reboundFontResource = fontRebound.packages[0].resources.find((candidate) => candidate.id === font.id);
-assert.equal(reboundFontResource?.metadata?.textureId, image.id);
+assert.equal(reboundFontResource?.font?.textureId, image.id);
 
 const rejectRenderModeOnBitmap = prepareSetFontResourceProps(
     projectedImport,
@@ -269,7 +269,18 @@ withExternalFont.packages[0].resources.push({
     favorite: false,
     branch: "",
     branchItemIds: [],
-    metadata: {},
+    font: {
+        textureId: "",
+        renderMode: "",
+        samplePointSize: 0,
+        ttf: true,
+        tint: false,
+        autoScale: false,
+        hasChannel: false,
+        fontSize: 0,
+        xAdvance: 0,
+        lineHeight: 0,
+    },
     sourceBytes: new Uint8Array([0, 1, 0, 0]),
 });
 const externalFontPrep = prepareSetFontResourceProps(
@@ -281,12 +292,12 @@ assert.equal(externalFontPrep.ok, true, JSON.stringify(externalFontPrep));
 if (!externalFontPrep.ok) throw new Error(externalFontPrep.message);
 const externalFontUpdated = applyUamTransaction(withExternalFont, [externalFontPrep.transaction.operation]);
 const updatedExt = externalFontUpdated.packages[0].resources.find((candidate) => candidate.id === "ext_ttf");
-assert.equal(updatedExt?.metadata?.renderMode, "sdfaa");
-assert.equal(updatedExt?.metadata?.samplePointSize, 48);
+assert.equal(updatedExt?.font?.renderMode, "sdfaa");
+assert.equal(updatedExt?.font?.samplePointSize, 48);
 const externalFontRestored = applyUamTransaction(externalFontUpdated, [externalFontPrep.transaction.inverseOperation]);
 const restoredExt = externalFontRestored.packages[0].resources.find((candidate) => candidate.id === "ext_ttf");
-assert.equal(String(restoredExt?.metadata?.renderMode || ""), "");
-assert.equal(Number(restoredExt?.metadata?.samplePointSize || 0), 0);
+assert.equal(String(restoredExt?.font?.renderMode || ""), "");
+assert.equal(Number(restoredExt?.font?.samplePointSize || 0), 0);
 const rejectTextureOnExternal = prepareSetFontResourceProps(
     withExternalFont,
     { packageId: "pkg", resourceId: "ext_ttf" },

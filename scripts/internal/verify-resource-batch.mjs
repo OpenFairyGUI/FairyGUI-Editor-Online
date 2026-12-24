@@ -9,7 +9,7 @@ import { resolveAuthoringProjectPath, resolveOpenFairyGuiModuleRoot } from "../p
 const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const packageVersion = JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version;
-assert.equal(packageVersion, "0.12.0", "Resource batch verification requires OpenFairyGUI 0.12.0.");
+assert.equal(packageVersion, "0.14.0", "Resource batch verification requires OpenFairyGUI 0.14.0.");
 const editorUiSource = [
     readFileSync("src/editor/EditorShell.ts", "utf8"),
     readFileSync("src/editor/modules/ProjectExplorerModule.ts", "utf8"),
@@ -113,7 +113,7 @@ const createMixedFixture = () => {
     const image = cloneResource(requireResource(pkg, "image"), { id: "batch_image", name: "BatchImage" });
     const sound = cloneResource(requireResource(pkg, "sound"), { id: "batch_sound", name: "BatchSound" });
     const font = cloneResource(requireResource(pkg, "font"), { id: "batch_font", name: "BatchFont" });
-    font.metadata = { ...(font.metadata || {}), textureId: image.id };
+    font.font = { ...(font.font || {}), textureId: image.id };
     const movieClip = cloneResource(requireResource(pkg, "movieClip"), {
         id: "batch_movie_clip",
         name: "BatchMovieClip",
@@ -313,8 +313,8 @@ const createFontTextureFixture = () => {
     const texture = cloneResource(requireResource(pkg, "image"), { id: "batch_shared_texture", name: "BatchSharedTexture" });
     const fontA = cloneResource(requireResource(pkg, "font"), { id: "batch_font_a", name: "BatchFontA" });
     const fontB = cloneResource(requireResource(pkg, "font"), { id: "batch_font_b", name: "BatchFontB" });
-    fontA.metadata = { ...(fontA.metadata || {}), textureId: texture.id };
-    fontB.metadata = { ...(fontB.metadata || {}), textureId: texture.id };
+    fontA.font = { ...(fontA.font || {}), textureId: texture.id };
+    fontB.font = { ...(fontB.font || {}), textureId: texture.id };
     pkg.resources.push(texture, fontA, fontB);
     return { project, packageId: pkg.id, texture, fonts: [fontA, fontB] };
 };

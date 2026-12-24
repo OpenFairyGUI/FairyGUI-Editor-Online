@@ -136,6 +136,24 @@ export interface UamResourceLike {
     branch?: string;
     branchItemIds?: string[];
     metadata?: unknown;
+    font?: {
+        textureId?: string;
+        renderMode?: string;
+        samplePointSize?: number;
+        ttf?: boolean;
+        tint?: boolean;
+        autoScale?: boolean;
+        hasChannel?: boolean;
+        fontSize?: number;
+        xAdvance?: number;
+        lineHeight?: number;
+    } | null;
+    skeleton?: {
+        anchorX?: number;
+        anchorY?: number;
+        requireIds?: string[];
+        atlasNames?: string[];
+    } | null;
     sourceBytes?: Uint8Array;
     sourcePath?: string;
     dimensions?: { width?: number; height?: number };
@@ -707,12 +725,18 @@ export function copySourcePackageDisplayDependencies(
             copy.file = identity.fileName;
         }
         if (dependency.kind === "font") {
-            const metadata = copy.metadata as { textureId?: unknown } | null | undefined;
-            const textureId = String(metadata?.textureId || "");
+            const fontProps = (
+                (copy.font && typeof copy.font === "object" ? copy.font : copy.metadata)
+            ) as { textureId?: unknown } | null | undefined;
+            const textureId = String(fontProps?.textureId || "");
             if (textureId) {
                 const copiedTexture = copyDependency(textureId, "image");
                 if (!copiedTexture) return null;
-                copy.metadata = { ...metadata, textureId: copiedTexture.id };
+                if (copy.font && typeof copy.font === "object") {
+                    copy.font = { ...copy.font, textureId: copiedTexture.id };
+                } else {
+                    copy.metadata = { ...fontProps, textureId: copiedTexture.id };
+                }
             }
         }
         copy.branchItemIds = (dependency.branchItemIds || []).map((branchItemId) => {

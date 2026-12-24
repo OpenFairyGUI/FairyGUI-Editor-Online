@@ -349,12 +349,12 @@ function createFairyPackageResourceSubset(
             }
         }
         if (entry.resource.kind === "font") {
-            const metadata = entry.resource.metadata as { textureId?: unknown } | null | undefined;
-            if (typeof metadata?.textureId === "string" && metadata.textureId) {
-                enqueue(entry.packageId, metadata.textureId, sourceLabel);
+            const fontProps = getTransferFontProps(entry.resource);
+            if (typeof fontProps?.textureId === "string" && fontProps.textureId) {
+                enqueue(entry.packageId, fontProps.textureId, sourceLabel);
             }
             const pageFileNames = parseBitmapFontPageFileNames(entry.resource);
-            const portablePageFileNames = pageFileNames.length > 1 || !metadata?.textureId ? pageFileNames : [];
+            const portablePageFileNames = pageFileNames.length > 1 || !fontProps?.textureId ? pageFileNames : [];
             for (const pageFileName of portablePageFileNames) {
                 const pageResource = findTransferResourceByFileName(entry.pkg, entry.resource, pageFileName);
                 if (!pageResource) {
@@ -365,13 +365,13 @@ function createFairyPackageResourceSubset(
                 }
                 enqueue(entry.packageId, String(pageResource.id || ""), sourceLabel);
             }
-            if (!(typeof metadata?.textureId === "string" && metadata.textureId) && portablePageFileNames.length === 0) {
+            if (!(typeof fontProps?.textureId === "string" && fontProps.textureId) && portablePageFileNames.length === 0) {
                 for (const glyphResourceId of parseImageBasedFontGlyphResourceIds(entry.resource, sourceLabel)) {
                     enqueue(entry.packageId, glyphResourceId, sourceLabel);
                 }
             }
         }
-        const requireIds = (entry.resource.metadata as { requireIds?: unknown } | null | undefined)?.requireIds;
+        const requireIds = getTransferSkeletonProps(entry.resource)?.requireIds;
         if (Array.isArray(requireIds)) {
             for (const requireId of requireIds) {
                 if (typeof requireId === "string" && requireId) enqueue(entry.packageId, requireId, sourceLabel);
@@ -480,16 +480,16 @@ function createFairyPackageResourceSubset(
         const sourceId = String(entry.resource.id || "");
         const sourceLabel = `${entry.packageName}/${String(entry.resource.name || sourceId)}`;
         if (clone.kind === "font") {
-            const metadata = clone.metadata as Record<string, unknown> | null | undefined;
-            if (typeof metadata?.textureId === "string" && metadata.textureId) {
-                const targetTextureId = targetIds.get(keyOf(entry.packageId, metadata.textureId));
+            const fontProps = getTransferFontProps(clone);
+            if (typeof fontProps?.textureId === "string" && fontProps.textureId) {
+                const targetTextureId = targetIds.get(keyOf(entry.packageId, fontProps.textureId));
                 if (!targetTextureId) {
                     throw transferError("fairy_package_dependency_not_found", `${sourceLabel} has an unmapped font texture reference.`);
                 }
-                metadata.textureId = targetTextureId;
+                fontProps.textureId = targetTextureId;
             }
             const pageFileNames = parseBitmapFontPageFileNames(entry.resource);
-            const portablePageFileNames = pageFileNames.length > 1 || !metadata?.textureId ? pageFileNames : [];
+            const portablePageFileNames = pageFileNames.length > 1 || !fontProps?.textureId ? pageFileNames : [];
             if (portablePageFileNames.length > 0) {
                 clone.sourceBytes = rewriteBitmapFontPageFileNames(clone, sourceLabel, (pageFileName) => {
                     const sourcePage = findTransferResourceByFileName(entry.pkg, entry.resource, pageFileName);
@@ -500,7 +500,7 @@ function createFairyPackageResourceSubset(
                     }
                     return targetFileName;
                 });
-            } else if (!(typeof metadata?.textureId === "string" && metadata.textureId)) {
+            } else if (!(typeof fontProps?.textureId === "string" && fontProps.textureId)) {
                 clone.sourceBytes = rewriteImageBasedFontGlyphResourceIds(clone, sourceLabel, (sourceGlyphId) => {
                     const targetGlyphId = targetIds.get(keyOf(entry.packageId, sourceGlyphId));
                     if (!targetGlyphId) {
@@ -513,10 +513,10 @@ function createFairyPackageResourceSubset(
                 });
             }
         }
-        const metadata = clone.metadata as Record<string, unknown> | null | undefined;
-        const sourceRequireIds = Array.isArray(metadata?.requireIds) ? [...metadata.requireIds] : [];
-        if (Array.isArray(metadata?.requireIds)) {
-            metadata.requireIds = metadata.requireIds.map((requireId) => {
+        const skeletonProps = getTransferSkeletonProps(clone);
+        const sourceRequireIds = Array.isArray(skeletonProps?.requireIds) ? [...skeletonProps.requireIds] : [];
+        if (Array.isArray(skeletonProps?.requireIds)) {
+            skeletonProps.requireIds = skeletonProps.requireIds.map((requireId) => {
                 if (typeof requireId !== "string" || !requireId) return requireId;
                 const targetRequireId = targetIds.get(keyOf(entry.packageId, requireId));
                 if (!targetRequireId) {
@@ -525,9 +525,9 @@ function createFairyPackageResourceSubset(
                 return targetRequireId;
             });
         }
-        if (Array.isArray(metadata?.atlasNames)) {
-            metadata.atlasNames = rewriteSkeletonAtlasNames(
-                metadata.atlasNames,
+        if (Array.isArray(skeletonProps?.atlasNames)) {
+            skeletonProps.atlasNames = rewriteSkeletonAtlasNames(
+                skeletonProps.atlasNames,
                 sourceRequireIds,
                 entry,
                 cloneByKey,
@@ -1158,14 +1158,14 @@ function rewriteImportedResourceReferences(
         },
     });
     if (resource.kind === "font") {
-        const metadata = resource.metadata as Record<string, unknown> | null | undefined;
-        if (typeof metadata?.textureId === "string" && metadata.textureId) {
-            const targetId = targetIds.get(metadata.textureId);
+        const fontProps = getTransferFontProps(resource);
+        if (typeof fontProps?.textureId === "string" && fontProps.textureId) {
+            const targetId = targetIds.get(fontProps.textureId);
             if (!targetId) throw transferError("fairy_package_dependency_not_found", "Imported font texture is unmapped.");
-            metadata.textureId = targetId;
+            fontProps.textureId = targetId;
         }
         const pageFileNames = parseBitmapFontPageFileNames(sourceResource);
-        const portablePageFileNames = pageFileNames.length > 1 || !metadata?.textureId ? pageFileNames : [];
+        const portablePageFileNames = pageFileNames.length > 1 || !fontProps?.textureId ? pageFileNames : [];
         if (portablePageFileNames.length > 0) {
             resource.sourceBytes = rewriteBitmapFontPageFileNames(resource, String(resource.name || resource.id || "font"), (pageFileName) => {
                 const sourcePage = findTransferResourceByFileName(incomingPackage, sourceResource, pageFileName);
@@ -1174,7 +1174,7 @@ function rewriteImportedResourceReferences(
                 if (!targetFileName) throw transferError("fairy_package_dependency_not_found", "Imported bitmap-font page is unmapped.");
                 return targetFileName;
             });
-        } else if (!(typeof metadata?.textureId === "string" && metadata.textureId)) {
+        } else if (!(typeof fontProps?.textureId === "string" && fontProps.textureId)) {
             resource.sourceBytes = rewriteImageBasedFontGlyphResourceIds(resource, String(resource.name || resource.id || "font"), (sourceGlyphId) => {
                 const targetId = targetIds.get(sourceGlyphId);
                 if (!targetId) {
@@ -1184,19 +1184,19 @@ function rewriteImportedResourceReferences(
             });
         }
     }
-    const metadata = resource.metadata as Record<string, unknown> | null | undefined;
-    const sourceRequireIds = Array.isArray(metadata?.requireIds) ? [...metadata.requireIds] : [];
-    if (Array.isArray(metadata?.requireIds)) {
-        metadata.requireIds = metadata.requireIds.map((sourceId) => {
+    const skeletonProps = getTransferSkeletonProps(resource);
+    const sourceRequireIds = Array.isArray(skeletonProps?.requireIds) ? [...skeletonProps.requireIds] : [];
+    if (Array.isArray(skeletonProps?.requireIds)) {
+        skeletonProps.requireIds = skeletonProps.requireIds.map((sourceId) => {
             if (typeof sourceId !== "string" || !sourceId) return sourceId;
             const targetId = targetIds.get(sourceId);
             if (!targetId) throw transferError("fairy_package_dependency_not_found", "Imported skeleton dependency is unmapped.");
             return targetId;
         });
     }
-    if (Array.isArray(metadata?.atlasNames)) {
-        metadata.atlasNames = rewriteSkeletonAtlasNames(
-            metadata.atlasNames,
+    if (Array.isArray(skeletonProps?.atlasNames)) {
+        skeletonProps.atlasNames = rewriteSkeletonAtlasNames(
+            skeletonProps.atlasNames,
             sourceRequireIds,
             { packageId: incomingPackageId, packageName: String(incomingPackage.name || incomingPackageId), pkg: incomingPackage, resource: sourceResource },
             new Map([...targetBySourceId].map(([resourceId, target]) => [`${incomingPackageId}\0${resourceId}`, target])),
@@ -1920,6 +1920,26 @@ function normalizeArchiveFiles(files: BrowserWorkspaceFile[]): BrowserWorkspaceF
         normalized.push({ path, data: new Uint8Array(file.data) });
     }
     return normalized.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+function getTransferFontProps(resource: Record<string, unknown>): Record<string, unknown> | null {
+    if (resource.font && typeof resource.font === "object") {
+        return resource.font as Record<string, unknown>;
+    }
+    if (resource.metadata && typeof resource.metadata === "object") {
+        return resource.metadata as Record<string, unknown>;
+    }
+    return null;
+}
+
+function getTransferSkeletonProps(resource: Record<string, unknown>): Record<string, unknown> | null {
+    if (resource.skeleton && typeof resource.skeleton === "object") {
+        return resource.skeleton as Record<string, unknown>;
+    }
+    if (resource.metadata && typeof resource.metadata === "object") {
+        return resource.metadata as Record<string, unknown>;
+    }
+    return null;
 }
 
 function assertHydratedResources(packageValue: unknown): void {

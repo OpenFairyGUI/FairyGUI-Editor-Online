@@ -18,7 +18,7 @@ const versions = Object.fromEntries(["core", "functions", "backend", "cli"].map(
     JSON.parse(readFileSync(path.join(moduleRoot, name, "package.json"), "utf8")).version,
 ]));
 for (const [name, version] of Object.entries(versions)) {
-    assert.equal(version, "0.12.0", `${name} must use OpenFairyGUI 0.12.0`);
+    assert.equal(version, "0.14.0", `${name} must use OpenFairyGUI 0.14.0`);
 }
 const editorShellSource = [
     readFileSync("src/editor/EditorShell.ts", "utf8"),

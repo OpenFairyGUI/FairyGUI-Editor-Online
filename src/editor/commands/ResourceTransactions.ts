@@ -9,6 +9,7 @@ import type {
     MovieClipResourcePropsUpdate,
     SetResourceFavoriteOperation,
     SetResourceFolderFavoriteOperation,
+    SkeletonResourcePropsUpdate,
 } from "../model/EditorCommand";
 import type { HighRiskTransactionPreparation, BinaryFileInput } from "./AuthoringTransactionTypes";
 import {
@@ -871,16 +872,20 @@ export function readFontResourceProps(resource: UamResourceLike): {
     samplePointSize: number;
     isExternalFont: boolean;
 } {
-    const metadata = (resource.metadata && typeof resource.metadata === "object"
-        ? resource.metadata
-        : {}) as Record<string, unknown>;
-    const rawRenderMode = String(metadata.renderMode || "");
+    const fontProps = (
+        resource.font && typeof resource.font === "object"
+            ? resource.font
+            : resource.metadata && typeof resource.metadata === "object"
+                ? resource.metadata
+                : {}
+    ) as Record<string, unknown>;
+    const rawRenderMode = String(fontProps.renderMode || "");
     const renderMode: FontResourceRenderMode = FONT_RESOURCE_RENDER_MODES.includes(rawRenderMode as FontResourceRenderMode)
         ? rawRenderMode as FontResourceRenderMode
         : "";
-    const rawSampleSize = Number(metadata.samplePointSize ?? 0);
+    const rawSampleSize = Number(fontProps.samplePointSize ?? 0);
     return {
-        textureId: String(metadata.textureId || ""),
+        textureId: String(fontProps.textureId || ""),
         renderMode,
         samplePointSize: Number.isInteger(rawSampleSize) && rawSampleSize >= 0 ? rawSampleSize : 0,
         isExternalFont: isExternalFontResource(resource),
@@ -993,6 +998,217 @@ export function prepareSetFontResourceProps(
     };
 }
 
+export function isSkeletonResourceKind(kind: unknown): kind is "spine" | "dragonBones" {
+    return kind === "spine" || kind === "dragonBones";
+}
+
+export function readSkeletonResourceProps(resource: UamResourceLike): {
+    kind: "spine" | "dragonBones";
+    width: number;
+    height: number;
+    anchorX: number;
+    anchorY: number;
+    requireIds: string[];
+    atlasNames: string[];
+} {
+    const skeletonProps = (
+        resource.skeleton && typeof resource.skeleton === "object"
+            ? resource.skeleton
+            : resource.metadata && typeof resource.metadata === "object"
+                ? resource.metadata
+                : {}
+    ) as Record<string, unknown>;
+    const rawWidth = Number(resource.dimensions?.width ?? 0);
+    const rawHeight = Number(resource.dimensions?.height ?? 0);
+    const rawAnchorX = Number(skeletonProps.anchorX ?? 0);
+    const rawAnchorY = Number(skeletonProps.anchorY ?? 0);
+    const rawRequireIds = Array.isArray(skeletonProps.requireIds) ? skeletonProps.requireIds : [];
+    const rawAtlasNames = Array.isArray(skeletonProps.atlasNames) ? skeletonProps.atlasNames : [];
+    return {
+        kind: resource.kind === "dragonBones" ? "dragonBones" : "spine",
+        width: Number.isFinite(rawWidth) && rawWidth >= 0 ? rawWidth : 0,
+        height: Number.isFinite(rawHeight) && rawHeight >= 0 ? rawHeight : 0,
+        anchorX: Number.isFinite(rawAnchorX) ? rawAnchorX : 0,
+        anchorY: Number.isFinite(rawAnchorY) ? rawAnchorY : 0,
+        requireIds: rawRequireIds.map((id) => String(id || "").trim()).filter(Boolean),
+        atlasNames: rawAtlasNames.map((name) => String(name || "").trim()).filter(Boolean),
+    };
+}
+
+export function prepareSetSkeletonResourceProps(
+    projectValue: unknown,
+    selector: EditorResourceSelector,
+    props: SkeletonResourcePropsUpdate,
+): HighRiskTransactionPreparation {
+    const pkg = findPackage(projectValue, selector.packageId);
+    const resource = findResource(projectValue, selector);
+    if (!pkg || !resource || !isSkeletonResourceKind(resource.kind)) {
+        return {
+            ok: false,
+            code: "skeleton_resource_not_found",
+            message: "The selected resource is not a Spine or DragonBones skeleton.",
+        };
+    }
+    const keys = Object.keys(props).filter((key) => props[key as keyof SkeletonResourcePropsUpdate] !== undefined);
+    if (keys.length === 0) {
+        return {
+            ok: false,
+            code: "invalid_skeleton_properties",
+            message: "Specify at least one skeleton property to update.",
+        };
+    }
+    const current = readSkeletonResourceProps(resource);
+    const forwardProps: SkeletonResourcePropsUpdate = {};
+    const inverseProps: SkeletonResourcePropsUpdate = {};
+
+    if (props.dimensions !== undefined) {
+        const width = Number(props.dimensions.width);
+        const height = Number(props.dimensions.height);
+        if (!Number.isFinite(width) || width < 0 || !Number.isFinite(height) || height < 0) {
+            return {
+                ok: false,
+                code: "invalid_skeleton_properties",
+                message: "Skeleton dimensions must be finite non-negative numbers.",
+            };
+        }
+        if (width !== current.width || height !== current.height) {
+            forwardProps.dimensions = { width, height };
+            inverseProps.dimensions = { width: current.width, height: current.height };
+        }
+    }
+
+    if (props.anchorX !== undefined) {
+        if (typeof props.anchorX !== "number" || !Number.isFinite(props.anchorX)) {
+            return {
+                ok: false,
+                code: "invalid_skeleton_properties",
+                message: "Skeleton anchorX must be a finite number.",
+            };
+        }
+        if (props.anchorX !== current.anchorX) {
+            forwardProps.anchorX = props.anchorX;
+            inverseProps.anchorX = current.anchorX;
+        }
+    }
+
+    if (props.anchorY !== undefined) {
+        if (typeof props.anchorY !== "number" || !Number.isFinite(props.anchorY)) {
+            return {
+                ok: false,
+                code: "invalid_skeleton_properties",
+                message: "Skeleton anchorY must be a finite number.",
+            };
+        }
+        if (props.anchorY !== current.anchorY) {
+            forwardProps.anchorY = props.anchorY;
+            inverseProps.anchorY = current.anchorY;
+        }
+    }
+
+    if (props.requireIds !== undefined) {
+        if (!Array.isArray(props.requireIds)) {
+            return {
+                ok: false,
+                code: "invalid_skeleton_properties",
+                message: "Skeleton requireIds must be an array of resource IDs.",
+            };
+        }
+        const normalizedRequireIds: string[] = [];
+        const seen = new Set<string>();
+        for (const rawId of props.requireIds) {
+            const id = String(rawId || "").trim();
+            if (!id) {
+                return {
+                    ok: false,
+                    code: "invalid_skeleton_properties",
+                    message: "Skeleton requireIds entries must be non-empty resource IDs.",
+                };
+            }
+            if (id === selector.resourceId) {
+                return {
+                    ok: false,
+                    code: "invalid_skeleton_properties",
+                    message: "Skeleton cannot require itself.",
+                };
+            }
+            if (seen.has(id)) {
+                return {
+                    ok: false,
+                    code: "invalid_skeleton_properties",
+                    message: `Duplicate skeleton dependency resource ID "${id}".`,
+                };
+            }
+            const exists = (pkg.resources || []).some((candidate) => candidate.id === id);
+            if (!exists) {
+                return {
+                    ok: false,
+                    code: "skeleton_dependency_not_found",
+                    message: `Skeleton dependency resource "${id}" was not found in package "${selector.packageId}".`,
+                };
+            }
+            seen.add(id);
+            normalizedRequireIds.push(id);
+        }
+        if (JSON.stringify(normalizedRequireIds) !== JSON.stringify(current.requireIds)) {
+            forwardProps.requireIds = normalizedRequireIds;
+            inverseProps.requireIds = [...current.requireIds];
+        }
+    }
+
+    if (props.atlasNames !== undefined) {
+        if (!Array.isArray(props.atlasNames)) {
+            return {
+                ok: false,
+                code: "invalid_skeleton_properties",
+                message: "Skeleton atlasNames must be an array of strings.",
+            };
+        }
+        const normalizedAtlasNames: string[] = [];
+        for (const rawName of props.atlasNames) {
+            const name = String(rawName || "").trim();
+            if (!name || /[\\/]/.test(name)) {
+                return {
+                    ok: false,
+                    code: "invalid_skeleton_properties",
+                    message: `Invalid skeleton atlas name "${rawName}".`,
+                };
+            }
+            normalizedAtlasNames.push(name);
+        }
+        if (JSON.stringify(normalizedAtlasNames) !== JSON.stringify(current.atlasNames)) {
+            forwardProps.atlasNames = normalizedAtlasNames;
+            inverseProps.atlasNames = [...current.atlasNames];
+        }
+    }
+
+    if (Object.keys(forwardProps).length === 0) {
+        return {
+            ok: false,
+            code: "skeleton_properties_unchanged",
+            message: "Skeleton properties are unchanged.",
+        };
+    }
+
+    return {
+        ok: true,
+        transaction: {
+            summary: `Update skeleton properties for ${resource.name || resource.id || selector.resourceId}`,
+            operation: {
+                opId: createOpId("set-skeleton-resource-props"),
+                kind: "setSkeletonResourceProps",
+                selector,
+                props: forwardProps,
+            },
+            inverseOperation: {
+                opId: createOpId("set-skeleton-resource-props-undo"),
+                kind: "setSkeletonResourceProps",
+                selector,
+                props: inverseProps,
+            },
+        },
+    };
+}
+
 export function prepareImportBitmapFontResources(
     projectValue: unknown,
     selector: { packageId: string },
@@ -1059,7 +1275,7 @@ export function prepareImportBitmapFontResources(
         branch: "",
         branchItemIds: [],
         fileName: fontIdentity.fileName,
-        metadata: {
+        font: {
             textureId: imageResource.id,
             renderMode: "",
             samplePointSize: 0,
@@ -1477,7 +1693,7 @@ export function prepareRemoveResources(
 
     for (const entry of selection.entries) {
         if (entry.resource.kind !== "font") continue;
-        const textureId = String((entry.resource.metadata as { textureId?: unknown } | null | undefined)?.textureId || "");
+        const textureId = getFontTextureId(entry.resource);
         if (!textureId) continue;
         const textureSelector = { packageId: selection.packageId, resourceId: textureId };
         const textureKey = resourceSelectionKey(selection.packageId, textureId);
@@ -1600,6 +1816,17 @@ export function prepareReplaceAssetBytes(
             },
         },
     };
+}
+
+function getFontTextureId(resource: UamResourceLike): string {
+    const fontProps = (
+        resource.font && typeof resource.font === "object"
+            ? resource.font
+            : resource.metadata && typeof resource.metadata === "object"
+                ? resource.metadata
+                : null
+    ) as { textureId?: unknown } | null;
+    return String(fontProps?.textureId || "");
 }
 
 function isEditorCreatedAsset(resource: UamResourceLike): boolean {
@@ -1738,10 +1965,9 @@ function collectIncomingResourceReferences(
         const ownerPackageId = String(pkg.id || "");
         for (const resource of pkg.resources || []) {
             if (ownerPackageId === selector.packageId && resource.id === ignoredResourceId) continue;
-            const metadata = resource.metadata as { textureId?: unknown } | null | undefined;
             const textureCount = (
                 ownerPackageId === selector.packageId
-                && metadata?.textureId === selector.resourceId
+                && getFontTextureId(resource) === selector.resourceId
             ) ? 1 : 0;
             const count = textureCount
                 + countResourceReferences(resource.component, ownerPackageId, selector);
@@ -1764,7 +1990,7 @@ export function queryProjectResourceReferences(
             .sort((left, right) => left.label.localeCompare(right.label));
     }
 
-    const sourceMetadata = sourceResource.metadata as { textureId?: unknown } | null | undefined;
+    const sourceTextureId = getFontTextureId(sourceResource);
     const results: ProjectResourceReference[] = [];
     // ponytail: quadratic scan is fine for current project sizes; build a reference index if it becomes measurable.
     for (const pkg of project.packages || []) {
@@ -1774,7 +2000,7 @@ export function queryProjectResourceReferences(
             if (!candidate.resourceId) continue;
             const textureCount = (
                 packageId === selector.packageId
-                && sourceMetadata?.textureId === candidate.resourceId
+                && sourceTextureId === candidate.resourceId
             ) ? 1 : 0;
             const count = textureCount
                 + countResourceReferences(sourceResource.component, selector.packageId, candidate);
@@ -1813,8 +2039,7 @@ export function prepareRemoveAssetResource(
         };
     }
 
-    const metadata = resource.metadata as { textureId?: unknown } | null | undefined;
-    const textureId = resource.kind === "font" ? String(metadata?.textureId || "") : "";
+    const textureId = resource.kind === "font" ? getFontTextureId(resource) : "";
     const textureSelector = { packageId: selector.packageId, resourceId: textureId };
     const texture = textureId ? findResource(projectValue, textureSelector) : null;
     const removeTexture = Boolean(

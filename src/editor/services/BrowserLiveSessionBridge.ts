@@ -2,6 +2,7 @@ import type {
     EditorCommandDiagnostic,
     EditorCommandOperation,
     EditorResourceSelector,
+    EditorTransactionNoopPolicy,
 } from "../model/EditorCommand";
 import type { InboundResourceReferencesSnapshot } from "../commands/ResourceRetargetTransactions";
 import type { BrowserPluginComponentExtensionDefinition } from "../runtime/BrowserPluginHost";
@@ -14,12 +15,16 @@ import type {
     BrowserWorkspaceExport,
 } from "../model/BrowserWorkspace";
 import type {
+    BrowserLiveComponentPreviewData,
+    BrowserLiveComponentPreviewResult,
     BrowserLiveSessionBaseline,
     BrowserLiveProjectSource,
     BrowserLiveSessionRuntime,
     BrowserLiveSessionState,
     BrowserLiveTransactionResult,
     BrowserWorkspaceRestoreStatus,
+    UamCraftDiagnostic,
+    UamCraftRule,
     UamFidelityReport,
 } from "../model/BrowserLiveSession";
 import type { EditorProjectSnapshot } from "../model/ProjectSnapshot";
@@ -53,13 +58,44 @@ interface BrowserBackendModule {
     applyUamTransaction?: (
         project: unknown,
         operations: EditorCommandOperation[],
-        options?: { componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[] },
+        options?: {
+            componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+            noopPolicy?: EditorTransactionNoopPolicy;
+        },
     ) => unknown;
     applyUamTransactionAsync?: (
         project: unknown,
         operations: EditorCommandOperation[],
-        options?: { componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[] },
+        options?: {
+            componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+            noopPolicy?: EditorTransactionNoopPolicy;
+        },
     ) => Promise<unknown>;
+    compileBackendSessionComponentPreview?: (
+        runtime: BrowserBackendRuntime,
+        input: {
+            sessionId: string;
+            expectedRevision?: number;
+            allowDirty?: boolean;
+            selector: { packageId: string; componentResourceId: string };
+            branch?: string;
+            compressed?: boolean;
+            forceExportTarget?: boolean;
+            includeGlobalCommonResources?: boolean;
+        },
+    ) => Promise<{
+        ok: boolean;
+        data?: BrowserLiveComponentPreviewData;
+        error?: { code?: string; message?: string };
+    }>;
+    lintUamProject?: (
+        project: unknown,
+        options?: {
+            rules?: readonly UamCraftRule[];
+            includeHeuristics?: boolean;
+        },
+    ) => UamCraftDiagnostic[];
+    UAM_CRAFT_RULES?: readonly UamCraftRule[];
     createComponentExtensionRegistry?: (
         definitions: readonly BrowserPluginComponentExtensionDefinition[],
     ) => unknown;
@@ -107,6 +143,8 @@ interface BrowserBackendModule {
         files: Array<{ path: string; size: number }>;
         diagnostics: Array<{ level: string; message: string }>;
     }>;
+    parseProjectManifest?: (input: string | unknown) => unknown;
+    validateProjectManifest?: (input: unknown) => Array<{ path: string; code: string; message: string }>;
     BACKEND_CONTRACT_VERSION: string;
     BACKEND_CAPABILITY_SCHEMA_VERSION: number;
 }
@@ -127,6 +165,7 @@ interface BrowserBackendRuntime {
         sessionId: string;
         expectedRevision: number;
         operations: EditorCommandOperation[];
+        noopPolicy?: EditorTransactionNoopPolicy;
     }): Promise<BrowserBackendApplyTransactionResult>;
     saveSession(input: {
         sessionId: string;
@@ -500,6 +539,91 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             ProjectReader: backend.ProjectReader,
             liftDocumentToUamProject: backend.liftDocumentToUamProject,
         };
+    }
+
+    getProjectManifestParser(): ((input: string | unknown) => unknown) | null {
+        const parse = this.backendModule?.parseProjectManifest;
+        return typeof parse === "function" ? parse : null;
+    }
+
+    lintWorkingProject(options?: {
+        rules?: readonly UamCraftRule[];
+        includeHeuristics?: boolean;
+    }): UamCraftDiagnostic[] | null {
+        const lint = this.backendModule?.lintUamProject;
+        if (typeof lint !== "function" || !this.workingProject) return null;
+        try {
+            return cloneJson(lint(this.workingProject, options));
+        } catch (error) {
+            console.warn("[Editor Session] lintUamProject failed", error);
+            return null;
+        }
+    }
+
+    async compileComponentPreview(
+        selector: { packageId: string; componentResourceId: string },
+        options?: { branch?: string; allowDirty?: boolean },
+    ): Promise<BrowserLiveComponentPreviewResult> {
+        try {
+            return await this.runLifecycleOperation((token) =>
+                this.compileComponentPreviewInternal(token, selector, options),
+            );
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return {
+                    ok: false,
+                    code: "live_session_reset",
+                    message: error.message,
+                };
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                ok: false,
+                code: "preview_compile_failed",
+                message,
+            };
+        }
+    }
+
+    private async compileComponentPreviewInternal(
+        token: BrowserLiveSessionLifecycleToken,
+        selector: { packageId: string; componentResourceId: string },
+        options?: { branch?: string; allowDirty?: boolean },
+    ): Promise<BrowserLiveComponentPreviewResult> {
+        if (!this.runtime || !this.sessionId || this.status !== "connected") {
+            return {
+                ok: false,
+                code: "live_session_not_connected",
+                message: "实时预览编译需要已连接的浏览器编辑会话。",
+            };
+        }
+        const compiler = this.backendModule?.compileBackendSessionComponentPreview;
+        if (typeof compiler !== "function") {
+            return {
+                ok: false,
+                code: "preview_compile_unavailable",
+                message: "当前运行时包不支持单组件即时预览编译。",
+            };
+        }
+        const compiled = await compiler(this.runtime, {
+            sessionId: this.sessionId,
+            expectedRevision: this.revision,
+            allowDirty: options?.allowDirty ?? true,
+            selector,
+            ...(options?.branch ? { branch: options.branch } : {}),
+            compressed: false,
+            forceExportTarget: true,
+            includeGlobalCommonResources: true,
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!compiled.ok || !compiled.data) {
+            return {
+                ok: false,
+                code: compiled.error?.code || "preview_compile_failed",
+                message: compiled.error?.message || "单组件即时预览编译失败。",
+            };
+        }
+        return { ok: true, data: compiled.data };
     }
 
     async publishRuntimeBundle(
@@ -1148,10 +1272,11 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         operations: EditorCommandOperation[],
         expectedRevision: number,
         inverseOperations?: EditorCommandOperation[],
+        options?: { noopPolicy?: EditorTransactionNoopPolicy },
     ): Promise<BrowserLiveTransactionResult> {
         try {
             return await this.runLifecycleOperation((token) =>
-                this.applyTransactionInternal(token, operations, expectedRevision, inverseOperations));
+                this.applyTransactionInternal(token, operations, expectedRevision, inverseOperations, options));
         } catch (error) {
             if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
                 return this.createInterruptedTransactionResult(error);
@@ -1165,6 +1290,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         operations: EditorCommandOperation[],
         expectedRevision: number,
         inverseOperations?: EditorCommandOperation[],
+        options?: { noopPolicy?: EditorTransactionNoopPolicy },
     ): Promise<BrowserLiveTransactionResult> {
         const runtime = token.runtime;
         const sessionId = token.sessionId;
@@ -1205,8 +1331,17 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             try {
                 const workingProject = cloneJson(this.workingProject);
                 const projectedOperations = cloneJson(runtimeOperations);
-                const txOptions = this.getComponentExtensionsOption();
-                const hasTxOptions = Boolean(txOptions.componentExtensions?.length);
+                const baseTxOptions = this.getComponentExtensionsOption();
+                const txOptions: {
+                    componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+                    noopPolicy?: EditorTransactionNoopPolicy;
+                } = {
+                    ...(baseTxOptions.componentExtensions?.length
+                        ? { componentExtensions: baseTxOptions.componentExtensions }
+                        : {}),
+                    ...(options?.noopPolicy ? { noopPolicy: options.noopPolicy } : {}),
+                };
+                const hasTxOptions = Boolean(txOptions.componentExtensions?.length || txOptions.noopPolicy);
                 projectedProject = needsAsyncProjection
                     ? await this.backendModule?.applyUamTransactionAsync?.(
                         workingProject,
@@ -1270,24 +1405,29 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             sessionId,
             expectedRevision,
             operations: runtimeOperations,
+            ...(options?.noopPolicy ? { noopPolicy: options.noopPolicy } : {}),
         });
         this.assertLifecycleCurrent(token, true);
 
         if (result.ok && result.data) {
+            const isNoop = options?.noopPolicy === "ignore" && result.data.revision === expectedRevision;
             this.revision = result.data.revision;
             this.dirty = result.data.dirty;
-            if (projectedProject) {
+            if (!isNoop && projectedProject) {
                 this.setWorkingProject(projectedProject, this.projectSource === "browser_workspace" ? "BrowserWorkspace" : "UamBaseline");
                 this.lastSaveTarget = createTransactionSaveTarget(projectedProject, runtimeOperations);
             }
             return {
                 ok: true,
+                ...(isNoop ? { noop: true } : {}),
                 revision: result.data.revision,
                 dirty: result.data.dirty,
                 diagnostics: [
-                    ...this.createDiagnostics("info", needsUamSnapshot
-                        ? "AUTHORING_TRANSACTION_APPLIED"
-                        : "LIVE_TRANSACTION_APPLIED"),
+                    ...this.createDiagnostics("info", isNoop
+                        ? "LIVE_TRANSACTION_NOOP"
+                        : needsUamSnapshot
+                            ? "AUTHORING_TRANSACTION_APPLIED"
+                            : "LIVE_TRANSACTION_APPLIED"),
                 ],
                 raw: result,
             };

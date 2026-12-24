@@ -334,7 +334,9 @@ export class BrowserSaveCoordinator {
         const storageState = await this.restoreWorkspaceBinding();
         const mode: BrowserWorkspaceLifecycleMode = imported.source === "zip"
             ? "workspace_import_zip"
-            : "workspace_import_directory";
+            : imported.source === "url"
+                ? "workspace_import_url"
+                : "workspace_import_directory";
         if (!storageState.available) {
             return this.createFailedLifecycleResult(
                 mode,

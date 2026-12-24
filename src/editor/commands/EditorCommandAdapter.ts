@@ -8,6 +8,7 @@ import type {
     EditorCommandResult,
     EditorCommandSessionState,
     EditorHighRiskTransaction,
+    EditorTransactionNoopPolicy,
     SetDisplayNodePropsOperation,
     SetDisplayNodePropsCommand,
 } from "../model/EditorCommand";
@@ -258,7 +259,10 @@ export class EditorCommandAdapter {
         return this.recordResult(result);
     }
 
-    async applySetDisplayNodePropsWithRuntime(command: SetDisplayNodePropsCommand): Promise<EditorCommandResult> {
+    async applySetDisplayNodePropsWithRuntime(
+        command: SetDisplayNodePropsCommand,
+        options?: { noopPolicy?: EditorTransactionNoopPolicy },
+    ): Promise<EditorCommandResult> {
         const liveRuntime = this.getConnectedLiveRuntime();
         if (!liveRuntime) {
             if (this.liveSessionRuntime) {
@@ -302,7 +306,8 @@ export class EditorCommandAdapter {
 
         const before = snapshotDisplayNode(node);
         const operation = createSetDisplayNodePropsOperation(command, `live-set-display-node-props-${this.revision + 1}`);
-        const liveResult = await liveRuntime.applyTransaction([operation], this.revision);
+        const noopPolicy: EditorTransactionNoopPolicy = options?.noopPolicy ?? "ignore";
+        const liveResult = await liveRuntime.applyTransaction([operation], this.revision, undefined, { noopPolicy });
         if (!liveResult.ok) {
             const failed = liveResult as BrowserLiveTransactionFailed;
             return this.recordResult(
@@ -317,6 +322,30 @@ export class EditorCommandAdapter {
                     command,
                 ),
             );
+        }
+
+        if (liveResult.noop) {
+            this.revision = liveResult.revision;
+            return this.recordResult({
+                ok: true,
+                noop: true,
+                stage: "apply",
+                revision: this.revision,
+                dirty: this.isDirty(),
+                command,
+                operation,
+                before,
+                after: before,
+                diagnostics: [
+                    {
+                        severity: "info",
+                        code: "LIVE_COMMAND_NOOP",
+                        message:
+                            "OpenFairyGUI browser backend memory session ignored an unchanged setDisplayNodeProps transaction.",
+                    },
+                    ...liveResult.diagnostics,
+                ],
+            });
         }
 
         this.revision = liveResult.revision;
@@ -359,6 +388,7 @@ export class EditorCommandAdapter {
     async applySetDisplayNodePropsGroupWithRuntime(
         commands: SetDisplayNodePropsCommand[],
         summary: string,
+        options?: { noopPolicy?: EditorTransactionNoopPolicy },
     ): Promise<EditorCommandResult> {
         if (commands.length === 0) {
             return this.recordResult(
@@ -419,9 +449,10 @@ export class EditorCommandAdapter {
         const operations = prepared.map((item) => item.operation);
         const inverseOperations = prepared.map((item) => item.inverse).reverse();
         const liveRuntime = connectedLiveRuntime;
+        const noopPolicy: EditorTransactionNoopPolicy = options?.noopPolicy ?? "ignore";
         let diagnostics: EditorCommandDiagnostic[] = [];
         if (liveRuntime) {
-            const liveResult = await liveRuntime.applyTransaction(operations, this.revision);
+            const liveResult = await liveRuntime.applyTransaction(operations, this.revision, undefined, { noopPolicy });
             if (!liveResult.ok) {
                 const failed = liveResult as BrowserLiveTransactionFailed;
                 return this.recordResult(
@@ -431,6 +462,31 @@ export class EditorCommandAdapter {
                         field: failed.error.opKind,
                     }, failed.diagnostics),
                 );
+            }
+            if (liveResult.noop) {
+                const primary = prepared[prepared.length - 1];
+                const first = prepared[0];
+                this.revision = liveResult.revision;
+                return this.recordResult({
+                    ok: true,
+                    noop: true,
+                    stage: "apply",
+                    revision: this.revision,
+                    dirty: this.isDirty(),
+                    operation: primary.operation,
+                    operations,
+                    summary,
+                    before: first.before,
+                    after: first.before,
+                    diagnostics: [
+                        {
+                            severity: "info",
+                            code: "LIVE_COMMAND_NOOP",
+                            message: "OpenFairyGUI browser live session ignored an unchanged display-node command group.",
+                        },
+                        ...liveResult.diagnostics,
+                    ],
+                });
             }
             this.revision = liveResult.revision;
             diagnostics = liveResult.diagnostics;
@@ -476,6 +532,7 @@ export class EditorCommandAdapter {
 
     async applyHighRiskTransactionWithRuntime(
         transaction: EditorHighRiskTransaction,
+        options?: { noopPolicy?: EditorTransactionNoopPolicy },
     ): Promise<EditorCommandResult> {
         const liveRuntime = this.getConnectedLiveRuntime();
         if (!liveRuntime) {
@@ -489,10 +546,12 @@ export class EditorCommandAdapter {
         const byteReplacementInverse = operations.some((operation) => operation.kind === "replaceResourceBytes")
             ? inverseOperations
             : undefined;
+        const noopPolicy: EditorTransactionNoopPolicy = options?.noopPolicy ?? "ignore";
         const liveResult = await liveRuntime.applyTransaction(
             operations,
             this.revision,
             byteReplacementInverse,
+            { noopPolicy },
         );
         if (!liveResult.ok) {
             const failed = liveResult as BrowserLiveTransactionFailed;
@@ -507,6 +566,28 @@ export class EditorCommandAdapter {
                     failed.diagnostics,
                 ),
             );
+        }
+
+        if (liveResult.noop) {
+            this.revision = liveResult.revision;
+            return this.recordResult({
+                ok: true,
+                noop: true,
+                stage: "apply",
+                revision: this.revision,
+                dirty: this.isDirty(),
+                operation: transaction.operation,
+                operations,
+                summary: transaction.summary,
+                diagnostics: [
+                    {
+                        severity: "info",
+                        code: "LIVE_COMMAND_NOOP",
+                        message: "OpenFairyGUI browser live session ignored an unchanged authoring transaction.",
+                    },
+                    ...liveResult.diagnostics,
+                ],
+            });
         }
 
         this.revision = liveResult.revision;

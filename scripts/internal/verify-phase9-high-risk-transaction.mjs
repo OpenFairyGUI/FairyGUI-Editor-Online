@@ -438,6 +438,8 @@ function assetMatches(actual, expected) {
 		&& resourceFileName(actual) === resourceFileName(expected)
 		&& stableJson(actual.dimensions ?? null) === stableJson(expected.dimensions ?? null)
 		&& stableJson(actual.metadata ?? null) === stableJson(expected.metadata ?? null)
+		&& stableJson(actual.font ?? null) === stableJson(expected.font ?? null)
+		&& stableJson(actual.skeleton ?? null) === stableJson(expected.skeleton ?? null)
 		&& stableJson(actual.movieClip ?? null) === stableJson(expected.movieClip ?? null)
 		&& sameBytes(actual.sourceBytes, expected.sourceBytes);
 }
@@ -512,7 +514,7 @@ async function main() {
 
 	const sourceHashBefore = sha256File(sourceProjectPath);
 	const [
-		{ createDefaultUamPlainTextProperties, deriveMovieClipModelFromJta, liftDocumentToUamProject, parseJta },
+		{ createDefaultUamPlainTextProperties, deriveFontMetadataFromFnt, deriveMovieClipModelFromJta, liftDocumentToUamProject, parseJta },
 		{ validateTransactionSupport },
 		{ ProjectReader },
 		backend,
@@ -1749,6 +1751,12 @@ async function main() {
 		const copySelector = { packageId: assetEntry.pkg.id, resourceId: copy.id };
 		const replacedCopy = { ...cloneJson(copy), sourceBytes: new Uint8Array(replacementEntry.resource.sourceBytes) };
 		if (kind === 'image') replacedCopy.dimensions = cloneJson(replacementEntry.resource.dimensions);
+		if (kind === 'font') {
+			replacedCopy.font = {
+				...cloneJson(copy.font),
+				...(deriveFontMetadataFromFnt(replacedCopy.sourceBytes) ?? {}),
+			};
+		}
 		if (kind === 'movieClip') {
 			const replacementMovieClip = deriveMovieClipModelFromJta(replacedCopy.sourceBytes);
 			replacedCopy.dimensions = replacementMovieClip.dimensions;
@@ -2016,13 +2024,13 @@ async function main() {
 	);
 
 	const bitmapFontCandidate = candidates.assetsByKind.get('font').find(
-		(entry) => entry.resource.metadata?.textureId
+		(entry) => entry.resource.font?.textureId
 			&& entry.pkg.resources.some((resource) =>
-				resource.kind === 'image' && resource.id === entry.resource.metadata.textureId),
+				resource.kind === 'image' && resource.id === entry.resource.font.textureId),
 	);
 	assert(bitmapFontCandidate, 'No bitmap font with a package texture was found for import verification.');
 	const bitmapTextureCandidate = bitmapFontCandidate.pkg.resources.find(
-		(resource) => resource.kind === 'image' && resource.id === bitmapFontCandidate.resource.metadata.textureId,
+		(resource) => resource.kind === 'image' && resource.id === bitmapFontCandidate.resource.font.textureId,
 	);
 	assert(bitmapTextureCandidate?.sourceBytes, 'The bitmap font texture is not hydrated.');
 	const importedBitmapTexture = makeAssetCopy(
@@ -2049,8 +2057,9 @@ async function main() {
 		+ 'chars count=1\n'
 		+ 'char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=15\n',
 	);
-	importedBitmapFont.metadata = {
-		...cloneJson(importedBitmapFont.metadata),
+	importedBitmapFont.font = {
+		...cloneJson(importedBitmapFont.font),
+		...(deriveFontMetadataFromFnt(importedBitmapFont.sourceBytes) ?? {}),
 		textureId: importedBitmapTexture.id,
 	};
 	const bitmapTextureSelector = {

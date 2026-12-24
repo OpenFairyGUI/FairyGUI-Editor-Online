@@ -1,4 +1,8 @@
-import type { EditorCommandDiagnostic, EditorCommandOperation } from "./EditorCommand";
+import type {
+    EditorCommandDiagnostic,
+    EditorCommandOperation,
+    EditorTransactionNoopPolicy,
+} from "./EditorCommand";
 import type { EditorProjectSnapshot } from "./ProjectSnapshot";
 
 export type BrowserLiveSessionStatus = "idle" | "loading" | "connected" | "failed";
@@ -82,6 +86,61 @@ export interface BrowserLiveSessionState {
     error?: string;
 }
 
+export type UamCraftRule =
+    | "css-stretch-trap"
+    | "relation-cycle"
+    | "button-scale-pivot-zero"
+    | "scaled-node-pivot-zero";
+
+export interface UamCraftDiagnostic {
+    severity: "info" | "warning" | "error";
+    code: string;
+    path: string;
+    message: string;
+    packageId?: string;
+    resourceId?: string;
+    nodeId?: string;
+}
+
+export interface CompiledPreviewPackageSnapshot {
+    packageId: string;
+    packageName: string;
+    publishName: string;
+    fileName: string;
+    fuiBytes: Uint8Array;
+    resources: Map<string, Uint8Array>;
+    includedResourceIds: string[];
+    dependencyPackageIds: string[];
+}
+
+export interface BrowserLiveComponentPreviewData {
+    sessionId: string;
+    revision: number;
+    dirty: boolean;
+    target: {
+        packageId: string;
+        packageName: string;
+        componentResourceId: string;
+        componentName: string;
+        uiUrl: string;
+    };
+    packages: CompiledPreviewPackageSnapshot[];
+    nodeMap: Array<{
+        packageId: string;
+        componentResourceId: string;
+        displayNodeId: string;
+        displayNodeName: string;
+        kind: string;
+        childIndex: number;
+    }>;
+    warnings: string[];
+    durationMs: number;
+}
+
+export type BrowserLiveComponentPreviewResult =
+    | { ok: true; data: BrowserLiveComponentPreviewData }
+    | { ok: false; code: string; message: string };
+
 export interface BrowserLiveSessionRuntime {
     getState(): BrowserLiveSessionState;
     getProjectSnapshot(): EditorProjectSnapshot | null;
@@ -90,6 +149,7 @@ export interface BrowserLiveSessionRuntime {
         operations: EditorCommandOperation[],
         expectedRevision: number,
         inverseOperations?: EditorCommandOperation[],
+        options?: { noopPolicy?: EditorTransactionNoopPolicy },
     ): Promise<BrowserLiveTransactionResult>;
 }
 
@@ -99,6 +159,7 @@ export type BrowserLiveTransactionResult =
 
 export interface BrowserLiveTransactionOk {
     ok: true;
+    noop?: boolean;
     revision: number;
     dirty: boolean;
     diagnostics: EditorCommandDiagnostic[];

@@ -56,7 +56,7 @@ export function verifySaveTarget(
 }
 
 interface TransactionTargetState {
-    entity: "projectSettings" | "packageSettings" | "branches" | "package" | "component" | "resource" | "resourceFolder" | "resourceBytes" | "imageResource" | "movieClipResource" | "fontResource" | "resourceReferences" | "displayNode" | "controller" | "transition" | "gear";
+    entity: "projectSettings" | "packageSettings" | "branches" | "package" | "component" | "resource" | "resourceFolder" | "resourceBytes" | "imageResource" | "movieClipResource" | "fontResource" | "skeletonResource" | "resourceReferences" | "displayNode" | "controller" | "transition" | "gear";
     exists: boolean;
     value?: unknown;
 }
@@ -334,14 +334,41 @@ function getTransactionTargetState(
         }
         case "setFontResourceProps": {
             const resource = findResource(project, operation.selector);
-            const metadata = resource?.metadata as Record<string, unknown> | undefined;
+            const fontProps = (
+                (resource?.font && typeof resource.font === "object" ? resource.font : resource?.metadata)
+            ) as Record<string, unknown> | undefined;
             return {
                 entity: "fontResource",
                 exists: Boolean(resource),
                 value: resource ? {
-                    textureId: String(metadata?.textureId || ""),
-                    renderMode: String(metadata?.renderMode || ""),
-                    samplePointSize: Number(metadata?.samplePointSize || 0),
+                    textureId: String(fontProps?.textureId || ""),
+                    renderMode: String(fontProps?.renderMode || ""),
+                    samplePointSize: Number(fontProps?.samplePointSize || 0),
+                } : undefined,
+            };
+        }
+        case "setSkeletonResourceProps": {
+            const resource = findResource(project, operation.selector);
+            const skeletonProps = (
+                (resource?.skeleton && typeof resource.skeleton === "object" ? resource.skeleton : resource?.metadata)
+            ) as Record<string, unknown> | undefined;
+            const dimensions = resource?.dimensions as { width?: unknown; height?: unknown } | undefined;
+            return {
+                entity: "skeletonResource",
+                exists: Boolean(resource),
+                value: resource ? {
+                    dimensions: {
+                        width: Number(dimensions?.width || 0),
+                        height: Number(dimensions?.height || 0),
+                    },
+                    anchorX: Number(skeletonProps?.anchorX || 0),
+                    anchorY: Number(skeletonProps?.anchorY || 0),
+                    requireIds: Array.isArray(skeletonProps?.requireIds)
+                        ? skeletonProps.requireIds.map((id) => String(id || ""))
+                        : [],
+                    atlasNames: Array.isArray(skeletonProps?.atlasNames)
+                        ? skeletonProps.atlasNames.map((name) => String(name || ""))
+                        : [],
                 } : undefined,
             };
         }
@@ -471,6 +498,8 @@ function summarizeResource(resource: Record<string, unknown>): unknown {
         branchItemIds: Array.isArray(resource.branchItemIds) ? [...resource.branchItemIds] : [],
         dimensions: resource.dimensions || null,
         metadata: resource.metadata || null,
+        font: resource.font || null,
+        skeleton: resource.skeleton || null,
         image: resource.image || null,
         movieClip: resource.movieClip || null,
     };
@@ -594,20 +623,25 @@ function summarizeResourceReferenceTargets(
             const resId = String(resource.id || "");
             const basePath = `pkg:${pkgId}.res:${resId}`;
             if (resource.kind === "font") {
-                const metadata = resource.metadata as { textureId?: unknown } | undefined;
-                const matched = matchTargetSelector(pkgId, pkgId, metadata?.textureId);
-                if (matched) occurrences.push([`${basePath}.metadata.textureId`, matched]);
+                const fontProps = (
+                    (resource.font && typeof resource.font === "object" ? resource.font : resource.metadata)
+                ) as { textureId?: unknown } | undefined;
+                const matched = matchTargetSelector(pkgId, pkgId, fontProps?.textureId);
+                if (matched) occurrences.push([`${basePath}.font.textureId`, matched]);
             }
-            if (resource.kind === "skeleton") {
-                const metadata = resource.metadata as { require?: unknown } | undefined;
-                const requires = Array.isArray(metadata?.require)
-                    ? metadata.require
-                    : typeof metadata?.require === "string"
-                        ? metadata.require.split(",").filter(Boolean)
+            if (resource.kind === "spine" || resource.kind === "dragonBones" || resource.kind === "skeleton") {
+                const skeletonProps = (
+                    (resource.skeleton && typeof resource.skeleton === "object" ? resource.skeleton : resource.metadata)
+                ) as { requireIds?: unknown; require?: unknown } | undefined;
+                const rawRequires = skeletonProps?.requireIds ?? skeletonProps?.require;
+                const requires = Array.isArray(rawRequires)
+                    ? rawRequires
+                    : typeof rawRequires === "string"
+                        ? rawRequires.split(",").filter(Boolean)
                         : [];
                 for (const reqId of requires) {
                     const matched = matchTargetSelector(pkgId, pkgId, reqId);
-                    if (matched) occurrences.push([`${basePath}.metadata.require`, matched]);
+                    if (matched) occurrences.push([`${basePath}.skeleton.requireIds`, matched]);
                 }
             }
             if (resource.kind === "component" && resource.component && typeof resource.component === "object") {
@@ -792,6 +826,7 @@ function describeTransactionOperation(operation: EditorCommandOperation): string
         case "setImageResourceProps": return `image props ${operation.selector.resourceId}`;
         case "setMovieClipResourceProps": return `movieClip props ${operation.selector.resourceId}`;
         case "setFontResourceProps": return `font props ${operation.selector.resourceId}`;
+        case "setSkeletonResourceProps": return `skeleton props ${operation.selector.resourceId}`;
         case "retargetResourceReferences": return `retarget references ${operation.from.resourceId} -> ${operation.to.resourceId}`;
         case "replaceResourceBytes": return `resource bytes replace ${operation.selector.resourceId}`;
         case "removeResource": return `resource remove ${operation.selector.resourceId}`;

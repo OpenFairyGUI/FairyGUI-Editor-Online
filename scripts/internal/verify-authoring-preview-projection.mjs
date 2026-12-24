@@ -225,12 +225,18 @@ assert.equal(plan({
     props: { textureId: "img1" },
 }).runtimeStatus, "publish-required");
 assert.equal(plan({
+    opId: "skeleton-props",
+    kind: "setSkeletonResourceProps",
+    selector: { packageId: "package", resourceId: "skel1" },
+    props: { anchorX: 0.5, anchorY: 1 },
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
     opId: "retarget-refs",
     kind: "retargetResourceReferences",
     from: { packageId: "package", resourceId: "img1" },
     to: { packageId: "package", resourceId: "img2" },
 }).runtimeStatus, "publish-required");
-assert.equal(Object.keys(AUTHORING_PREVIEW_PROJECTION_MATRIX).length, 44);
+assert.equal(Object.keys(AUTHORING_PREVIEW_PROJECTION_MATRIX).length, 45);
 
 console.log(JSON.stringify({
     ok: true,

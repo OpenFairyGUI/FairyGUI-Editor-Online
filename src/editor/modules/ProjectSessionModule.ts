@@ -150,8 +150,8 @@ export class EditorProjectSession {
             preparation.transaction as EditorHighRiskTransaction,
         );
         this.currentLastResult = result;
-        const operations = result.operations || (result.operation ? [result.operation] : []);
-        const snapshot = result.ok ? this.liveSessionBridge.getProjectSnapshot() : null;
+        const operations = result.noop ? [] : (result.operations || (result.operation ? [result.operation] : []));
+        const snapshot = result.ok && !result.noop ? this.liveSessionBridge.getProjectSnapshot() : null;
         if (snapshot) this.syncSnapshot(snapshot, operations, notify);
         return {
             ok: result.ok,
@@ -248,8 +248,8 @@ export class EditorProjectSession {
 
     private syncCommandResult(result: EditorCommandResult, notify: boolean) {
         this.currentLastResult = result;
-        const operations = result.operations || (result.operation ? [result.operation] : []);
-        const snapshot = result.ok ? this.liveSessionBridge.getProjectSnapshot() : null;
+        const operations = result.noop ? [] : (result.operations || (result.operation ? [result.operation] : []));
+        const snapshot = result.ok && !result.noop ? this.liveSessionBridge.getProjectSnapshot() : null;
         if (snapshot) this.syncSnapshot(snapshot, operations, notify);
         return {
             kind: "result" as const,

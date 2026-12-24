@@ -605,6 +605,23 @@ export interface SetFontResourcePropsOperation {
     props: FontResourcePropsUpdate;
 }
 
+export interface SkeletonResourcePropsUpdate {
+    dimensions?: { width: number; height: number };
+    anchorX?: number;
+    anchorY?: number;
+    requireIds?: string[];
+    atlasNames?: string[];
+}
+
+export interface SetSkeletonResourcePropsOperation {
+    opId: string;
+    kind: "setSkeletonResourceProps";
+    selector: EditorResourceSelector;
+    props: SkeletonResourcePropsUpdate;
+}
+
+export type EditorTransactionNoopPolicy = "error" | "ignore";
+
 export interface RetargetResourceReferencesOperation {
     opId: string;
     kind: "retargetResourceReferences";
@@ -830,6 +847,7 @@ export type EditorCommandOperation =
     | SetImageResourcePropsOperation
     | SetMovieClipResourcePropsOperation
     | SetFontResourcePropsOperation
+    | SetSkeletonResourcePropsOperation
     | RetargetResourceReferencesOperation
     | ReplaceResourceBytesOperation
     | UpdateProjectSettingsOperation
@@ -918,6 +936,7 @@ export interface EditorCommandNodeState {
 
 export interface EditorCommandResult {
     ok: boolean;
+    noop?: boolean;
     stage: "apply" | "undo" | "redo" | "validate";
     revision: number;
     dirty: boolean;

@@ -451,7 +451,18 @@ const dependencyProject = {
             branch: "",
             branchItemIds: [],
             fileName: "source-font.fnt",
-            metadata: { textureId: "source-font-texture" },
+            font: {
+                textureId: "source-font-texture",
+                renderMode: "",
+                samplePointSize: 0,
+                ttf: false,
+                tint: false,
+                autoScale: false,
+                hasChannel: false,
+                fontSize: 0,
+                xAdvance: 0,
+                lineHeight: 0,
+            },
             sourceBytes: new Uint8Array([102, 111, 110, 116]),
         }, {
             kind: "image",
@@ -523,7 +534,7 @@ assert.deepEqual(copiedDependencies[1].sourceBytes, sourceMovieBytes);
 assert.deepEqual([...copiedDependencies[2].sourceBytes], [9, 10]);
 assert.deepEqual([...copiedDependencies[3].sourceBytes], [6, 7, 8]);
 assert.deepEqual([...copiedDependencies[4].sourceBytes], [102, 111, 110, 116]);
-assert.equal(copiedDependencies[4].metadata.textureId, copiedDependencies[3].id);
+assert.equal(copiedDependencies[4].font.textureId, copiedDependencies[3].id);
 assert.equal(movedComponentSnapshot.component.properties.sound, `ui://destination${copiedDependencies[2].id}`);
 assert.equal(movedComponentSnapshot.component.transitions[0].items[0].startValue[0], `ui://destination${copiedDependencies[2].id}`);
 assert.deepEqual(copiedComponents.map((resource) => resource.name), [
