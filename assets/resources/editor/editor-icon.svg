@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">FairyGUI Editor Online icon</title>
+  <desc id="desc">Dark studio canvas tile combining the OpenFairyGUI amber-gold folded wing and four-point star emblem with teal UI editor selection guides.</desc>
+  <defs>
+    <linearGradient id="bg-tile" x1="120" y1="88" x2="904" y2="940" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222a31" />
+      <stop offset="55%" stop-color="#171d22" />
+      <stop offset="100%" stop-color="#101418" />
+    </linearGradient>
+    <radialGradient id="teal-glow" cx="76%" cy="22%" r="58%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#0f766e" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0f766e" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="amber-glow" cx="46%" cy="62%" r="48%">
+      <stop offset="0%" stop-color="#ff9b24" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#ff9b24" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rim-stroke" x1="96" y1="96" x2="928" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.58" />
+      <stop offset="48%" stop-color="#2dd4bf" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#ff9b24" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="frame-stroke" x1="168" y1="168" x2="856" y2="856" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.88" />
+      <stop offset="55%" stop-color="#2dd4bf" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.85" />
+    </linearGradient>
+    <clipPath id="tile-clip">
+      <rect x="44" y="44" width="936" height="936" rx="220" />
+    </clipPath>
+  </defs>
+
+  <!-- Base rounded studio tile -->
+  <g clip-path="url(#tile-clip)">
+    <rect x="44" y="44" width="936" height="936" fill="url(#bg-tile)" />
+    <rect x="44" y="44" width="936" height="936" fill="url(#teal-glow)" />
+    <rect x="44" y="44" width="936" height="936" fill="url(#amber-glow)" />
+
+    <!-- Subtle authoring blueprint grid -->
+    <g stroke="#5eead4" stroke-opacity="0.09" stroke-width="4">
+      <line x1="256" y1="44" x2="256" y2="980" />
+      <line x1="512" y1="44" x2="512" y2="980" />
+      <line x1="768" y1="44" x2="768" y2="980" />
+      <line x1="44" y1="256" x2="980" y2="256" />
+      <line x1="44" y1="512" x2="980" y2="512" />
+      <line x1="44" y1="768" x2="980" y2="768" />
+    </g>
+  </g>
+
+  <!-- Tile rim highlight -->
+  <rect x="52" y="52" width="920" height="920" rx="212" fill="none" stroke="url(#rim-stroke)" stroke-width="16" />
+
+  <!-- UI Editor selection frame & precision corner handles -->
+  <g fill="none">
+    <rect x="172" y="172" width="680" height="680" rx="44" stroke="url(#frame-stroke)" stroke-width="14" stroke-dasharray="28 20" stroke-opacity="0.72" />
+    <!-- Top-left, top-right, bottom-left, bottom-right resize handles -->
+    <rect x="148" y="148" width="52" height="52" rx="14" fill="#171d22" stroke="#5eead4" stroke-width="14" />
+    <rect x="824" y="148" width="52" height="52" rx="14" fill="#171d22" stroke="#7dd3fc" stroke-width="14" />
+    <rect x="148" y="824" width="52" height="52" rx="14" fill="#171d22" stroke="#2dd4bf" stroke-width="14" />
+    <rect x="824" y="824" width="52" height="52" rx="14" fill="#171d22" stroke="#ffc127" stroke-width="14" />
+  </g>
+
+  <!-- OpenFairyGUI core emblem (folded UI panel + sweeping golden wing + 4-point star) -->
+  <g transform="translate(512 518) scale(0.84) translate(-512 -512)">
+    <path fill="#ff9b24" d="M215 320c-11 0-20 9-20 20v268c0 17 9 32 24 40l284 160V490c0-37-20-71-52-90L235 325c-6-3-13-5-20-5Z" />
+    <path fill="#e87d07" d="M330 420l122 75c31 19 51 53 51 90v180L345 676c-9-5-15-15-15-26V420Z" />
+    <path fill="#ffa41f" d="M195 608c0 17 9 32 24 40l284 160v-57L233 600c-17-10-38-3-38 8Z" />
+    <path fill="#ffc127" d="M523 804V550c0-57 31-111 81-141l247-148c0 114-44 221-123 300-57 57-133 104-205 135Z" />
+    <path fill="none" stroke="#e87d07" stroke-linecap="round" stroke-width="25" d="M541 673c72-31 140-73 194-126 52-51 88-112 105-180" />
+    <path fill="#ffb20e" d="M523 804V647c38-42 93-66 150-68l119 7c-63 91-163 160-269 218Z" />
+    <path fill="#f7be4b" d="M523 804V700c50-29 95-63 135-102-41 44-86 82-135 113Z" />
+    <path fill="#fff3d1" d="M513 223c9 81 17 89 98 98-81 9-89 17-98 98-9-81-17-89-98-98 81-9 89-17 98-98Z" />
+  </g>
+</svg>

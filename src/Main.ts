@@ -1,5 +1,10 @@
 import { createFairyGuiEditorWorkbench } from "./editor/product/FairyGuiEditorProduct";
 import {
+    dismissEditorSplash,
+    failEditorSplash,
+    updateEditorSplash,
+} from "./editor/runtime/EditorSplash";
+import {
     installRuntimeAssetUrlFormatter,
     withRuntimeAssetVersion,
 } from "./editor/services/RuntimeAssetUrls";
@@ -38,6 +43,7 @@ export class Main extends Laya.Script {
     private bootFairyGui(): void {
         if (!(window as any).fgui) {
             console.error("[FairyGUI Editor] FairyGUI runtime is not available. Check assets/fairygui/fairygui.js plugin settings.");
+            failEditorSplash("FairyGUI 运行时未加载，请检查静态资源后刷新重试。");
             return;
         }
 
@@ -47,11 +53,15 @@ export class Main extends Laya.Script {
 
         installRuntimeAssetUrlFormatter();
         this.configureFairyGui();
-        this.showRuntimeProbe("FairyGUI runtime ready. Loading Basic/Builder packages from assets/resources/ui.");
+        updateEditorSplash(55, "正在加载压缩解码器与编辑器壳 UI…");
         this.ensureRawInflate()
-            .then(() => this.tryLoadEditorPackages())
+            .then(() => {
+                updateEditorSplash(68, "正在加载 Basic / Builder 界面包…");
+                this.tryLoadEditorPackages();
+            })
             .catch((error) => {
                 console.error("[FairyGUI Editor] rawinflate.min.js is required for compressed FairyGUI descriptions.", error);
+                updateEditorSplash(68, "正在加载 Basic / Builder 界面包…");
                 this.tryLoadEditorPackages();
             });
     }
@@ -102,9 +112,11 @@ export class Main extends Laya.Script {
 
         if (!basicPackage || !builderPackage) {
             console.warn("[FairyGUI Editor] Editor packages were not loaded. Run npm run publish:editor-ui first.");
+            failEditorSplash("编辑器界面包 Basic / Builder 加载失败，请刷新重试。");
             return;
         }
 
+        updateEditorSplash(86, "正在挂载工作台与编辑器模块…");
         registerEditorUiExtensions();
         fgui.GRoot.inst.removeChildren(0, -1, true);
         const mainView = fgui.UIPackage.createObject("Builder", "MainView").asCom;
@@ -115,8 +127,11 @@ export class Main extends Laya.Script {
         this.editorWorkbench = workbench;
         void workbench.start().then(() => {
             if (this.editorWorkbench !== workbench) return;
+            void dismissEditorSplash();
         }).catch((error) => {
             console.error("[FairyGUI Editor] Editor workbench activation failed.", error);
+            const detail = error instanceof Error ? error.message : String(error);
+            failEditorSplash(`工作台启动失败：${detail}`);
             if (this.editorWorkbench === workbench) {
                 this.editorWorkbench = undefined;
                 void workbench.dispose().catch((disposeError) => {
@@ -124,42 +139,6 @@ export class Main extends Laya.Script {
                 });
             }
         });
-    }
-
-    private showRuntimeProbe(message: string): void {
-        const root = fgui.GRoot.inst;
-        root.removeChildren(0, -1, true);
-
-        const panel = new fgui.GComponent();
-        panel.name = "runtimeProbe";
-        panel.setSize(460, 108);
-        panel.setXY(16, 16);
-
-        const background = new fgui.GGraph();
-        background.setSize(460, 108);
-        background.drawRect(1, "#506070", "#202833", [6, 6, 6, 6]);
-        panel.addChild(background);
-
-        const title = new fgui.GTextField();
-        title.text = "FairyGUI Editor Online";
-        title.fontSize = 18;
-        title.color = "#ffffff";
-        title.singleLine = true;
-        title.setXY(16, 14);
-        title.setSize(420, 28);
-        panel.addChild(title);
-
-        const detail = new fgui.GTextField();
-        detail.text = message;
-        detail.fontSize = 12;
-        detail.color = "#b7c0cc";
-        detail.singleLine = false;
-        detail.autoSize = fgui.AutoSizeType.None;
-        detail.setXY(16, 50);
-        detail.setSize(420, 40);
-        panel.addChild(detail);
-
-        root.addChild(panel);
     }
 }
 

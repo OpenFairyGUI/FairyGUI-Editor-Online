@@ -17,9 +17,20 @@
 | 路径模式 | `Cache-Control` | 说明 |
 | --- | --- | --- |
 | `/`、`/index.html` | `no-cache` | 保证客户端始终通过 ETag 校验获取最新 chunk 与资产哈希清单 |
+| `/sw.js`、`/manifest.webmanifest` | `no-cache` | 保证 PWA Service Worker 与清单变更可及时被浏览器探测更新 |
 | `/assets/*`（Vite 带哈希 chunk） | `public, max-age=31536000, immutable` | 文件名含内容哈希 |
 | `/laya/*`、`/fairygui/*`、`/resources/*` | `public, max-age=31536000, immutable` | 所有运行时请求均由构建插件或 `Laya.URL.customFormat` 附加 `?v=<12位sha256>` |
 | `/resources/editor/runtime/image-validation-worker.js` | `! Cache-Control` + `no-cache` | 由 `openfairygui-backend-browser.js` 经相对路径加载、不携带 `?v=`，单独分离前置规则并关闭长缓存以防升级滞后 |
+| `/resources/editor/icons/*` | `! Cache-Control` + `public, max-age=86400` | 供 `manifest.webmanifest` 无查询串引用，避免图标更新被 1 年 immutable 锁死 |
+
+### PWA 离线缓存与安全更新机制
+
+生产构建由 `vite.config.ts` 的 `generate-pwa-service-worker` 插件零依赖生成 `vite-dist/sw.js`，配合 [assets/manifest.webmanifest](../assets/manifest.webmanifest)、多尺寸图标（可由 `node scripts/generate-pwa-icons.mjs` 从 `assets/resources/editor/editor-icon.svg` 重建）与 `src/editor/runtime/PwaManager.ts` 提供标准跨浏览器 PWA 安装与离线能力：
+
+- **分层缓存策略**：安装阶段仅预缓存核心壳页面（`./`）、Vite 哈希 JS chunk、基础引擎/壳 UI 与 OpenFairyGUI 浏览器运行时；按需 Spine 脚本、5.3 MB `uam-baseline.json` 与 `authoring-runtime/*` 不在安装期预下载，仅在首次实际访问时按 `?v=<hash>` 进入运行时缓存并在后续升级时自动回收旧版本。
+- **请求隔离边界**：`sw.js` 严格跳过非 `GET`/`HEAD`、非 `http(s)`（`blob:`/`data:`）与跨源请求（`?asset=` 远程工程导入），仅对已缓存的同源版本化资产响应离线 `HEAD` 探测并开启 `ignoreVary: true` 以兼容 CORS ES Module 脚本。
+- **非破坏式更新**：`sw.js` 不在 `install` 阶段静默 `skipWaiting()`；新版本就绪后仅在状态栏提示并在“帮助”菜单提供“应用新版本并重新加载”，存在未保存修改（`dirty`）时阻断切换，防止丢失用户编辑。
+- **开发态隔离**：`PwaManager` 仅在生产构建（`__FAIRYGUI_PWA_ENABLED__`，由 `vite.config.ts` 按 `command === "build"` 静态注入）与安全上下文下注册 `./sw.js`，不影响 `npm run dev` 热重载。
 
 > 注意：`vite-dist/` 是唯一 Web 构建输出目录，切勿手工修改。编辑器壳 UI 开启 `compressDesc=true`，因此静态站点必须一并托管 `fairygui/rawinflate.min.js`（否则 `fgui.UIPackage.loadPackage` 会报 `Zlib is not defined`）。
 

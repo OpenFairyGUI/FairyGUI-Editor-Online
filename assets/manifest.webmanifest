@@ -1,0 +1,48 @@
+{
+  "id": "./",
+  "name": "FairyGUI Editor Online",
+  "short_name": "FairyGUI Editor",
+  "description": "基于 OpenFairyGUI 的本地优先浏览器 FairyGUI UI 编辑器",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone"
+  ],
+  "background_color": "#161b20",
+  "theme_color": "#171d22",
+  "orientation": "any",
+  "categories": [
+    "developer",
+    "graphics",
+    "productivity"
+  ],
+  "icons": [
+    {
+      "src": "./resources/editor/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./resources/editor/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./resources/editor/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./resources/editor/editor-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -35,6 +35,7 @@ import {
     fairyGuiColorToRgbHex,
     fairyGuiColorToRuntimeColor,
 } from "./FairyGuiColor";
+import { setDisplayObjectPixelSnap } from "./DisplayQuality";
 
 export type RuntimePreviewSelectionHandler = (
     nodeIds: string[],
@@ -698,6 +699,7 @@ export class RuntimePreviewController {
         root.name = PREVIEW_ROOT_NAME;
         root.touchable = true;
         root.opaque = true;
+        setDisplayObjectPixelSnap(root, false);
         this.previewRoot = root;
         this.previewPackageName = packageName;
         this.previewComponentId = component.id;

@@ -96,6 +96,15 @@ import {
     type EditorShortcutId,
 } from "./runtime/EditorPreferences";
 import { PublishedTestController } from "./runtime/PublishedTestController";
+import {
+    createEditorPwaManager,
+    type EditorPwaManager,
+} from "./runtime/PwaManager";
+import {
+    observeDevicePixelRatioChanges,
+    repaintStageDisplayTree,
+    syncLayaBrowserPixelRatio,
+} from "./runtime/DisplayQuality";
 import type {
     RuntimePreviewController,
     RuntimePreviewCanvasSettings,
@@ -182,6 +191,7 @@ export class EditorShell {
     private readonly transitionListView: fgui.GComponent;
     private readonly testView: fgui.GComponent;
     private readonly publishedTest: PublishedTestController;
+    private readonly pwaManager: EditorPwaManager;
     private readonly timelineView: fgui.GComponent;
     private readonly controllerTimeline: EditorTimeline["controller"];
     private readonly unbindTimeline: () => void;
@@ -655,7 +665,24 @@ export class EditorShell {
         Laya.stage.on(Laya.Event.KEY_UP, this, this.onStageKeyUp);
         if (typeof window !== "undefined") {
             window.addEventListener("resize", this.onBrowserWindowResize);
+            this.actionUnbinders.push(observeDevicePixelRatioChanges(this.onBrowserWindowResize));
         }
+        this.pwaManager = createEditorPwaManager({
+            onUpdateAvailable: () => {
+                this.setStatus("检测到新版编辑器已就绪，保存当前工作后可在“帮助 → 应用新版本并重新加载”中更新。");
+            },
+            onInstalled: () => {
+                this.setStatus("已将 FairyGUI Editor Online 安装为独立桌面应用。");
+            },
+            onNetworkChange: (offline) => {
+                this.setTransientStatus(
+                    offline
+                        ? "当前处于离线模式，浏览器本地工作区仍可正常编辑与保存。"
+                        : "网络已恢复在线。",
+                );
+            },
+            setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
+        });
         this.setStatus("正在加载项目快照…");
     }
 
@@ -689,6 +716,7 @@ export class EditorShell {
         setEditorResourceUrlResolver(null);
         disposePopupMenu(this.actionMenu);
         this.actionMenu = null;
+        this.pwaManager.dispose();
         this.publishedTest.dispose();
         this.desktopLayout.dispose();
     }
@@ -1974,9 +2002,12 @@ export class EditorShell {
         if (this.disposed || typeof window === "undefined") return;
         const width = Math.max(1, Math.round(window.innerWidth));
         const height = Math.max(1, Math.round(window.innerHeight));
-        const ratio = Math.max(1, Number(Laya.Browser?.pixelRatio || window.devicePixelRatio || 1));
+        const { ratio, changed } = syncLayaBrowserPixelRatio();
         if (typeof Laya.stage?.setScreenSize === "function") {
             Laya.stage.setScreenSize(Math.round(width * ratio), Math.round(height * ratio));
+        }
+        if (changed) {
+            repaintStageDisplayTree();
         }
         if (typeof fgui.GRoot?.inst?.setSize === "function" && Laya.stage.width > 0 && Laya.stage.height > 0) {
             fgui.GRoot.inst.setSize(Laya.stage.width, Laya.stage.height);
@@ -2749,6 +2780,7 @@ export class EditorShell {
                 "4. 保存会写入浏览器工作区；绑定可写 Folder 时会先检查外部冲突再写回。",
                 "5. 发布从已保存的工作区生成运行时 ZIP；可在偏好设置中启用发布前自动保存。",
                 "6. Undo/Redo、画布编辑、时间轴和属性编辑共用同一事务历史。",
+                "7. 支持安装为桌面 PWA 并在断网环境下继续打开、编辑与保存本地浏览器工作区。",
             ]);
         });
         this.addMenuItem(menu, "desktopMenuShortcutGuide", "快捷键说明", () => {
@@ -2758,11 +2790,64 @@ export class EditorShell {
                 EDITOR_SHORTCUTS.map((entry) => `${entry.label}：${this.editorPreferences.shortcuts[entry.id] || "未分配"}`),
             );
         });
+        const pwaState = this.pwaManager.getState();
+        if (pwaState.canInstall || pwaState.updateAvailable || pwaState.registrationStatus === "registered") {
+            menu.addSeperator();
+            if (pwaState.canInstall) {
+                this.addMenuItem(menu, "desktopMenuInstallPwa", "安装为桌面应用…", () => {
+                    void this.installPwaApp();
+                });
+            }
+            if (pwaState.updateAvailable) {
+                this.addMenuItem(menu, "desktopMenuApplyPwaUpdate", "应用新版本并重新加载", () => {
+                    this.applyPwaUpdate();
+                });
+            } else if (pwaState.registrationStatus === "registered") {
+                this.addMenuItem(menu, "desktopMenuCheckPwaUpdate", "检查离线应用更新", () => {
+                    void this.checkPwaUpdate();
+                });
+            }
+        }
         menu.addSeperator();
         this.addMenuItem(menu, "desktopMenuAbout", "关于 FairyGUI 编辑器", () => {
             this.showAboutDialog();
         });
         this.showActionMenu(menu, anchor, "help", "已打开帮助菜单。");
+    }
+
+    private async installPwaApp(): Promise<void> {
+        const outcome = await this.pwaManager.promptInstall();
+        if (this.disposed) return;
+        if (outcome === "accepted") {
+            this.setStatus("正在安装 FairyGUI Editor Online 桌面应用…");
+        } else if (outcome === "dismissed") {
+            this.setTransientStatus("已取消桌面应用安装。");
+        } else {
+            this.setTransientStatus("当前浏览器已安装或请使用地址栏的“安装应用”按钮。");
+        }
+    }
+
+    private async checkPwaUpdate(): Promise<void> {
+        this.setTransientStatus("正在检查编辑器离线缓存更新…");
+        const hasUpdate = await this.pwaManager.checkForUpdate();
+        if (this.disposed) return;
+        if (hasUpdate) {
+            this.setStatus("检测到新版编辑器已就绪，保存当前工作后可在“帮助 → 应用新版本并重新加载”中更新。");
+        } else {
+            this.setTransientStatus("当前已是最新离线缓存版本。");
+        }
+    }
+
+    private applyPwaUpdate(): void {
+        if (this.commandAdapter.getSessionState().dirty) {
+            this.setStatus("当前工作区存在未保存修改，请先保存后再应用新版本更新。", "warning");
+            return;
+        }
+        if (this.pwaManager.applyUpdate()) {
+            this.setStatus("正在切换到新版编辑器并重新加载…");
+        } else {
+            this.setTransientStatus("暂无待应用的离线缓存更新。");
+        }
     }
 
     private showHelpTextDialog(name: string, title: string, lines: string[]): void {

@@ -3,8 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#171d22" />
+    <meta name="application-name" content="FairyGUI Editor Online" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="FairyGUI Editor" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/resources/editor/editor-icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/resources/editor/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/resources/editor/icons/apple-touch-icon.png" />
     <title>FairyGUI Editor Online</title>
     <style>
+      :root {
+        --ofgui-brand-1: #2dd4bf;
+        --ofgui-brand-2: #5eead4;
+        --ofgui-brand-3: #7dd3fc;
+        --ofgui-amber-1: #ff9b24;
+        --ofgui-amber-2: #ffc127;
+        --ofgui-surface-0: #161b20;
+        --ofgui-surface-1: #1f262d;
+        --ofgui-border: rgba(94, 234, 212, 0.18);
+        --ofgui-text-1: #eef3f7;
+        --ofgui-text-2: #98a8b8;
+      }
+
       html,
       body {
         width: 100%;
@@ -12,10 +35,346 @@
         margin: 0;
         overflow: hidden;
         background: #383838;
+        font-family:
+          "Segoe UI",
+          "PingFang SC",
+          "Microsoft YaHei",
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+
+      #editor-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        color: var(--ofgui-text-1);
+        background:
+          radial-gradient(circle at 22% 18%, rgba(45, 212, 191, 0.14), transparent 44%),
+          radial-gradient(circle at 78% 82%, rgba(255, 155, 36, 0.12), transparent 46%),
+          linear-gradient(155deg, #1b2229 0%, var(--ofgui-surface-0) 58%, #13171b 100%);
+        opacity: 1;
+        transform: scale(1);
+        transition:
+          display 0.24s ease-out,
+          opacity 0.24s ease-out,
+          transform 0.24s ease-out;
+        transition-behavior: allow-discrete;
+      }
+
+      #editor-splash::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+          linear-gradient(to right, rgba(94, 234, 212, 0.045) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(94, 234, 212, 0.045) 1px, transparent 1px);
+        background-size: 32px 32px;
+        mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.85) 20%, transparent 78%);
+      }
+
+      #editor-splash:where([hidden], [data-closing]) {
+        opacity: 0;
+        transform: scale(1.015);
+        pointer-events: none;
+      }
+
+      #editor-splash[hidden] {
+        display: none;
+      }
+
+      .splash-card {
+        position: relative;
+        width: min(440px, 100%);
+        padding: 32px 32px 26px;
+        border-radius: 18px;
+        border: 1px solid var(--ofgui-border);
+        background: linear-gradient(150deg, rgba(35, 43, 51, 0.92) 0%, rgba(22, 27, 32, 0.94) 76%);
+        box-shadow:
+          0 24px 64px rgba(0, 0, 0, 0.46),
+          inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 16px;
+      }
+
+      .splash-mark {
+        position: relative;
+        width: 84px;
+        height: 84px;
+        display: grid;
+        place-items: center;
+      }
+
+      .splash-mark svg {
+        width: 84px;
+        height: 84px;
+        display: block;
+        filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.42));
+      }
+
+      @media (prefers-reduced-motion: no-preference) {
+        .splash-star {
+          transform-box: fill-box;
+          transform-origin: center;
+          animation: splash-star-breathe 2.6s ease-in-out infinite;
+        }
+      }
+
+      @keyframes splash-star-breathe {
+        0%,
+        100% {
+          opacity: 0.92;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.08);
+        }
+      }
+
+      .splash-heading {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .splash-title {
+        margin: 0;
+        font-size: 23px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.2;
+        background: linear-gradient(120deg, var(--ofgui-brand-2) 15%, var(--ofgui-brand-3) 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .splash-subtitle {
+        margin: 0;
+        font-size: 12.5px;
+        color: var(--ofgui-text-2);
+        letter-spacing: 0.01em;
+      }
+
+      .splash-progress-wrap {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 6px;
+      }
+
+      .splash-progress {
+        width: 100%;
+        height: 5px;
+        appearance: none;
+        border: 0;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(148, 163, 184, 0.16);
+      }
+
+      .splash-progress::-webkit-progress-bar {
+        background: rgba(148, 163, 184, 0.16);
+        border-radius: 999px;
+      }
+
+      .splash-progress::-webkit-progress-value {
+        background: linear-gradient(90deg, #0d9488 0%, var(--ofgui-brand-1) 52%, var(--ofgui-amber-2) 100%);
+        border-radius: 999px;
+        transition: width 0.22s ease-out;
+      }
+
+      .splash-progress::-moz-progress-bar {
+        background: linear-gradient(90deg, #0d9488 0%, var(--ofgui-brand-1) 52%, var(--ofgui-amber-2) 100%);
+        border-radius: 999px;
+      }
+
+      .splash-meta {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--ofgui-text-2);
+      }
+
+      .splash-status {
+        margin: 0;
+        text-align: left;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .splash-percent {
+        font-variant-numeric: tabular-nums;
+        color: var(--ofgui-brand-2);
+        font-weight: 600;
+        flex-shrink: 0;
+      }
+
+      .splash-badge {
+        margin-top: 4px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(94, 234, 212, 0.18);
+        background: rgba(20, 184, 166, 0.1);
+        font-size: 11px;
+        color: var(--ofgui-brand-2);
+        letter-spacing: 0.02em;
+      }
+
+      .splash-error-actions {
+        display: none;
+        margin-top: 4px;
+      }
+
+      #editor-splash[data-state="error"] .splash-error-actions {
+        display: flex;
+      }
+
+      #editor-splash[data-state="error"] .splash-status {
+        white-space: normal;
+        color: #fca5a5;
+        text-align: center;
+      }
+
+      #editor-splash[data-state="error"] .splash-percent {
+        display: none;
+      }
+
+      .splash-reload-btn {
+        cursor: pointer;
+        border: 1px solid rgba(94, 234, 212, 0.42);
+        border-radius: 8px;
+        padding: 7px 16px;
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #0b1619;
+        background: linear-gradient(120deg, var(--ofgui-brand-2) 0%, var(--ofgui-brand-3) 100%);
+      }
+
+      .splash-reload-btn:focus-visible {
+        outline: 2px solid var(--ofgui-amber-2);
+        outline-offset: 2px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #editor-splash {
+          transition-duration: 0.12s;
+        }
+        #editor-splash:where([hidden], [data-closing]) {
+          transform: none;
+        }
+      }
+
+      @media (forced-colors: active) {
+        .splash-title {
+          background: none;
+          color: CanvasText;
+        }
+        .splash-card {
+          border: 1px solid CanvasText;
+        }
       }
     </style>
   </head>
   <body>
+    <div id="editor-splash" role="status" aria-live="polite" aria-busy="true" data-state="loading">
+      <div class="splash-card">
+        <div class="splash-mark" aria-hidden="true">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+            <defs>
+              <linearGradient id="sp-bg" x1="120" y1="88" x2="904" y2="940" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#222a31" />
+                <stop offset="55%" stop-color="#171d22" />
+                <stop offset="100%" stop-color="#101418" />
+              </linearGradient>
+              <radialGradient id="sp-teal" cx="76%" cy="22%" r="58%">
+                <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.28" />
+                <stop offset="55%" stop-color="#0f766e" stop-opacity="0.08" />
+                <stop offset="100%" stop-color="#0f766e" stop-opacity="0" />
+              </radialGradient>
+              <radialGradient id="sp-amber" cx="46%" cy="62%" r="48%">
+                <stop offset="0%" stop-color="#ff9b24" stop-opacity="0.24" />
+                <stop offset="100%" stop-color="#ff9b24" stop-opacity="0" />
+              </radialGradient>
+              <linearGradient id="sp-rim" x1="96" y1="96" x2="928" y2="928" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#5eead4" stop-opacity="0.58" />
+                <stop offset="48%" stop-color="#2dd4bf" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="#ff9b24" stop-opacity="0.45" />
+              </linearGradient>
+              <linearGradient id="sp-frame" x1="168" y1="168" x2="856" y2="856" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#5eead4" stop-opacity="0.88" />
+                <stop offset="55%" stop-color="#2dd4bf" stop-opacity="0.55" />
+                <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.85" />
+              </linearGradient>
+              <clipPath id="sp-clip">
+                <rect x="44" y="44" width="936" height="936" rx="220" />
+              </clipPath>
+            </defs>
+            <g clip-path="url(#sp-clip)">
+              <rect x="44" y="44" width="936" height="936" fill="url(#sp-bg)" />
+              <rect x="44" y="44" width="936" height="936" fill="url(#sp-teal)" />
+              <rect x="44" y="44" width="936" height="936" fill="url(#sp-amber)" />
+              <g stroke="#5eead4" stroke-opacity="0.09" stroke-width="4">
+                <line x1="256" y1="44" x2="256" y2="980" />
+                <line x1="512" y1="44" x2="512" y2="980" />
+                <line x1="768" y1="44" x2="768" y2="980" />
+                <line x1="44" y1="256" x2="980" y2="256" />
+                <line x1="44" y1="512" x2="980" y2="512" />
+                <line x1="44" y1="768" x2="980" y2="768" />
+              </g>
+            </g>
+            <rect x="52" y="52" width="920" height="920" rx="212" fill="none" stroke="url(#sp-rim)" stroke-width="16" />
+            <g fill="none">
+              <rect x="172" y="172" width="680" height="680" rx="44" stroke="url(#sp-frame)" stroke-width="14" stroke-dasharray="28 20" stroke-opacity="0.72" />
+              <rect x="148" y="148" width="52" height="52" rx="14" fill="#171d22" stroke="#5eead4" stroke-width="14" />
+              <rect x="824" y="148" width="52" height="52" rx="14" fill="#171d22" stroke="#7dd3fc" stroke-width="14" />
+              <rect x="148" y="824" width="52" height="52" rx="14" fill="#171d22" stroke="#2dd4bf" stroke-width="14" />
+              <rect x="824" y="824" width="52" height="52" rx="14" fill="#171d22" stroke="#ffc127" stroke-width="14" />
+            </g>
+            <g transform="translate(512 518) scale(0.84) translate(-512 -512)">
+              <path fill="#ff9b24" d="M215 320c-11 0-20 9-20 20v268c0 17 9 32 24 40l284 160V490c0-37-20-71-52-90L235 325c-6-3-13-5-20-5Z" />
+              <path fill="#e87d07" d="M330 420l122 75c31 19 51 53 51 90v180L345 676c-9-5-15-15-15-26V420Z" />
+              <path fill="#ffa41f" d="M195 608c0 17 9 32 24 40l284 160v-57L233 600c-17-10-38-3-38 8Z" />
+              <path fill="#ffc127" d="M523 804V550c0-57 31-111 81-141l247-148c0 114-44 221-123 300-57 57-133 104-205 135Z" />
+              <path fill="none" stroke="#e87d07" stroke-linecap="round" stroke-width="25" d="M541 673c72-31 140-73 194-126 52-51 88-112 105-180" />
+              <path fill="#ffb20e" d="M523 804V647c38-42 93-66 150-68l119 7c-63 91-163 160-269 218Z" />
+              <path fill="#f7be4b" d="M523 804V700c50-29 95-63 135-102-41 44-86 82-135 113Z" />
+              <path class="splash-star" fill="#fff3d1" d="M513 223c9 81 17 89 98 98-81 9-89 17-98 98-9-81-17-89-98-98 81-9 89-17 98-98Z" />
+            </g>
+          </svg>
+        </div>
+        <div class="splash-heading">
+          <h1 class="splash-title">FairyGUI Editor Online</h1>
+          <p class="splash-subtitle">本地优先浏览器 UI 编辑器 · Powered by OpenFairyGUI</p>
+        </div>
+        <div class="splash-progress-wrap">
+          <progress id="editor-splash-progress" class="splash-progress" value="12" max="100" aria-label="编辑器启动进度"></progress>
+          <div class="splash-meta">
+            <p id="editor-splash-status" class="splash-status">正在加载图形与界面运行时…</p>
+            <span id="editor-splash-percent" class="splash-percent">12%</span>
+          </div>
+        </div>
+        <div class="splash-error-actions">
+          <button id="editor-splash-reload" class="splash-reload-btn" type="button">重新加载</button>
+        </div>
+        <div class="splash-badge">OpenFairyGUI · Local-First Authoring</div>
+      </div>
+    </div>
     <script src="/laya/laya.core.js"></script>
     <script src="/laya/laya.webgl_2D.js"></script>
     <script src="/fairygui/fairygui.js"></script>

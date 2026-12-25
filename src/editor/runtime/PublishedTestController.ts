@@ -12,6 +12,7 @@ import {
     type PublishedTestAdaptationSettings,
     type PublishedTestViewportState,
 } from "./PublishedTestViewport";
+import { setDisplayObjectPixelSnap } from "./DisplayQuality";
 
 const PUBLISHED_TEST_VIEW_STORAGE_KEY = "fairygui-editor-online.test-view.v1";
 
@@ -114,6 +115,7 @@ export class PublishedTestController {
         this.clear();
         this.previewRoot = created.asCom;
         this.previewRoot.name = "desktopPublishedTestRoot";
+        setDisplayObjectPixelSnap(this.previewRoot, false);
         this.previewOriginalSize = {
             width: Math.max(1, this.previewRoot.width),
             height: Math.max(1, this.previewRoot.height),
