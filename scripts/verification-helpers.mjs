@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const OPENFAIRYGUI_PACKAGES = ["core", "functions", "backend", "cli"];
+const OPENFAIRYGUI_PACKAGES = ["core", "functions", "backend", "cli", "preview-kit"];
 
 export function readJson(filePath) {
     return JSON.parse(readFileSync(filePath, "utf8"));

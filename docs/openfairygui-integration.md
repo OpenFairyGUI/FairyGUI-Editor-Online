@@ -6,6 +6,7 @@
 - `@openfairygui/functions`：工程提升、恢复与发布相关函数。
 - `@openfairygui/backend`：浏览器安全会话、事务、存储适配器与 `publishBrowser()`。
 - `@openfairygui/cli`：维护脚本中的 Node.js 发布入口。
+- `@openfairygui/preview-kit`：零 DOM、零依赖的预览几何、命中测试、画布交互数学与 Gear/Transition 求值工具。
 
 版本在 `package.json` 中精确锁定。浏览器运行时使用 `assets/resources/editor/runtime/openfairygui-backend-browser.js`，它必须由同一组依赖生成。`npm run generate` 负责重建工程快照、静态运行时预览和浏览器运行时；`npm run verify` 会执行同一生成链并继续运行完整回归。
 
@@ -17,7 +18,7 @@
 
 ## 事务规则
 
-产品代码只调用公开的 UAM 事务（当前锁定 OpenFairyGUI `0.14.0`，Backend 契约 `6.0.0`，Capability Schema `22`）。每个编辑动作必须具备：
+产品代码只调用公开的 UAM 事务（当前锁定 OpenFairyGUI `0.15.0`，Backend 契约 `6.0.0`，Capability Schema `22`）。每个编辑动作必须具备：
 
 - 精确选择器和类型化操作。
 - 提交前依赖与引用校验。
@@ -48,7 +49,7 @@
 
 升级 OpenFairyGUI 时必须同步：
 
-1. 更新四个 `@openfairygui/*` 的精确版本并安装依赖。
+1. 更新五个 `@openfairygui/*`（`core`、`functions`、`backend`、`cli`、`preview-kit`）的精确版本并安装依赖。
 2. 运行 `npm run verify`，重建浏览器包、UAM 基线、快照和静态运行时包。
 3. 运行 `npm run typecheck` 与 `npm run build`。
 4. 在浏览器验证导入、编辑、撤销/重做、保存/重载、发布、刷新恢复和控制台。

@@ -19,8 +19,8 @@ const [core, projectIo, backend, transfer] = await Promise.all([
     importFile(path.join(moduleRoot, "backend/dist/index.mjs")),
     importTypeScriptModule("src/editor/services/FairyPackageTransfer.ts"),
 ]);
-const expectedVersion = "0.14.0";
-for (const packageName of ["core", "functions", "backend", "cli"]) {
+const expectedVersion = "0.15.0";
+for (const packageName of ["core", "functions", "backend", "cli", "preview-kit"]) {
     const version = JSON.parse(readFileSync(path.join(moduleRoot, packageName, "package.json"), "utf8")).version;
     assert.equal(version, expectedVersion, `${packageName} must use OpenFairyGUI ${expectedVersion}`);
 }

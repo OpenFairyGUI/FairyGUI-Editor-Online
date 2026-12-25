@@ -20,10 +20,11 @@
     "verify:fast": "node scripts/internal/verify-fast.mjs"
   },
   "devDependencies": {
-    "@openfairygui/backend": "0.14.0",
-    "@openfairygui/cli": "0.14.0",
-    "@openfairygui/core": "0.14.0",
-    "@openfairygui/functions": "0.14.0",
+    "@openfairygui/backend": "0.15.0",
+    "@openfairygui/cli": "0.15.0",
+    "@openfairygui/core": "0.15.0",
+    "@openfairygui/functions": "0.15.0",
+    "@openfairygui/preview-kit": "0.15.0",
     "typescript": "5.9.3",
     "vite": "8.1.5"
   },

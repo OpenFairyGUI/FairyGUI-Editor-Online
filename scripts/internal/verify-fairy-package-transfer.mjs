@@ -13,12 +13,12 @@ const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const projectDir = path.dirname(projectPath);
 const fairyPath = path.basename(projectPath);
 const importFile = (filePath) => import(pathToFileURL(filePath).href);
-const versions = Object.fromEntries(["core", "functions", "backend", "cli"].map((name) => [
+const versions = Object.fromEntries(["core", "functions", "backend", "cli", "preview-kit"].map((name) => [
     name,
     JSON.parse(readFileSync(path.join(moduleRoot, name, "package.json"), "utf8")).version,
 ]));
 for (const [name, version] of Object.entries(versions)) {
-    assert.equal(version, "0.14.0", `${name} must use OpenFairyGUI 0.14.0`);
+    assert.equal(version, "0.15.0", `${name} must use OpenFairyGUI 0.15.0`);
 }
 const editorShellSource = [
     readFileSync("src/editor/EditorShell.ts", "utf8"),

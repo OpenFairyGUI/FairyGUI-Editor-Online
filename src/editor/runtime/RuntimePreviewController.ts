@@ -1,3 +1,8 @@
+import {
+    getFguiVisualLocalRect,
+    readFguiObjectGlobalBounds,
+    type FguiObjectLike,
+} from "@openfairygui/preview-kit";
 import type { ProjectSnapshotComponent, ProjectSnapshotDisplayNode } from "../model/ProjectSnapshot";
 import {
     AuthoringRuntimePackageLoader,
@@ -3039,15 +3044,10 @@ export class RuntimePreviewController {
         object: fgui.GObject,
         node?: ProjectSnapshotDisplayNode | null,
     ): { x: number; y: number; width: number; height: number } {
-        const minTextWidth = object instanceof fgui.GTextField ? 20 : 1;
-        const minTextHeight = object instanceof fgui.GTextField
-            ? Math.max(18, (object.fontSize || node?.fontSize || 12) + 6)
-            : 1;
-        const width = Math.max(object.width, object instanceof fgui.GTextField ? Math.max(node?.width || 0, minTextWidth) : 0);
-        const height = Math.max(object.height, object instanceof fgui.GTextField ? Math.max(node?.height || 0, minTextHeight) : 0);
-        const x = object.pivotAsAnchor ? -object.pivotX * object.width : 0;
-        const y = object.pivotAsAnchor ? -object.pivotY * object.height : 0;
-        return { x, y, width: Math.max(1, width), height: Math.max(1, height) };
+        return getFguiVisualLocalRect(object as unknown as FguiObjectLike, {
+            nodeHint: node,
+            enforceTextMinimum: true,
+        }) ?? { x: 0, y: 0, width: 1, height: 1 };
     }
 
     private isObjectVisibleOnCanvas(object: fgui.GObject | null | undefined): object is fgui.GObject {
@@ -3064,68 +3064,13 @@ export class RuntimePreviewController {
         object: fgui.GObject,
         node?: ProjectSnapshotDisplayNode | null,
     ): { x: number; y: number; width: number; height: number } {
-        const local = this.getObjectVisualLocalRect(object, node);
-        const detachedFromStage = Boolean(
-            this.previewRoot
-            && object !== this.previewRoot
-            && !object.displayObject?.parent,
-        );
-        const corners = detachedFromStage && this.previewRoot
-            ? (() => {
-                const width = Math.max(0, object.width || 0);
-                const height = Math.max(0, object.height || 0);
-                const pivotX = Number.isFinite(object.pivotX) ? object.pivotX : (node?.pivotX || 0);
-                const pivotY = Number.isFinite(object.pivotY) ? object.pivotY : (node?.pivotY || 0);
-                const pivotAsAnchor = Boolean(object.pivotAsAnchor ?? node?.pivotAsAnchor);
-                const originX = pivotAsAnchor ? object.x : object.x + pivotX * width;
-                const originY = pivotAsAnchor ? object.y : object.y + pivotY * height;
-                const scaleX = Number.isFinite(object.scaleX) ? object.scaleX : 1;
-                const scaleY = Number.isFinite(object.scaleY) ? object.scaleY : 1;
-                const radians = ((Number.isFinite(object.rotation) ? object.rotation : 0) * Math.PI) / 180;
-                const cos = Math.cos(radians);
-                const sin = Math.sin(radians);
-                const ox0 = -pivotX * width;
-                const oy0 = -pivotY * height;
-                const ox1 = ox0 + local.width;
-                const oy1 = oy0 + local.height;
-                const localCorners: Array<[number, number]> = [
-                    [ox0, oy0],
-                    [ox1, oy0],
-                    [ox1, oy1],
-                    [ox0, oy1],
-                ];
-                return localCorners.map(([ox, oy]) => {
-                    const sx = ox * scaleX;
-                    const sy = oy * scaleY;
-                    return this.previewRoot!.localToGlobal(
-                        originX + sx * cos - sy * sin,
-                        originY + sx * sin + sy * cos,
-                    );
-                });
-            })()
-            : [
-                object.localToGlobal(local.x, local.y),
-                object.localToGlobal(local.x + local.width, local.y),
-                object.localToGlobal(local.x + local.width, local.y + local.height),
-                object.localToGlobal(local.x, local.y + local.height),
-            ];
-        let minX = Number.POSITIVE_INFINITY;
-        let minY = Number.POSITIVE_INFINITY;
-        let maxX = Number.NEGATIVE_INFINITY;
-        let maxY = Number.NEGATIVE_INFINITY;
-        for (const pt of corners) {
-            if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
-            minX = Math.min(minX, pt.x);
-            minY = Math.min(minY, pt.y);
-            maxX = Math.max(maxX, pt.x);
-            maxY = Math.max(maxY, pt.y);
-        }
-        return {
-            x: minX,
-            y: minY,
-            width: Math.max(1, maxX - minX),
-            height: Math.max(1, maxY - minY),
-        };
+        return readFguiObjectGlobalBounds(object as unknown as FguiObjectLike, {
+            nodeHint: node,
+            enforceTextMinimum: true,
+            detachedRoot: this.previewRoot as unknown as FguiObjectLike | null,
+            allowDetachedFallback: true,
+            ignoreVisibility: true,
+        }) ?? { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, width: 1, height: 1 };
     }
 
     private resolveAlignmentGuides(

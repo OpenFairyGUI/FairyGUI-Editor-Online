@@ -1,3 +1,4 @@
+import { readFguiObjectGlobalBounds } from "@openfairygui/preview-kit";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
@@ -192,12 +193,25 @@ assert.deepEqual(
         { x: 0, y: 0 },
         { width: 100, height: 50 },
         { x: 1, y: 1 },
-        30,
+        0,
         false,
         { x: 60, y: 45 },
     ),
     { x: 10, y: 20, pivotX: 0.5, pivotY: 0.5 },
     "Non-anchor pivot dragging must preserve the authoring position.",
+);
+assert.deepEqual(
+    resolveDesktopCanvasPivot(
+        { x: 10, y: 20 },
+        { x: 0, y: 0 },
+        { width: 100, height: 50 },
+        { x: 1, y: 1 },
+        90,
+        false,
+        { x: -15, y: 70 },
+    ),
+    { x: 10, y: 20, pivotX: 0.5, pivotY: 0.5 },
+    "Non-anchor pivot dragging on a rotated node must inverse-transform the pointer while preserving authoring position.",
 );
 assert.deepEqual(
     resolveDesktopCanvasPivot(
@@ -484,9 +498,22 @@ assert.ok(
     "RuntimePreviewController must filter out internalVisible === false objects in selection/marquee/guides/hit-testing.",
 );
 assert.ok(
-    runtimePreviewSource.includes("!object.displayObject?.parent")
-        && runtimePreviewSource.includes("this.previewRoot!.localToGlobal("),
-    "RuntimePreviewController must compute bounds for detached objects (such as GGroup) via previewRoot.localToGlobal.",
+    runtimePreviewSource.includes("readFguiObjectGlobalBounds(")
+        && runtimePreviewSource.includes("allowDetachedFallback: true")
+        && runtimePreviewSource.includes("detachedRoot: this.previewRoot"),
+    "RuntimePreviewController must compute bounds for detached objects (such as GGroup) via @openfairygui/preview-kit detachedRoot fallback.",
+);
+assert.deepEqual(
+    readFguiObjectGlobalBounds(
+        { x: 20, y: 40, width: 200, height: 100, displayObject: null },
+        {
+            detachedRoot: { localToGlobal: (x, y) => ({ x: 50 + x * 0.5, y: 25 + y * 0.5 }) },
+            allowDetachedFallback: true,
+            ignoreVisibility: true,
+        },
+    ),
+    { x: 60, y: 45, width: 100, height: 50 },
+    "Shared preview-kit must project detached GGroup bounds through detachedRoot.localToGlobal.",
 );
 assert.ok(
     runtimePreviewSource.includes("checkGearDisplay?.()"),

@@ -505,7 +505,9 @@ export class ControllerTimelineAuthoringController {
             this.selectedTransitionName,
         ) as TransitionPreviewModelLike | null;
         const baseNodes = new Map(component.children.map((child) => [child.id, child]));
-        const overrides = evaluateTransitionAtFrame(transition, frame, baseNodes);
+        const overrides = evaluateTransitionAtFrame(transition, frame, baseNodes, {
+            componentSize: { width: component.width, height: component.height },
+        });
         this.runtimePreview.setPreviewTransitionOverrides(selector.componentResourceId, overrides);
         this.setDebugAttribute(
             "data-fairy-editor-timeline-playhead",
