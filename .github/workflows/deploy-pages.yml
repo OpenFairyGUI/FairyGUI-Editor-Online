@@ -1,0 +1,159 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build verified static bundle
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      deploy: ${{ steps.target.outputs.deploy }}
+      target_sha: ${{ steps.target.outputs.target_sha }}
+    steps:
+      - name: Checkout target revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Skip superseded successful CI runs
+        id: target
+        env:
+          VERIFIED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "target_sha=${VERIFIED_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ -n "$current" ] && [ "$current" = "$VERIFIED_SHA" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping superseded CI run ${VERIFIED_SHA}; refs/heads/main is now ${current}."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "target_sha=${VERIFIED_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        if: steps.target.outputs.deploy == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.target.outputs.deploy == 'true'
+        run: npm ci
+
+      - name: Build static bundle
+        if: steps.target.outputs.deploy == 'true'
+        env:
+          VITE_TRUSTED_ASSET_ORIGINS: ${{ vars.VITE_TRUSTED_ASSET_ORIGINS || 'https://maker.fairygui.dev' }}
+        run: npm run build
+
+      - name: Verify build hygiene
+        if: steps.target.outputs.deploy == 'true'
+        run: node scripts/internal/verify-build-hygiene.mjs
+
+      - name: Upload static bundle artifact
+        if: steps.target.outputs.deploy == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-vite-dist-${{ github.run_id }}
+          path: vite-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    name: Publish to Cloudflare Pages
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: cloudflare-pages
+      url: https://editor.fairygui.dev
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Download static bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: editor-vite-dist-${{ github.run_id }}
+          path: vite-dist
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Resolve Cloudflare Pages production branch
+        id: cf-project
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_PAGES_PROJECT_NAME: ${{ vars.CF_PAGES_PROJECT_NAME || 'fairygui-editor-online' }}
+          CF_PAGES_PRODUCTION_BRANCH: ${{ vars.CF_PAGES_PRODUCTION_BRANCH }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret."
+            exit 1
+          fi
+          if ! printf '%s' "${CF_PAGES_PROJECT_NAME}" | grep -Eq '^[a-z0-9-]+$'; then
+            echo "::error::Invalid Cloudflare Pages project name: ${CF_PAGES_PROJECT_NAME}"
+            exit 1
+          fi
+          echo "project_name=${CF_PAGES_PROJECT_NAME}" >> "$GITHUB_OUTPUT"
+          if [ -n "${CF_PAGES_PRODUCTION_BRANCH}" ]; then
+            branch="${CF_PAGES_PRODUCTION_BRANCH}"
+          else
+            response=$(curl -sS \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${CF_PAGES_PROJECT_NAME}")
+            if ! printf '%s' "$response" | jq -e '.success == true' >/dev/null; then
+              echo "::error::Cloudflare Pages API lookup failed for project '${CF_PAGES_PROJECT_NAME}': $(printf '%s' "$response" | jq -c '.errors // .')"
+              exit 1
+            fi
+            branch=$(printf '%s' "$response" | jq -er '.result.production_branch | select(type == "string" and length > 0)')
+          fi
+          if ! printf '%s' "${branch}" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+            echo "::error::Invalid Cloudflare Pages production branch: ${branch}"
+            exit 1
+          fi
+          echo "Resolved Cloudflare Pages target: project=${CF_PAGES_PROJECT_NAME}, production_branch=${branch}"
+          echo "production_branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          packageManager: npm
+          command: >-
+            pages deploy vite-dist
+            --project-name=${{ steps.cf-project.outputs.project_name }}
+            --branch=${{ steps.cf-project.outputs.production_branch }}
+            --commit-hash=${{ needs.build.outputs.target_sha }}
+            --commit-dirty=true

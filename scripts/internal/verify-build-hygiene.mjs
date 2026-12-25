@@ -54,6 +54,8 @@ function walkRuntimePublicAssets(rootDir, currentDir = rootDir, results = []) {
 			walkRuntimePublicAssets(rootDir, fullPath, results);
 		} else if (
 			entry.isFile()
+			&& entry.name !== '_headers'
+			&& entry.name !== '_redirects'
 			&& !entry.name.startsWith('.')
 			&& entry.name !== 'Thumbs.db'
 			&& entry.name !== 'desktop.ini'
@@ -286,6 +288,38 @@ for (const scriptRelPath of VERSIONED_INDEX_HTML_SCRIPTS) {
 	assert(
 		indexHtmlSource.includes(`./${scriptRelPath}?v=${shortVersion}`),
 		`vite-dist/index.html must reference ./${scriptRelPath}?v=${shortVersion} to prevent stale engine cache skew.`,
+	);
+}
+
+// 5. Cloudflare Pages _headers hygiene
+const srcHeadersPath = path.resolve('assets', '_headers');
+const distHeadersPath = path.resolve(viteDistDir, '_headers');
+assert(existsSync(srcHeadersPath), 'Missing Cloudflare Pages headers file: assets/_headers');
+assert(existsSync(distHeadersPath), 'Missing built Cloudflare Pages headers file: vite-dist/_headers');
+const srcHeadersBytes = readFileSync(srcHeadersPath);
+const distHeadersBytes = readFileSync(distHeadersPath);
+assert.equal(
+	sha256Hex(distHeadersBytes),
+	sha256Hex(srcHeadersBytes),
+	'vite-dist/_headers is out of sync with assets/_headers; rerun npm run build.',
+);
+assert(
+	!/['"`]_headers['"`]\s*:/.test(combinedChunks),
+	'Built JS chunks must not include Cloudflare Pages _headers inside __FAIRYGUI_RUNTIME_ASSET_VERSIONS__.',
+);
+const headersText = distHeadersBytes.toString('utf8');
+for (const requiredBlock of [
+	/^\s*\/\r?\n\s+Cache-Control:\s*no-cache\s*$/m,
+	/^\s*\/index\.html\r?\n\s+Cache-Control:\s*no-cache\s*$/m,
+	/^\s*\/assets\/\*\r?\n\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable\s*$/m,
+	/^\s*\/laya\/\*\r?\n\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable\s*$/m,
+	/^\s*\/fairygui\/\*\r?\n\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable\s*$/m,
+	/^\s*\/resources\/\*\r?\n\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable\s*$/m,
+	/^\s*\/resources\/editor\/runtime\/image-validation-worker\.js\r?\n\s+!\sCache-Control\r?\n\s+Cache-Control:\s*no-cache\s*$/m,
+]) {
+	assert(
+		requiredBlock.test(headersText),
+		`vite-dist/_headers is missing expected Cache-Control rule matching ${requiredBlock}.`,
 	);
 }
 

@@ -11,6 +11,8 @@ function isNonRuntimePublicFile(fileName: string): boolean {
 
 function isIgnoredPublicFile(fileName: string): boolean {
     return isNonRuntimePublicFile(fileName)
+        || fileName === "_headers"
+        || fileName === "_redirects"
         || fileName.startsWith(".")
         || fileName === "Thumbs.db"
         || fileName === "desktop.ini";

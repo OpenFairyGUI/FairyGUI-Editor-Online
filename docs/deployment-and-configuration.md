@@ -10,13 +10,16 @@
 2. `versionIndexHtmlPublicAssets` 插件自动为 `vite-dist/index.html` 中引用的 `laya/laya.core.js`、`laya/laya.webgl_2D.js`、`fairygui/fairygui.js` 附加 `?v=<hash>`。
 3. 运行时入口 `src/Main.ts` 在加载任何 FairyGUI 包前调用 `installRuntimeAssetUrlFormatter()`，通过 `Laya.URL.customFormat` 自动为 `Basic`/`Builder`、静态 `authoring-runtime`、`rawinflate.min.js`、按需加载的 Spine 脚本及 `openfairygui-backend-browser.js` 附加对应 `?v=<hash>`。
 
-### 生产静态托管 `Cache-Control` 建议
+### 生产静态托管 `Cache-Control` 策略（已内置 `assets/_headers`）
 
-| 路径模式 | 推荐 `Cache-Control` | 说明 |
+仓库已提供 [assets/_headers](../assets/_headers)（构建后自动复制到 `vite-dist/_headers` 供 Cloudflare Pages 生效，且已从 `__FAIRYGUI_RUNTIME_ASSET_VERSIONS__` 中排除并纳入 `verify-build-hygiene.mjs` 校验）：
+
+| 路径模式 | `Cache-Control` | 说明 |
 | --- | --- | --- |
-| `/index.html` | `no-cache`（或短缓存 + ETag） | 保证客户端始终获取最新 chunk 与资产哈希清单 |
+| `/`、`/index.html` | `no-cache` | 保证客户端始终通过 ETag 校验获取最新 chunk 与资产哈希清单 |
 | `/assets/*`（Vite 带哈希 chunk） | `public, max-age=31536000, immutable` | 文件名含内容哈希 |
-| 带 `?v=<12位sha256>` 的 `laya/*`、`fairygui/*`、`resources/*` | `public, max-age=31536000, immutable` | 内容变更时查询串自动变化 |
+| `/laya/*`、`/fairygui/*`、`/resources/*` | `public, max-age=31536000, immutable` | 所有运行时请求均由构建插件或 `Laya.URL.customFormat` 附加 `?v=<12位sha256>` |
+| `/resources/editor/runtime/image-validation-worker.js` | `! Cache-Control` + `no-cache` | 由 `openfairygui-backend-browser.js` 经相对路径加载、不携带 `?v=`，单独分离前置规则并关闭长缓存以防升级滞后 |
 
 > 注意：`vite-dist/` 是唯一 Web 构建输出目录，切勿手工修改。编辑器壳 UI 开启 `compressDesc=true`，因此静态站点必须一并托管 `fairygui/rawinflate.min.js`（否则 `fgui.UIPackage.loadPackage` 会报 `Zlib is not defined`）。
 
@@ -58,12 +61,16 @@
 | `npm run verify:fast` | 运行 **37 步**快速回归（含 typecheck、核心交互/安全/URL 导入/Spine/0.14 UI 特性、build 与构建卫生检查） |
 | `npm run verify` | 运行 **60 步**完整回归（串联产物重建、Phase 7C 全保真保存/重载/发布、Phase 9 的 256 条高风险事务矩阵与构建卫生检查，报告写入 `verification/reports/`） |
 
-### 4.2 GitHub Actions CI 分层
+### 4.2 GitHub Actions CI 分层与 Cloudflare Pages 自动部署
 
-见 `.github/workflows/ci.yml`：
-
-- **`verify-fast`（PR & push 均触发）**：Node 22 + `npm ci` + `npm run verify:fast`。
-- **`verify-full`（`main` push 或 `workflow_dispatch` 触发，依赖 `verify-fast`）**：执行完整的 60 步 `npm run verify`。
+- **验证流水线（`.github/workflows/ci.yml`）**：
+  - **`verify-fast`（PR & push 均触发）**：Node 22 + `npm ci` + `npm run verify:fast`。
+  - **`verify-full`（`main` push 或 `workflow_dispatch` 触发，依赖 `verify-fast`）**：执行完整的 60 步 `npm run verify`。
+- **生产部署流水线（`.github/workflows/deploy-pages.yml`）**：
+  - 监听 `CI` 工作流在 `main` 分支成功完成后自动触发（亦支持 `workflow_dispatch` 手动重发），并在构建前校验 `refs/heads/main` 以跳过过期 CI 产出的发布。
+  - `build` 阶段不持有任何 Cloudflare 密钥，默认注入 `VITE_TRUSTED_ASSET_ORIGINS=https://maker.fairygui.dev`（可通过仓库 Variable `VITE_TRUSTED_ASSET_ORIGINS` 覆盖），构建后立即执行 `verify-build-hygiene.mjs` 验收 `vite-dist/` 与 `_headers`。
+  - `deploy` 阶段通过 Cloudflare Pages Direct Upload（`cloudflare/wrangler-action@v4`）发布至 `fairygui-editor-online`（可通过仓库 Variable `CF_PAGES_PROJECT_NAME` 覆盖），并自动查询 Cloudflare Pages API 读取项目当前 `production_branch`（也可由 `CF_PAGES_PRODUCTION_BRANCH` 显式指定），确保始终更新线上生产环境而非 Preview。
+  - 需在 GitHub 组织或仓库 Actions Secrets 中配置：`CLOUDFLARE_API_TOKEN`（最小权限 `Account → Cloudflare Pages → Edit`）与 `CLOUDFLARE_ACCOUNT_ID`。
 
 ### 4.3 浏览器手动验收与调试属性
 
