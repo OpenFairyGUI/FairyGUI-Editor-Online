@@ -397,7 +397,7 @@ export function prepareImportMovieClipSpriteSheetResource(
             boundsHeight,
             frames,
             textures,
-        });
+        }, { deduplicateTextures: true });
     } catch (error) {
         return {
             ok: false,
@@ -592,7 +592,7 @@ function encodeMovieClipFrames(
             textureIndex: frame.crop.width > 0 ? index : -1,
         })),
         textures: frames.map((frame) => frame.sourceBytes),
-    });
+    }, { deduplicateTextures: true });
 }
 
 export function prepareUpdateMovieClipResource(

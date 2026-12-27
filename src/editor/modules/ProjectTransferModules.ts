@@ -2,6 +2,7 @@ import { prepareImportPackage } from "../commands/PackageComponentTransactions";
 import type { HighRiskTransactionPreparation } from "../commands/HighRiskAuthoringTransactions";
 import { ProjectImportDialog } from "../dialogs/ProjectImportDialog";
 import { showPublishSettingsEditor } from "../dialogs/PublishSettingsEditor";
+import type { BrowserPublishProjectType } from "../model/BrowserLiveSession";
 import {
     EDITOR_PREFERENCES_STORAGE_KEY,
     parseEditorPreferences,
@@ -595,7 +596,10 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                 return promise;
             };
 
-            const publish = (mode: "current" | "modified" | "all" = "modified"): Promise<void> => {
+            const publish = (
+                mode: "current" | "modified" | "all" = "modified",
+                projectType: BrowserPublishProjectType = "layabox",
+            ): Promise<void> => {
                 if (!active) return Promise.resolve();
                 const identity = session.liveSessionBridge.captureSessionIdentity();
                 const requestedPackageId = document.activeDocument.getPackage(session.snapshot)?.id || "";
@@ -645,28 +649,46 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                     const waitingContent = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom;
                     addDialogBackground(waitingContent, "#2b2b2b");
                     waitingDialog.contentPane = waitingContent;
-                    waitingContent.getChild("title").asTextField.text = "正在发布运行时包…";
+                    waitingContent.getChild("title").asTextField.text = projectType === "layabox"
+                        ? "正在发布运行时包…"
+                        : `正在发布 ${projectType} 目标包…`;
                     waitingContent.getChild("cancel").visible = false;
                     waitingDialog.show();
                     waitingDialog.centerOn(fgui.GRoot.inst, true);
-                    chrome.setStatus("正在发布浏览器工作区运行时包…");
+                    chrome.setStatus(
+                        projectType === "layabox"
+                            ? "正在发布浏览器工作区运行时包…"
+                            : `正在发布浏览器 ${projectType} 目标包…`,
+                    );
                     try {
                         const result = await session.liveSessionBridge.publishRuntimeBundle(snapshot, {
                             packageIds,
                             branch: chrome.toolbar.getChild("branches").asComboBox.value,
+                            projectType,
                         });
                         if (!result.success) {
-                            chrome.setStatus("浏览器运行时发布失败。", "error");
+                            const firstError = result.diagnostics.find((item) => item.level === "error")?.message;
+                            chrome.setStatus(
+                                firstError ? `浏览器发布失败：${firstError}` : "浏览器运行时发布失败。",
+                                "error",
+                            );
                             return;
                         }
                         if (!result.archive?.blob) throw new Error("浏览器运行时 ZIP 导出未生成可下载文件。");
                         downloadBrowserFile(result.archive.blob, result.archive.fileName);
-                        workspace.invalidateRuntime(true);
-                        session.markPackagesPublished(packageIds);
-                        chrome.setDebugAttribute("data-fairy-editor-preview-projection", "refreshed");
-                        chrome.setDebugAttribute("data-fairy-editor-preview-runtime-status", "current");
-                        chrome.setDebugAttribute("data-fairy-editor-preview-projection-reason", "browser_publish");
-                        chrome.setStatus(`发布完成：共 ${result.packageCount} 个包、${result.fileCount} 个文件，已下载 ${result.archive.fileName}。`);
+                        if (result.updatedRuntimePreview !== false) {
+                            workspace.invalidateRuntime(true);
+                            session.markPackagesPublished(packageIds);
+                            chrome.setDebugAttribute("data-fairy-editor-preview-projection", "refreshed");
+                            chrome.setDebugAttribute("data-fairy-editor-preview-runtime-status", "current");
+                            chrome.setDebugAttribute("data-fairy-editor-preview-projection-reason", "browser_publish");
+                        }
+                        chrome.setDebugAttribute("data-fairy-editor-publish-target", projectType);
+                        chrome.setStatus(
+                            result.updatedRuntimePreview !== false
+                                ? `发布完成：共 ${result.packageCount} 个包、${result.fileCount} 个文件，已下载 ${result.archive.fileName}。`
+                                : `已导出 ${projectType} 发布包：共 ${result.packageCount} 个包、${result.fileCount} 个文件，已下载 ${result.archive.fileName}（未改动 Laya 预览包）。`,
+                        );
                     } catch (error) {
                         const message = error instanceof Error ? error.message : String(error);
                         chrome.setStatus(`发布失败：${message}`, "error");
@@ -687,6 +709,7 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                     getWorkingProject: () => session.liveSessionBridge.getWorkingProject(),
                     getActiveDialog: () => activeDialog,
                     setActiveDialog: (dialog) => { activeDialog = dialog; },
+                    getSupportedPublishProjectTypes: () => session.liveSessionBridge.getSupportedPublishProjectTypes(),
                     applyPreparation: (preparation) => {
                         if (!active) return Promise.resolve(false);
                         return track(session.runExclusive(async () => {
@@ -714,7 +737,7 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                             }
                         }));
                     },
-                    publish: (mode) => publish(mode),
+                    publish: (mode, projectType) => publish(mode, projectType),
                     setStatus: (message) => chrome.setStatus(message),
                     eventOwner: chrome,
                 });

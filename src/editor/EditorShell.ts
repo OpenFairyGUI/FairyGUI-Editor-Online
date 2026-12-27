@@ -43,6 +43,14 @@ import {
     showProjectSettingsEditor as openProjectSettingsEditor,
     showStringsFunctionDialog as openStringsFunctionDialog,
 } from "./dialogs/ProjectSettingsEditor";
+import {
+    showEditorConfirmation,
+    type EditorDialogContext,
+} from "./dialogs/EditorDialogs";
+import {
+    requestSaveConfirmDialog,
+    showSessionCheckpointsDialog,
+} from "./dialogs/SessionCheckpointsDialog";
 import { showPackageGroupsEditor as openPackageGroupsEditor } from "./dialogs/PackageGroupsEditor";
 import type {
     ComponentCustomPropertyDefinition,
@@ -305,6 +313,7 @@ export class EditorShell {
         this.workspaceLifecycle = workspaceLifecycle;
         this.unbindDocumentAuthoring = documentAuthoring.bind({
             activateDocument: (tab) => this.onDocumentActivated(tab),
+            requestCloseDocument: (tab, event) => this.requestDocumentTabClose(tab, event),
             closeDocument: (tab) => this.onDocumentClosed(tab),
             changeGroupPathDepth: (depth) => this.onGroupPathDepthChanged(depth),
             selectPreviewNodes: (nodeIds, primaryNodeId) => this.onPreviewNodesSelected(nodeIds, primaryNodeId),
@@ -1153,22 +1162,78 @@ export class EditorShell {
         this.setStatus(`已切换文档：${component?.name || documentTab.componentId}。`);
     }
 
+    private createEditorDialogContext(): EditorDialogContext {
+        return {
+            getActiveDialog: () => this.authoringJsonDialog,
+            setActiveDialog: (dialog) => { this.authoringJsonDialog = dialog; },
+            setStatus: (message) => this.setStatus(message),
+            setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
+            eventOwner: this,
+        };
+    }
+
     private onDocumentTabClose(documentTab: DesktopDocumentTab, event?: Laya.Event): void {
         event?.stopPropagation();
+        if (this.requestDocumentTabClose(documentTab, event)) return;
         this.documentAuthoring.close(documentTab);
         this.onDocumentClosed(documentTab);
     }
 
-    private onDocumentClosed(documentTab: DesktopDocumentTab): void {
+    private isSoleDirtyComponentTab(documentTab: DesktopDocumentTab): boolean {
+        return this.projectSession.isSoleDirtyComponent(documentTab.packageId, documentTab.componentId);
+    }
+
+    private formatDocumentTabLabel(documentTab: DesktopDocumentTab): string {
+        const pkg = this.projectSnapshot?.packages.find((candidate) => candidate.id === documentTab.packageId);
+        const comp = pkg?.components.find((candidate) => candidate.id === documentTab.componentId);
+        return pkg && comp ? `${pkg.name}/${comp.name}` : `${documentTab.packageId}/${documentTab.componentId}`;
+    }
+
+    private requestDocumentTabClose(documentTab: DesktopDocumentTab, event?: Laya.Event): boolean {
+        event?.stopPropagation();
+        const tabId = getDesktopDocumentTabId(documentTab);
+        const dirtyDocuments = this.projectSession.getAuthoritativeDirtyDocumentIds();
+        if (!dirtyDocuments.has(tabId)) return false;
+
+        if (!this.projectSession.canRevertWorkspace() || !this.isSoleDirtyComponentTab(documentTab)) {
+            this.documentAuthoring.close(documentTab);
+            this.onDocumentClosed(
+                documentTab,
+                "已关闭标签页（未保存改动仍保留在当前会话中；若需放弃全部未保存更改，请使用「文件 → 还原到上次保存」）。",
+            );
+            return true;
+        }
+
+        const label = this.formatDocumentTabLabel(documentTab);
+        void requestSaveConfirmDialog(this.createEditorDialogContext(), [label], "保存修改").then(async (choice) => {
+            if (this.disposed || choice === "cancel") return;
+            if (choice === "yes") {
+                await this.workspaceLifecycle.save();
+                if (this.disposed || this.commandAdapter.getSessionState().dirty) return;
+                this.documentAuthoring.close(documentTab);
+                this.onDocumentClosed(documentTab, `已保存并关闭组件：${label}。`);
+                return;
+            }
+            const reverted = await this.revertWorkspaceChanges();
+            if (this.disposed || !reverted) return;
+            this.documentAuthoring.close(documentTab);
+            this.onDocumentClosed(documentTab, `已放弃修改并关闭组件：${label}。`);
+        });
+        return true;
+    }
+
+    private onDocumentClosed(documentTab: DesktopDocumentTab, customStatus?: string): void {
         this.cancelObjectPick(false);
         const activeDocument = this.getActiveDocumentTab();
         this.clearResourceSelection();
         this.refreshProjectViews();
         this.setDebugAttribute("data-fairy-editor-document-tab-close", getDesktopDocumentTabId(documentTab));
         this.setStatus(
-            activeDocument
-                ? `Document closed; active ${this.getSelectedComponent()?.name || activeDocument.componentId}.`
-                : "All documents closed.",
+            customStatus || (
+                activeDocument
+                    ? `Document closed; active ${this.getSelectedComponent()?.name || activeDocument.componentId}.`
+                    : "All documents closed."
+            ),
         );
     }
 
@@ -1888,6 +1953,8 @@ export class EditorShell {
         };
         register(["library:refresh"], () => { void this.refreshProjectSnapshot(); });
         register(["menu:file", "workspace:showPanel"], () => this.showBrowserWorkspaceSelector());
+        register(["workspace:revert"], () => this.confirmRevertWorkspaceChanges());
+        register(["workspace:checkpoints"], () => this.showSessionCheckpoints());
         register(["menu:resource"], () => this.showSelectedResourceInspector());
         register(["menu:tools"], () => this.openProjectSettingsDialog("basic"));
         register(["menu:view", "hierarchy:expand"], () => this.projectExplorer.toggleHierarchyExpansion());
@@ -2507,12 +2574,99 @@ export class EditorShell {
         this.addMenuItem(menu, "workspaceMenuSave", "保存", () => {
             this.runEditorAction("save");
         }, this.editorPreferences.shortcuts.save);
+        const revertItem = this.addMenuItem(menu, "workspaceMenuRevert", "还原到上次保存…", () => {
+            this.runEditorAction("workspace:revert");
+        });
+        setEditorFormActionEnabled(revertItem, this.projectSession.canRevertWorkspace());
+        const checkpointsItem = this.addMenuItem(menu, "workspaceMenuCheckpoints", "会话检查点…", () => {
+            this.runEditorAction("workspace:checkpoints");
+        });
+        setEditorFormActionEnabled(checkpointsItem, this.commandAdapter.getSessionState().liveSession);
         if (this.chrome.hasAction("toolbar:exportWorkspace")) {
             this.addMenuItem(menu, "workspaceMenuExport", "导出工作区 ZIP", () => {
                 this.runEditorAction("toolbar:exportWorkspace");
             });
         }
         this.showActionMenu(menu, anchor, "file", "已打开文件菜单。");
+    }
+
+    private confirmRevertWorkspaceChanges(): void {
+        if (!this.projectSession.canRevertWorkspace()) {
+            this.setStatus("当前没有可从工作区还原的未保存修改。");
+            return;
+        }
+        showEditorConfirmation(
+            this.createEditorDialogContext(),
+            "revertWorkspaceConfirmDialog",
+            "还原到上次保存",
+            "确定放弃当前工作区的全部未保存修改并还原到上次保存的状态吗？\n此操作将重置撤销历史且不可恢复。",
+            "放弃更改并还原",
+            "data-fairy-editor-workspace-revert-confirm",
+            "正在还原工作区到上次保存状态…",
+            "已取消工作区还原。",
+            () => {
+                void this.revertWorkspaceChanges();
+            },
+        );
+    }
+
+    private revertWorkspaceChanges(): Promise<boolean> {
+        return this.enqueueAuthoringOperation(async () => {
+            const result = await this.projectSession.revertWorkspaceNow();
+            if (!result.ok) {
+                this.setDebugAttribute("data-fairy-editor-workspace-revert", `failed:${result.code}`);
+                this.setStatus(`还原失败：${result.message}`, "error");
+                return false;
+            }
+            this.workspaceLifecycle.invalidateRuntime(true);
+            this.setDebugAttribute("data-fairy-editor-workspace-revert", `ok:r${result.revision}`);
+            this.setStatus(`已还原到上次保存的状态（修订 r${result.revision}）。`);
+            return true;
+        });
+    }
+
+    private showSessionCheckpoints(): void {
+        if (!this.commandAdapter.getSessionState().liveSession) {
+            this.setStatus("请先打开一个浏览器工作区后再管理会话检查点。");
+            return;
+        }
+        showSessionCheckpointsDialog({
+            ...this.createEditorDialogContext(),
+            listCheckpoints: () => this.projectSession.listCheckpoints(),
+            canRevertWorkspace: () => this.projectSession.canRevertWorkspace(),
+            isDirty: () => this.commandAdapter.getSessionState().dirty,
+            getRevision: () => this.commandAdapter.getRevision(),
+            createCheckpoint: (label) => this.enqueueAuthoringOperation(async () => {
+                const created = await this.projectSession.createCheckpointNow(label);
+                if (!created.ok) {
+                    this.setStatus(`创建检查点失败：${created.message}`, "error");
+                    return false;
+                }
+                this.setStatus(`已创建检查点：${created.data.label || created.data.checkpointId}（r${created.data.revision}）。`);
+                return true;
+            }),
+            restoreCheckpoint: (checkpointId) => this.enqueueAuthoringOperation(async () => {
+                const restored = await this.projectSession.restoreCheckpointNow(checkpointId);
+                if (!restored.ok) {
+                    this.setStatus(`恢复检查点失败：${restored.message}`, "error");
+                    return false;
+                }
+                this.workspaceLifecycle.invalidateRuntime(true);
+                this.setDebugAttribute("data-fairy-editor-checkpoint-restore", `ok:r${restored.revision}`);
+                this.setStatus(`已恢复会话检查点（当前修订 r${restored.revision}，${restored.dirty ? "未保存" : "已保存"}）。`);
+                return true;
+            }),
+            discardCheckpoint: (checkpointId) => this.enqueueAuthoringOperation(async () => {
+                const discarded = await this.projectSession.discardCheckpointNow(checkpointId);
+                if (!discarded.ok) {
+                    this.setStatus(`删除检查点失败：${discarded.message}`, "error");
+                    return false;
+                }
+                this.setStatus("已删除所选检查点。");
+                return true;
+            }),
+            revertWorkspace: () => this.revertWorkspaceChanges(),
+        });
     }
 
     private addMenuItem(

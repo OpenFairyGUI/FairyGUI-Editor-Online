@@ -36,6 +36,7 @@ export function createResourceHealthModule(): EditorModule<FairyGuiEditorWorkben
                         "incoming",
                     ).reduce((count, reference) => count + reference.count, 0);
                 },
+                listResourceDigests: () => session.liveSessionBridge.listResourceDigests({ includeSha256: true }),
                 locate: (entry: ResourceHealthEntry) => {
                     resourceAuthoring.selectLibraryResource(entry.packageId, entry.resourceId);
                     chrome.setDebugAttribute(

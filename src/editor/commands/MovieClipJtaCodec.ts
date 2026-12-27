@@ -1,3 +1,5 @@
+import { getOpenFairyGuiCoreUtilities } from "../services/OpenFairyGuiCoreBridge";
+
 export interface MovieClipJtaFrame {
     delay: number;
     rectX: number;
@@ -20,8 +22,37 @@ export interface MovieClipJta {
     textures: Uint8Array[];
 }
 
-export function encodeMovieClipJta(movieClip: MovieClipJta): Uint8Array {
+export function encodeMovieClipJta(
+    movieClip: MovieClipJta,
+    options?: { deduplicateTextures?: boolean },
+): Uint8Array {
     validateMovieClipJta(movieClip);
+    const upstreamEncodeJta = getOpenFairyGuiCoreUtilities().encodeJta;
+    if (
+        typeof upstreamEncodeJta === "function"
+        && movieClip.boundsX === 0
+        && movieClip.boundsY === 0
+        && movieClip.frames.every((frame) => frame.delay >= 0 && frame.rectWidth >= 0 && frame.rectHeight >= 0)
+    ) {
+        return upstreamEncodeJta({
+            fps: movieClip.fps,
+            speed: movieClip.speed,
+            repeatDelay: movieClip.repeatDelay,
+            swing: movieClip.swing,
+            boundsWidth: movieClip.boundsWidth,
+            boundsHeight: movieClip.boundsHeight,
+            frames: movieClip.frames.map((frame) => ({
+                delay: frame.delay,
+                rectX: frame.rectX,
+                rectY: frame.rectY,
+                rectWidth: frame.rectWidth,
+                rectHeight: frame.rectHeight,
+                textureIndex: frame.textureIndex,
+            })),
+            textures: movieClip.textures,
+            deduplicateTextures: options?.deduplicateTextures === true,
+        });
+    }
     const mark = new TextEncoder().encode("yytou");
     const byteLength = 30 + movieClip.frames.length * 12 + movieClip.textures.length * 4
         + movieClip.textures.reduce((total, texture) => total + texture.byteLength, 0);

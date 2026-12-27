@@ -247,6 +247,31 @@ export class BrowserProjectStorage {
         };
     }
 
+    async exportFilesAsZip(
+        files: Array<{ path: string; data: Uint8Array }>,
+        labelSuffix: string,
+    ): Promise<BrowserWorkspaceExport> {
+        if (files.length === 0) throw new Error("Published output archive is empty.");
+        const normalizedFiles: BrowserWorkspaceFile[] = files.map((file) => ({
+            path: file.path.replaceAll("\\", "/").replace(/^\/+/, ""),
+            data: file.data,
+        }));
+        const blob = await createStoredZipBlob(normalizedFiles);
+        const totalBytes = normalizedFiles.reduce((total, file) => total + file.data.byteLength, 0);
+        const projectName = basenameStoragePath(this.fairyPath).replace(/\.fairy$/i, "") || "fairygui-project";
+        const safeSuffix = labelSuffix.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "publish";
+
+        return {
+            format: "zip",
+            fileName: `${projectName}-${safeSuffix}-${formatExportTimestamp(new Date())}.zip`,
+            mimeType: "application/zip",
+            bytes: blob.size,
+            fileCount: normalizedFiles.length,
+            totalBytes,
+            blob,
+        };
+    }
+
     async exportRuntimeBundleZip(): Promise<BrowserWorkspaceExport> {
         const files = (await this.readWorkspaceFiles()).filter((file) => (
             file.path.startsWith(".fairygui-runtime/")

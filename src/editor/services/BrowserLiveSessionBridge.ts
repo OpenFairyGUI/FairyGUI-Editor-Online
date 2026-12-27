@@ -22,11 +22,20 @@ import type {
     BrowserLiveSessionRuntime,
     BrowserLiveSessionState,
     BrowserLiveTransactionResult,
+    BrowserPublishProjectType,
+    BrowserResourceBytesBatchSnapshot,
+    BrowserResourceDigestsSnapshot,
+    BrowserSessionCheckpointActionResult,
+    BrowserSessionCheckpointSnapshot,
+    BrowserSessionDirtySummary,
+    BrowserSessionRevertResult,
     BrowserWorkspaceRestoreStatus,
     UamCraftDiagnostic,
     UamCraftRule,
     UamFidelityReport,
 } from "../model/BrowserLiveSession";
+import { BROWSER_PUBLISH_PROJECT_TYPE_LIST } from "../model/BrowserLiveSession";
+import { registerOpenFairyGuiCoreUtilities, type OpenFairyGuiCoreUtilities } from "./OpenFairyGuiCoreBridge";
 import type { EditorProjectSnapshot } from "../model/ProjectSnapshot";
 import { BrowserProjectStorage, type BrowserProjectStorageAdapter } from "./BrowserProjectStorage";
 import {
@@ -71,6 +80,7 @@ interface BrowserBackendModule {
             noopPolicy?: EditorTransactionNoopPolicy;
         },
     ) => Promise<unknown>;
+    createBackendHostController?: (runtime: BrowserBackendRuntime) => BrowserBackendHostController;
     compileBackendSessionComponentPreview?: (
         runtime: BrowserBackendRuntime,
         input: {
@@ -133,7 +143,7 @@ interface BrowserBackendModule {
         document: unknown;
         sourceFileSystem: unknown;
         outputFileSystem: BrowserProjectStorageAdapter;
-        projectType: "layabox";
+        projectType: BrowserPublishProjectType;
         output: string;
         packages?: string[];
         branch?: string;
@@ -143,6 +153,12 @@ interface BrowserBackendModule {
         files: Array<{ path: string; size: number }>;
         diagnostics: Array<{ level: string; message: string }>;
     }>;
+    BROWSER_PUBLISH_PROJECT_TYPES?: readonly BrowserPublishProjectType[];
+    encodeJta?: OpenFairyGuiCoreUtilities["encodeJta"];
+    parseJta?: OpenFairyGuiCoreUtilities["parseJta"];
+    extractTranslationStrings?: OpenFairyGuiCoreUtilities["extractTranslationStrings"];
+    parseStringsXml?: OpenFairyGuiCoreUtilities["parseStringsXml"];
+    serializeStringsXml?: OpenFairyGuiCoreUtilities["serializeStringsXml"];
     parseProjectManifest?: (input: string | unknown) => unknown;
     validateProjectManifest?: (input: unknown) => Array<{ path: string; code: string; message: string }>;
     BACKEND_CONTRACT_VERSION: string;
@@ -193,6 +209,23 @@ interface BrowserBackendRuntime {
         ok: boolean;
         error?: BrowserBackendError;
     }>;
+    readSessionState?(input: {
+        sessionId: string;
+        expectedRevision?: number;
+        packageId?: string;
+    }): {
+        ok: boolean;
+        data?: {
+            sessionId: string;
+            revision: number;
+            lastSavedRevision: number;
+            dirty: boolean;
+            project: unknown;
+            uamFidelity?: "full" | "unsupported";
+            uamFidelityReport?: UamFidelityReport;
+        };
+        error?: BrowserBackendError;
+    };
     queryResourceReferences?(input: {
         sessionId: string;
         selector: EditorResourceSelector;
@@ -210,6 +243,70 @@ interface BrowserBackendRuntime {
         };
         error?: BrowserBackendError;
     };
+}
+
+interface BrowserBackendHostController {
+    dispose(): Promise<void>;
+    revertSession(input: {
+        sessionId: string;
+        expectedRevision?: number;
+    }): Promise<BrowserBackendOpenProjectResult>;
+    createCheckpoint(input: {
+        sessionId: string;
+        expectedRevision?: number;
+        label?: string;
+    }): Promise<{
+        ok: boolean;
+        data?: BrowserSessionCheckpointSnapshot;
+        error?: BrowserBackendError;
+    }>;
+    listCheckpoints(input: {
+        sessionId: string;
+    }): {
+        ok: boolean;
+        data?: BrowserSessionCheckpointSnapshot[];
+        error?: BrowserBackendError;
+    };
+    restoreCheckpoint(input: {
+        sessionId: string;
+        checkpointId: string;
+        expectedRevision?: number;
+    }): Promise<BrowserBackendOpenProjectResult>;
+    discardCheckpoint(input: {
+        sessionId: string;
+        checkpointId: string;
+    }): Promise<{
+        ok: boolean;
+        data?: { sessionId: string; checkpointId: string; discarded: true };
+        error?: BrowserBackendError;
+    }>;
+    getSessionDirtySummary(input: {
+        sessionId: string;
+    }): {
+        ok: boolean;
+        data?: BrowserSessionDirtySummary;
+        error?: BrowserBackendError;
+    };
+    listResourceDigests(input: {
+        sessionId: string;
+        expectedRevision?: number;
+        packageId?: string;
+        includeSha256?: boolean;
+    }): Promise<{
+        ok: boolean;
+        data?: BrowserResourceDigestsSnapshot;
+        error?: BrowserBackendError;
+    }>;
+    readResourceBytesBatch(input: {
+        sessionId: string;
+        expectedRevision: number;
+        selectors: readonly EditorResourceSelector[];
+        maxTotalBytes?: number;
+    }): Promise<{
+        ok: boolean;
+        data?: BrowserResourceBytesBatchSnapshot;
+        error?: BrowserBackendError;
+    }>;
 }
 
 interface BrowserBackendOpenProjectResult {
@@ -330,7 +427,9 @@ class BrowserLiveSessionLifecycleInterruptedError extends Error {
 export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     private status: BrowserLiveSessionState["status"] = "idle";
     private runtime: BrowserBackendRuntime | null = null;
+    private hostController: BrowserBackendHostController | null = null;
     private backendModule: BrowserBackendModule | null = null;
+    private readonly checkpointProjects = new Map<string, unknown>();
     private fileSystem: unknown = null;
     private readonly projectStorage: BrowserProjectStorage | null;
     private sessionId = "";
@@ -461,6 +560,411 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         return this.componentExtensions.length > 0
             ? { componentExtensions: this.getComponentExtensions() }
             : {};
+    }
+
+    getSupportedPublishProjectTypes(): readonly BrowserPublishProjectType[] {
+        const types = this.backendModule?.BROWSER_PUBLISH_PROJECT_TYPES;
+        return Array.isArray(types) && types.length > 0 ? [...types] : [...BROWSER_PUBLISH_PROJECT_TYPE_LIST];
+    }
+
+    canRevertWorkspace(): boolean {
+        return Boolean(
+            this.status === "connected"
+            && this.hostController
+            && this.sessionId
+            && this.projectSource === "browser_workspace"
+            && this.fileSystem,
+        );
+    }
+
+    getSessionDirtySummary(): BrowserSessionDirtySummary | null {
+        if (!this.hostController || !this.sessionId || this.status !== "connected") return null;
+        try {
+            const result = this.hostController.getSessionDirtySummary({ sessionId: this.sessionId });
+            if (result.ok && result.data) return cloneJson(result.data);
+        } catch (error) {
+            console.warn("[Editor Session] getSessionDirtySummary failed", error);
+        }
+        return null;
+    }
+
+    async listResourceDigests(options?: {
+        packageId?: string;
+        includeSha256?: boolean;
+    }): Promise<BrowserResourceDigestsSnapshot | null> {
+        if (!this.hostController || !this.sessionId || this.status !== "connected") return null;
+        try {
+            const result = await this.hostController.listResourceDigests({
+                sessionId: this.sessionId,
+                expectedRevision: this.revision,
+                ...(options?.packageId ? { packageId: options.packageId } : {}),
+                includeSha256: options?.includeSha256 ?? true,
+            });
+            if (result.ok && result.data) return cloneJson(result.data);
+        } catch (error) {
+            console.warn("[Editor Session] listResourceDigests failed", error);
+        }
+        return null;
+    }
+
+    async readResourceBytesBatch(
+        selectors: readonly EditorResourceSelector[],
+        maxTotalBytes?: number,
+    ): Promise<BrowserResourceBytesBatchSnapshot | null> {
+        if (!this.hostController || !this.sessionId || this.status !== "connected" || selectors.length === 0) {
+            return null;
+        }
+        try {
+            const result = await this.hostController.readResourceBytesBatch({
+                sessionId: this.sessionId,
+                expectedRevision: this.revision,
+                selectors,
+                ...(maxTotalBytes !== undefined ? { maxTotalBytes } : {}),
+            });
+            if (result.ok && result.data) return result.data;
+        } catch (error) {
+            console.warn("[Editor Session] readResourceBytesBatch failed", error);
+        }
+        return null;
+    }
+
+    async revertWorkspace(): Promise<BrowserSessionRevertResult> {
+        try {
+            return await this.runLifecycleOperation((token) => this.revertWorkspaceInternal(token));
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return { ok: false, code: error.code, message: error.message };
+            }
+            return {
+                ok: false,
+                code: "session_revert_failed",
+                message: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private async revertWorkspaceInternal(
+        token: BrowserLiveSessionLifecycleToken,
+    ): Promise<BrowserSessionRevertResult> {
+        if (!this.runtime || !this.hostController || !this.sessionId || this.status !== "connected") {
+            return { ok: false, code: "live_session_not_connected", message: "还原工作区需要已连接的浏览器编辑会话。" };
+        }
+        if (this.projectSource !== "browser_workspace" || !this.fileSystem || !this.projectStorage) {
+            return {
+                ok: false,
+                code: "revert_unavailable_for_memory_session",
+                message: "当前会话尚未落盘至浏览器工作区，无法从磁盘基线还原。",
+            };
+        }
+        const reverted = await this.hostController.revertSession({
+            sessionId: this.sessionId,
+            expectedRevision: this.revision,
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!reverted.ok || !reverted.data) {
+            return {
+                ok: false,
+                code: reverted.error?.code || "session_revert_failed",
+                message: reverted.error?.message || "还原工作区失败。",
+            };
+        }
+
+        let reloadedProject: unknown | null = null;
+        const backendModule = this.backendModule;
+        if (backendModule?.ProjectReader && backendModule.liftDocumentToUamProject) {
+            const reader = new backendModule.ProjectReader(this.fileSystem);
+            const document = await reader.read(this.projectStorage.getFairyPath(), {
+                includeBinaryData: true,
+                hydrateResourceBytes: true,
+            });
+            this.assertLifecycleCurrent(token, true);
+            reloadedProject = backendModule.liftDocumentToUamProject(document);
+        } else {
+            reloadedProject = await this.readHydratedSessionProject(reverted.data.revision, null, token);
+        }
+        if (!reloadedProject) {
+            return {
+                ok: false,
+                code: "revert_project_reload_failed",
+                message: "后端会话已还原，但未能同步重建本地工程快照。",
+            };
+        }
+
+        this.revision = reverted.data.revision;
+        this.dirty = reverted.data.dirty;
+        this.uamFidelity = reverted.data.uamFidelity;
+        this.uamFidelityReport = reverted.data.uamFidelityReport
+            ? cloneJson(reverted.data.uamFidelityReport)
+            : undefined;
+        this.lastSaveTarget = null;
+        this.setWorkingProject(reloadedProject, "BrowserWorkspace");
+        return {
+            ok: true,
+            revision: this.revision,
+            dirty: this.dirty,
+            uamFidelity: this.uamFidelity,
+            uamFidelityReport: this.uamFidelityReport ? cloneJson(this.uamFidelityReport) : undefined,
+        };
+    }
+
+    async createSessionCheckpoint(
+        label?: string,
+    ): Promise<BrowserSessionCheckpointActionResult<BrowserSessionCheckpointSnapshot>> {
+        try {
+            return await this.runLifecycleOperation((token) => this.createSessionCheckpointInternal(token, label));
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return { ok: false, code: error.code, message: error.message };
+            }
+            return {
+                ok: false,
+                code: "checkpoint_create_failed",
+                message: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private async createSessionCheckpointInternal(
+        token: BrowserLiveSessionLifecycleToken,
+        label?: string,
+    ): Promise<BrowserSessionCheckpointActionResult<BrowserSessionCheckpointSnapshot>> {
+        if (!this.hostController || !this.sessionId || this.status !== "connected") {
+            return { ok: false, code: "live_session_not_connected", message: "创建检查点需要已连接的编辑会话。" };
+        }
+        const trimmedLabel = typeof label === "string" && label.trim().length > 0 ? label.trim().slice(0, 128) : undefined;
+        const created = await this.hostController.createCheckpoint({
+            sessionId: this.sessionId,
+            expectedRevision: this.revision,
+            ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!created.ok || !created.data) {
+            return {
+                ok: false,
+                code: created.error?.code || "checkpoint_create_failed",
+                message: created.error?.message || "创建检查点失败。",
+            };
+        }
+        if (this.workingProject) {
+            this.checkpointProjects.set(created.data.checkpointId, cloneProjectSharingBytes(this.workingProject));
+            this.pruneStaleCheckpointProjects();
+        }
+        return { ok: true, data: cloneJson(created.data) };
+    }
+
+    listSessionCheckpoints(): BrowserSessionCheckpointSnapshot[] {
+        if (!this.hostController || !this.sessionId || this.status !== "connected") return [];
+        try {
+            const listed = this.hostController.listCheckpoints({ sessionId: this.sessionId });
+            if (listed.ok && Array.isArray(listed.data)) {
+                this.pruneStaleCheckpointProjects(listed.data);
+                return cloneJson(listed.data);
+            }
+        } catch (error) {
+            console.warn("[Editor Session] listCheckpoints failed", error);
+        }
+        return [];
+    }
+
+    async restoreSessionCheckpoint(
+        checkpointId: string,
+    ): Promise<BrowserSessionCheckpointActionResult<{ revision: number; dirty: boolean }>> {
+        try {
+            return await this.runLifecycleOperation((token) =>
+                this.restoreSessionCheckpointInternal(token, checkpointId),
+            );
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return { ok: false, code: error.code, message: error.message };
+            }
+            return {
+                ok: false,
+                code: "checkpoint_restore_failed",
+                message: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private async restoreSessionCheckpointInternal(
+        token: BrowserLiveSessionLifecycleToken,
+        checkpointId: string,
+    ): Promise<BrowserSessionCheckpointActionResult<{ revision: number; dirty: boolean }>> {
+        if (!this.runtime || !this.hostController || !this.sessionId || this.status !== "connected") {
+            return { ok: false, code: "live_session_not_connected", message: "恢复检查点需要已连接的编辑会话。" };
+        }
+        const restored = await this.hostController.restoreCheckpoint({
+            sessionId: this.sessionId,
+            checkpointId,
+            expectedRevision: this.revision,
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!restored.ok || !restored.data) {
+            return {
+                ok: false,
+                code: restored.error?.code || "checkpoint_restore_failed",
+                message: restored.error?.message || "恢复检查点失败。",
+            };
+        }
+
+        const cachedProject = this.checkpointProjects.get(checkpointId) ?? null;
+        const syncedProject = await this.readHydratedSessionProject(
+            restored.data.revision,
+            cachedProject,
+            token,
+        );
+        if (!syncedProject) {
+            return {
+                ok: false,
+                code: "checkpoint_sync_failed",
+                message: "检查点已恢复，但未能同步本地工程状态。",
+            };
+        }
+
+        this.revision = restored.data.revision;
+        this.dirty = restored.data.dirty;
+        this.uamFidelity = restored.data.uamFidelity;
+        this.uamFidelityReport = restored.data.uamFidelityReport
+            ? cloneJson(restored.data.uamFidelityReport)
+            : undefined;
+        this.lastSaveTarget = null;
+        this.setWorkingProject(
+            syncedProject,
+            this.projectSource === "browser_workspace" ? "BrowserWorkspace" : "UamBaseline",
+        );
+        return {
+            ok: true,
+            data: {
+                revision: this.revision,
+                dirty: this.dirty,
+            },
+        };
+    }
+
+    async discardSessionCheckpoint(
+        checkpointId: string,
+    ): Promise<BrowserSessionCheckpointActionResult<{ checkpointId: string; discarded: true }>> {
+        try {
+            return await this.runLifecycleOperation((token) =>
+                this.discardSessionCheckpointInternal(token, checkpointId),
+            );
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return { ok: false, code: error.code, message: error.message };
+            }
+            return {
+                ok: false,
+                code: "checkpoint_discard_failed",
+                message: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private async discardSessionCheckpointInternal(
+        token: BrowserLiveSessionLifecycleToken,
+        checkpointId: string,
+    ): Promise<BrowserSessionCheckpointActionResult<{ checkpointId: string; discarded: true }>> {
+        if (!this.hostController || !this.sessionId || this.status !== "connected") {
+            return { ok: false, code: "live_session_not_connected", message: "删除检查点需要已连接的编辑会话。" };
+        }
+        const discarded = await this.hostController.discardCheckpoint({
+            sessionId: this.sessionId,
+            checkpointId,
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!discarded.ok || !discarded.data) {
+            return {
+                ok: false,
+                code: discarded.error?.code || "checkpoint_discard_failed",
+                message: discarded.error?.message || "删除检查点失败。",
+            };
+        }
+        this.checkpointProjects.delete(checkpointId);
+        return {
+            ok: true,
+            data: { checkpointId: discarded.data.checkpointId, discarded: true },
+        };
+    }
+
+    private pruneStaleCheckpointProjects(activeList?: readonly BrowserSessionCheckpointSnapshot[]): void {
+        const checkpoints = activeList ?? (() => {
+            if (!this.hostController || !this.sessionId) return [];
+            const listed = this.hostController.listCheckpoints({ sessionId: this.sessionId });
+            return listed.ok && Array.isArray(listed.data) ? listed.data : [];
+        })();
+        const activeIds = new Set(checkpoints.map((item) => item.checkpointId));
+        for (const id of [...this.checkpointProjects.keys()]) {
+            if (!activeIds.has(id)) this.checkpointProjects.delete(id);
+        }
+    }
+
+    private async readHydratedSessionProject(
+        expectedRevision: number,
+        fallbackProject: unknown | null,
+        token: BrowserLiveSessionLifecycleToken,
+    ): Promise<unknown | null> {
+        if (!this.runtime || !this.sessionId) return fallbackProject ? cloneProjectSharingBytes(fallbackProject) : null;
+        if (typeof this.runtime.readSessionState !== "function") {
+            return fallbackProject ? cloneProjectSharingBytes(fallbackProject) : null;
+        }
+        const read = this.runtime.readSessionState({
+            sessionId: this.sessionId,
+            expectedRevision,
+        });
+        if (!read.ok || !read.data?.project) {
+            return fallbackProject ? cloneProjectSharingBytes(fallbackProject) : null;
+        }
+        const project = cloneJson(read.data.project) as {
+            packages?: Array<{
+                id?: string;
+                resources?: Array<{
+                    id?: string;
+                    kind?: string;
+                    sourceBytes?: Uint8Array;
+                }>;
+            }>;
+        };
+        const fallbackBytes = indexProjectResourceBytes(fallbackProject);
+        const missingSelectors: EditorResourceSelector[] = [];
+        const targetByKey = new Map<string, { sourceBytes?: Uint8Array }>();
+
+        for (const pkg of project.packages || []) {
+            if (!pkg?.id || !Array.isArray(pkg.resources)) continue;
+            for (const resource of pkg.resources) {
+                if (!resource?.id || resource.kind === "component") continue;
+                const key = `${pkg.id}\0${resource.id}`;
+                targetByKey.set(key, resource);
+                const cached = fallbackBytes.get(key) ?? this.getResourceSourceBytes({
+                    packageId: pkg.id,
+                    resourceId: resource.id,
+                });
+                if (cached) {
+                    resource.sourceBytes = cached;
+                } else {
+                    missingSelectors.push({ packageId: pkg.id, resourceId: resource.id });
+                }
+            }
+        }
+
+        if (missingSelectors.length > 0 && this.hostController) {
+            const batchSize = 64;
+            for (let offset = 0; offset < missingSelectors.length; offset += batchSize) {
+                const slice = missingSelectors.slice(offset, offset + batchSize);
+                const batch = await this.hostController.readResourceBytesBatch({
+                    sessionId: this.sessionId,
+                    expectedRevision,
+                    selectors: slice,
+                });
+                this.assertLifecycleCurrent(token, true);
+                if (!batch.ok || !batch.data) continue;
+                for (const item of batch.data.items) {
+                    if (item.sourceBytes instanceof Uint8Array && item.sourceBytes.byteLength > 0) {
+                        const target = targetByKey.get(`${item.selector.packageId}\0${item.selector.resourceId}`);
+                        if (target) target.sourceBytes = item.sourceBytes;
+                    }
+                }
+            }
+        }
+        return project;
     }
 
     queryResourceReferences(
@@ -628,11 +1132,17 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
 
     async publishRuntimeBundle(
         snapshot: EditorProjectSnapshot,
-        options: { packageIds?: string[]; branch?: string } = {},
+        options: {
+            packageIds?: string[];
+            branch?: string;
+            projectType?: BrowserPublishProjectType;
+        } = {},
     ): Promise<{
         success: boolean;
         fileCount: number;
         packageCount: number;
+        projectType: BrowserPublishProjectType;
+        updatedRuntimePreview: boolean;
         diagnostics: Array<{ level: string; message: string }>;
         archive?: BrowserWorkspaceExport;
     }> {
@@ -650,11 +1160,17 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     private async publishRuntimeBundleInternal(
         token: BrowserLiveSessionLifecycleToken,
         snapshot: EditorProjectSnapshot,
-        options: { packageIds?: string[]; branch?: string },
+        options: {
+            packageIds?: string[];
+            branch?: string;
+            projectType?: BrowserPublishProjectType;
+        },
     ): Promise<{
         success: boolean;
         fileCount: number;
         packageCount: number;
+        projectType: BrowserPublishProjectType;
+        updatedRuntimePreview: boolean;
         diagnostics: Array<{ level: string; message: string }>;
         archive?: BrowserWorkspaceExport;
     }> {
@@ -665,18 +1181,26 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             throw new Error("Browser publish requires a connected workspace-backed OpenFairyGUI session.");
         }
 
+        const supportedTargets = this.getSupportedPublishProjectTypes();
+        const targetProjectType: BrowserPublishProjectType = options.projectType
+            && supportedTargets.includes(options.projectType)
+            ? options.projectType
+            : "layabox";
+        const isLayaPreviewTarget = targetProjectType === "layabox";
+
         const reader = new backendModule.ProjectReader(this.fileSystem);
         const document = await reader.read(this.projectStorage.getFairyPath(), {
             includeBinaryData: true,
             hydrateResourceBytes: true,
         });
         this.assertLifecycleCurrent(token, true);
-        const output = ".fairygui-runtime";
+        const output = isLayaPreviewTarget ? ".fairygui-runtime" : targetProjectType;
+        const memoryOutput = isLayaPreviewTarget ? null : createInMemoryPublishOutputAdapter();
         const result = await backendModule.publishBrowser({
             document,
             sourceFileSystem: this.fileSystem,
-            outputFileSystem: adapter,
-            projectType: "layabox",
+            outputFileSystem: memoryOutput ? memoryOutput.adapter : adapter,
+            projectType: targetProjectType,
             output,
             packages: options.packageIds?.flatMap((id) => {
                 const name = snapshot.packages.find((pkg) => pkg.id === id)?.name;
@@ -687,11 +1211,33 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         });
         this.assertLifecycleCurrent(token, true);
         if (!result.success) {
-            return { success: false, fileCount: result.files.length, packageCount: 0, diagnostics: result.diagnostics };
+            return {
+                success: false,
+                fileCount: result.files.length,
+                packageCount: 0,
+                projectType: targetProjectType,
+                updatedRuntimePreview: false,
+                diagnostics: result.diagnostics,
+            };
+        }
+
+        const publishedIds = options.packageIds ? new Set(options.packageIds) : null;
+        if (!isLayaPreviewTarget && memoryOutput) {
+            const exportedFiles = memoryOutput.getFiles();
+            const publishedPackageCount = snapshot.packages.filter((pkg) => !publishedIds || publishedIds.has(pkg.id)).length;
+            const archive = await this.projectStorage.exportFilesAsZip(exportedFiles, targetProjectType);
+            return {
+                success: true,
+                fileCount: result.files.length,
+                packageCount: publishedPackageCount,
+                projectType: targetProjectType,
+                updatedRuntimePreview: false,
+                diagnostics: result.diagnostics,
+                archive,
+            };
         }
 
         const publishedFiles = result.files.map((file) => file.path.replaceAll("\\", "/").split("/").pop() || "");
-        const publishedIds = options.packageIds ? new Set(options.packageIds) : null;
         const packages = snapshot.packages.flatMap((pkg) => {
             if (publishedIds && !publishedIds.has(pkg.id)) return [];
             const files = publishedFiles.filter((file) =>
@@ -734,6 +1280,8 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             success: true,
             fileCount: result.files.length,
             packageCount: packages.length,
+            projectType: targetProjectType,
+            updatedRuntimePreview: true,
             diagnostics: result.diagnostics,
             archive,
         };
@@ -787,6 +1335,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     private clearSessionState(): void {
         this.status = "idle";
         this.runtime = null;
+        this.hostController = null;
         this.backendModule = null;
         this.fileSystem = null;
         this.sessionId = "";
@@ -804,6 +1353,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         this.workspaceRestoreStatus = "unavailable";
         this.workspaceRestoreMessage = "";
         this.workingProject = null;
+        this.checkpointProjects.clear();
         this.resourceBytesIndexProject = null;
         this.resourceBytesIndex.clear();
         this.currentProjectSnapshot = null;
@@ -964,8 +1514,10 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                     throw new Error(closed.error?.message || "Failed to close the previous browser live session.");
                 }
                 this.runtime = null;
+                this.hostController = null;
                 this.sessionId = "";
                 this.lockHeld = false;
+                this.checkpointProjects.clear();
             }
             const [baseline, backendModule] = await Promise.all([
                 loadBrowserLiveSessionBaseline(),
@@ -1009,7 +1561,19 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             }
 
             this.runtime = runtime;
+            this.hostController = typeof backendModule.createBackendHostController === "function"
+                ? backendModule.createBackendHostController(runtime)
+                : null;
             this.backendModule = backendModule;
+            this.checkpointProjects.clear();
+            registerOpenFairyGuiCoreUtilities({
+                encodeJta: backendModule.encodeJta,
+                parseJta: backendModule.parseJta,
+                extractTranslationStrings: backendModule.extractTranslationStrings,
+                parseStringsXml: backendModule.parseStringsXml,
+                serializeStringsXml: backendModule.serializeStringsXml,
+                browserPublishProjectTypes: backendModule.BROWSER_PUBLISH_PROJECT_TYPES,
+            });
             this.sessionId = opened.data.sessionId;
             this.revision = opened.data.revision;
             this.dirty = opened.data.dirty;
@@ -1031,7 +1595,9 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             }
             this.status = "failed";
             this.runtime = null;
+            this.hostController = null;
             this.backendModule = null;
+            this.checkpointProjects.clear();
             this.fileSystem = null;
             this.sessionId = "";
             this.uamFidelity = undefined;
@@ -1797,7 +2363,146 @@ async function importBrowserBackendBundle(): Promise<BrowserBackendModule> {
         throw new Error("Editor backend browser bundle does not export BackendRuntime.");
     }
 
+    registerOpenFairyGuiCoreUtilities({
+        encodeJta: backendModule.encodeJta,
+        parseJta: backendModule.parseJta,
+        extractTranslationStrings: backendModule.extractTranslationStrings,
+        parseStringsXml: backendModule.parseStringsXml,
+        serializeStringsXml: backendModule.serializeStringsXml,
+        browserPublishProjectTypes: backendModule.BROWSER_PUBLISH_PROJECT_TYPES,
+    });
+
     return backendModule;
+}
+
+function cloneProjectSharingBytes<T>(value: T): T {
+    if (value instanceof Uint8Array) return value;
+    if (Array.isArray(value)) return value.map((item) => cloneProjectSharingBytes(item)) as T;
+    if (value && typeof value === "object") {
+        const cloned: Record<string, unknown> = {};
+        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+            cloned[key] = cloneProjectSharingBytes(entry);
+        }
+        return cloned as T;
+    }
+    return value;
+}
+
+function indexProjectResourceBytes(project: unknown): Map<string, Uint8Array> {
+    const index = new Map<string, Uint8Array>();
+    if (!project || typeof project !== "object") return index;
+    const packages = (project as {
+        packages?: Array<{ id?: string; resources?: Array<{ id?: string; sourceBytes?: unknown }> }>;
+    }).packages;
+    if (!Array.isArray(packages)) return index;
+    for (const pkg of packages) {
+        if (!pkg?.id || !Array.isArray(pkg.resources)) continue;
+        for (const resource of pkg.resources) {
+            if (resource?.id && resource.sourceBytes instanceof Uint8Array && resource.sourceBytes.byteLength > 0) {
+                index.set(`${pkg.id}\0${resource.id}`, resource.sourceBytes);
+            }
+        }
+    }
+    return index;
+}
+
+function createInMemoryPublishOutputAdapter(): {
+    adapter: BrowserProjectStorageAdapter;
+    getFiles: () => Array<{ path: string; data: Uint8Array }>;
+} {
+    const files = new Map<string, Uint8Array>();
+    const dirs = new Set<string>([""]);
+    const normalize = (raw: string): string => {
+        const cleaned = raw.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/^\/+/, "").replace(/\/+$/, "");
+        return cleaned === "." ? "" : cleaned;
+    };
+    const textEncoder = new TextEncoder();
+    const textDecoder = new TextDecoder();
+    const adapter: BrowserProjectStorageAdapter = {
+        join: (...parts: string[]) => normalize(parts.filter(Boolean).join("/")),
+        dirname(filePath: string): string {
+            const normalized = normalize(filePath);
+            const slash = normalized.lastIndexOf("/");
+            return slash > 0 ? normalized.slice(0, slash) : "";
+        },
+        resolve: (...parts: string[]) => normalize(parts.filter(Boolean).join("/")),
+        async mkdir(dirPath: string): Promise<void> {
+            const normalized = normalize(dirPath);
+            if (!normalized) return;
+            const segments = normalized.split("/");
+            let current = "";
+            for (const segment of segments) {
+                current = current ? `${current}/${segment}` : segment;
+                dirs.add(current);
+            }
+        },
+        async readFile(filePath: string): Promise<string> {
+            const data = files.get(normalize(filePath));
+            if (!data) throw new Error(`File not found: ${filePath}`);
+            return textDecoder.decode(data);
+        },
+        async readFileRaw(filePath: string): Promise<Uint8Array> {
+            const data = files.get(normalize(filePath));
+            if (!data) throw new Error(`File not found: ${filePath}`);
+            return data.slice();
+        },
+        async writeFile(filePath: string, content: string): Promise<void> {
+            await adapter.writeFileRaw(filePath, textEncoder.encode(content));
+        },
+        async writeFileRaw(filePath: string, data: Uint8Array): Promise<void> {
+            const normalized = normalize(filePath);
+            const slash = normalized.lastIndexOf("/");
+            if (slash > 0) await adapter.mkdir(normalized.slice(0, slash));
+            files.set(normalized, data.slice());
+        },
+        async unlink(filePath: string): Promise<void> {
+            files.delete(normalize(filePath));
+        },
+        async rmdir(dirPath: string): Promise<void> {
+            const normalized = normalize(dirPath);
+            dirs.delete(normalized);
+            for (const key of [...files.keys()]) {
+                if (key === normalized || key.startsWith(`${normalized}/`)) files.delete(key);
+            }
+        },
+        async readdir(dirPath: string): Promise<string[]> {
+            const normalized = normalize(dirPath);
+            const prefix = normalized ? `${normalized}/` : "";
+            const entries = new Set<string>();
+            for (const key of files.keys()) {
+                if (!key.startsWith(prefix)) continue;
+                const rest = key.slice(prefix.length);
+                if (rest) entries.add(rest.split("/")[0]);
+            }
+            for (const dir of dirs) {
+                if (!dir || !dir.startsWith(prefix)) continue;
+                const rest = dir.slice(prefix.length);
+                if (rest) entries.add(rest.split("/")[0]);
+            }
+            return [...entries];
+        },
+        async exists(targetPath: string): Promise<boolean> {
+            const normalized = normalize(targetPath);
+            return files.has(normalized) || dirs.has(normalized);
+        },
+        async stat(targetPath: string): Promise<{ kind: "file" | "directory" }> {
+            const normalized = normalize(targetPath);
+            if (files.has(normalized)) return { kind: "file" };
+            if (dirs.has(normalized)) return { kind: "directory" };
+            throw new Error(`Path not found: ${targetPath}`);
+        },
+        async clear(): Promise<void> {
+            files.clear();
+            dirs.clear();
+            dirs.add("");
+        },
+    };
+    return {
+        adapter,
+        getFiles: () => [...files.entries()]
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([path, data]) => ({ path, data })),
+    };
 }
 
 async function probeFirstAvailableUrl(urls: string[], label: string): Promise<string> {

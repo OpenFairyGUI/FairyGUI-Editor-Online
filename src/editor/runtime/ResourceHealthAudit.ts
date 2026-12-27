@@ -63,9 +63,15 @@ function issueLabel(kind: ResourceHealthIssueKind, entries: ResourceHealthEntry[
         : `${first?.packageName || "Package"}${first?.path || "/"}${first?.name || "resource"}: ${entries.length} conflicts`;
 }
 
+export interface ResourceHealthDigestEntry {
+    byteLength: number | null;
+    sha256?: string | null;
+}
+
 export async function auditProjectResources(
     projectValue: unknown,
     countIncomingReferences: (selector: EditorResourceSelector) => number,
+    resourceDigests?: ReadonlyMap<string, ResourceHealthDigestEntry>,
 ): Promise<ResourceHealthReport> {
     const project = record(projectValue);
     const resources: ResourceRecord[] = [];
@@ -131,9 +137,18 @@ export async function auditProjectResources(
     }
 
     const duplicateCandidates = new Map<string, ResourceRecord[]>();
-    await Promise.all(resources.filter((resource) => resource.sourceBytes?.byteLength).map(async (resource) => {
-        const bytes = resource.sourceBytes!;
-        const key = `${resource.resourceKind}:${bytes.byteLength}:${await digest(bytes)}`;
+    await Promise.all(resources.map(async (resource) => {
+        const digestKey = `${resource.packageId}\0${resource.resourceId}`;
+        const cached = resourceDigests?.get(digestKey);
+        let byteLength = cached?.byteLength ?? null;
+        let sha256 = typeof cached?.sha256 === "string" && cached.sha256.length > 0 ? cached.sha256 : null;
+        if (!sha256 || !byteLength) {
+            const bytes = resource.sourceBytes;
+            if (!bytes?.byteLength) return;
+            byteLength = bytes.byteLength;
+            sha256 = await digest(bytes);
+        }
+        const key = `${resource.resourceKind}:${byteLength}:${sha256}`;
         const entries = duplicateCandidates.get(key) || [];
         entries.push(resource);
         duplicateCandidates.set(key, entries);

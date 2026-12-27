@@ -1706,8 +1706,8 @@ for (const snippet of [
     "const bootstrap = await this.bootstrapWorkspace()",
     "publishRuntimeBundleInternal(",
     "sourceFileSystem: this.fileSystem",
-    'outputFileSystem: adapter',
-    'output = ".fairygui-runtime"',
+    "outputFileSystem: memoryOutput ? memoryOutput.adapter : adapter",
+    'const output = isLayaPreviewTarget ? ".fairygui-runtime" : targetProjectType;',
     "await adapter.writeFile(manifestPath",
 ]) {
     assert(phase7Bridge.includes(snippet), `Missing browser runtime publish wiring: ${snippet}`);

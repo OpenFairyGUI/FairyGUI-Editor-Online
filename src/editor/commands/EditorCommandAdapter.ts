@@ -54,16 +54,23 @@ export class EditorCommandAdapter {
     private savedStateId = 0;
     private savedAnchorStateId = 0;
     private readonly savedDivergedDocumentIds = new Set<string>();
+    private savedDivergedHasNonComponentChanges = false;
     private nextStateId = 0;
     private commandLog: EditorCommandHistoryEntry[] = [];
     private commandSequence = 0;
     private liveSessionRuntime: BrowserLiveSessionRuntime | null = null;
     private liveSnapshotSynchronized = true;
 
-    reset(snapshot: EditorProjectSnapshot, revision = 0): void {
+    reset(snapshot: EditorProjectSnapshot, revision = 0, options?: { dirty?: boolean }): void {
         this.clear();
         this.snapshot = snapshot;
         this.revision = revision;
+        if (options?.dirty === true) {
+            this.currentStateId = 1;
+            this.savedStateId = 0;
+            this.savedAnchorStateId = 0;
+            this.nextStateId = 1;
+        }
         this.liveSnapshotSynchronized = true;
     }
 
@@ -76,6 +83,7 @@ export class EditorCommandAdapter {
         this.savedStateId = 0;
         this.savedAnchorStateId = 0;
         this.savedDivergedDocumentIds.clear();
+        this.savedDivergedHasNonComponentChanges = false;
         this.nextStateId = 0;
         this.commandLog = [];
         this.commandSequence = 0;
@@ -152,6 +160,32 @@ export class EditorCommandAdapter {
         this.savedStateId = stateId;
         this.savedAnchorStateId = stateId;
         this.savedDivergedDocumentIds.clear();
+        this.savedDivergedHasNonComponentChanges = false;
+    }
+
+    hasTrackedDirtyHistory(): boolean {
+        return this.history.length > 0
+            || this.redoStack.length > 0
+            || this.savedDivergedDocumentIds.size > 0
+            || this.savedDivergedHasNonComponentChanges;
+    }
+
+    hasNonComponentDirtyChanges(): boolean {
+        if (!this.isDirty()) return false;
+        if (this.savedDivergedHasNonComponentChanges) return true;
+        if (this.currentStateId === this.savedAnchorStateId) return false;
+        if (this.history.length > 0 && this.history[0].beforeStateId === this.savedAnchorStateId) {
+            return this.historyEntriesHaveNonComponentChanges(this.history, 0);
+        }
+        const savedHistoryIndex = this.history.findIndex((entry) => entry.afterStateId === this.savedAnchorStateId);
+        if (savedHistoryIndex >= 0) {
+            return this.historyEntriesHaveNonComponentChanges(this.history, savedHistoryIndex + 1);
+        }
+        const savedRedoIndex = this.redoStack.findIndex((entry) => entry.afterStateId === this.savedAnchorStateId);
+        if (savedRedoIndex >= 0) {
+            return this.historyEntriesHaveNonComponentChanges(this.redoStack, savedRedoIndex);
+        }
+        return false;
     }
 
     getDirtyDocumentIds(): Set<string> {
@@ -973,6 +1007,9 @@ export class EditorCommandAdapter {
         );
         if (savedRedoIndex >= 0) {
             this.collectHistoryDocumentIds(this.redoStack, savedRedoIndex, this.savedDivergedDocumentIds);
+            if (this.historyEntriesHaveNonComponentChanges(this.redoStack, savedRedoIndex)) {
+                this.savedDivergedHasNonComponentChanges = true;
+            }
             this.savedAnchorStateId = this.currentStateId;
         }
         const beforeStateId = this.currentStateId;
@@ -984,6 +1021,43 @@ export class EditorCommandAdapter {
 
     private isDirty(): boolean {
         return this.currentStateId !== this.savedStateId;
+    }
+
+    private historyEntriesHaveNonComponentChanges(
+        entries: readonly CommandHistoryGroup[],
+        startIndex: number,
+    ): boolean {
+        for (let index = startIndex; index < entries.length; index += 1) {
+            const entry = entries[index];
+            for (const op of [...entry.forwardOperations, ...entry.inverseOperations]) {
+                if (!this.isSingleComponentContentOperation(op)) return true;
+            }
+        }
+        return false;
+    }
+
+    private isSingleComponentContentOperation(operation: EditorCommandOperation): boolean {
+        switch (operation.kind) {
+            case "setDisplayNodeProps":
+            case "setComponentProps":
+            case "attachDisplayNode":
+            case "detachDisplayNode":
+            case "addController":
+            case "updateController":
+            case "removeController":
+            case "addTransition":
+            case "updateTransition":
+            case "removeTransition":
+            case "addLookGear":
+            case "updateLookGear":
+            case "removeLookGear":
+            case "addGear":
+            case "updateGear":
+            case "removeGear":
+                return true;
+            default:
+                return false;
+        }
     }
 
     private collectHistoryDocumentIds(

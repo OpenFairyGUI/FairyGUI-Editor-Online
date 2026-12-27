@@ -14,6 +14,11 @@
 
 已有浏览器工作区必须通过 `BackendRuntime({ fileSystem }).openSession({ projectPath })` 打开，由后端读取源工程并报告保真度与结构化 `uamFidelityReport`。无法读取、工程提升失败或保真度为 `unsupported` 时，保存和物化操作必须保持零写入并在故障引导弹窗展示失败原因与差异路径，不能静默回退为默认工程。
 
+会话同时通过 `createBackendHostController(runtime)` 接入 OpenFairyGUI `0.15.0` 的宿主控制面：
+- `getSessionDirtySummary` 提供相对 `cleanBaselineProject` 的权威脏组件/脏包清单，驱动文档标签页未保存指示点与“发布已修改”；
+- `revertSession` 与 `createCheckpoint` / `listCheckpoints` / `restoreCheckpoint` / `discardCheckpoint` 支撑「文件 → 还原到上次保存… / 会话检查点…」及唯一脏组件关闭时的 `SaveConfirmDialog` 确认；
+- `listResourceDigests` 与 `readResourceBytesBatch` 为资源健康审计提供后端缓存 SHA-256 摘要，并配合检查点恢复补齐二进制资源字节。
+
 `openProjectSession()` 只用于明确的空工作区初始化或内部内存验证。活跃工作区使用 Web Locks 阻止第二个标签同时写入；页面刷新或终止后锁必须可释放并重新打开。
 
 ## 事务规则
@@ -40,7 +45,7 @@
 
 项目严格遵循上游 OpenFairyGUI 契约，不在应用层绕过 UAM 或做私有 XML hack：
 
-- **发布与代码生成**：浏览器端仅开放 Laya exporter（不开放非 Laya exporter 与 definition-only）；浏览器端代码生成（codegen）在零输出前显式拒绝；不复刻桌面 AIR 全量本地化编辑面板。
+- **发布与代码生成**：画布与 `TestView` 预览固定使用 LayaBox 运行时包；发布设置已开放 `BROWSER_PUBLISH_PROJECT_TYPES`（`layabox`/`cocoscreator`/`unity`/`threejs`/`egret`）目标导出（非 Laya 目标写入隔离内存文件系统并直接导出 ZIP，不污染工作区 `.fairygui-runtime/`）；浏览器端代码生成（codegen）在零输出前显式拒绝（上游 `#223` 跟踪）；不开放 definition-only 与 AIR 全量本地化编辑面板；JTA 帧导入与 `strings.xml` 读写优先委托 `@openfairygui/core` 原生 `encodeJta`（开启 `deduplicateTextures`）与 `parseStringsXml`/`serializeStringsXml`。
 - **资源审计与引用替换**：跨分支重复资源、未水合位图字体及 `.fnt` 字形 `img=` 引用按上游契约 fail-closed 保持只读拦截；位图字体在 `package.xml` 中无独立 `atlas` 属性，其图集归属由绑定图片的纹理集决定。
 - **节点与动效约束**：悬空 transition target 由 preflight 拒绝而非静默修复；`GGroup`/`GLoader3D` 无 pivot，`GMovieClip` 无 anchor，`Loader`/`Loader3D` 拒绝加入 group membership。
 - **二进制资产导入边界**：所有二进制导入必须携带真实 `File.arrayBuffer()` 字节；BMFont 与 Sprite Sheet 多文件导入采用单次原生多选以符合 Chromium 手势策略；多页/二进制 BMFont、嵌入复合 URI 以及含跨包外部依赖的整包 `.fairypackage` 导入保持 preflight 拒绝。

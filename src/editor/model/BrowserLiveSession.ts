@@ -141,6 +141,90 @@ export type BrowserLiveComponentPreviewResult =
     | { ok: true; data: BrowserLiveComponentPreviewData }
     | { ok: false; code: string; message: string };
 
+export type BrowserPublishProjectType = "layabox" | "cocoscreator" | "unity" | "threejs" | "egret";
+
+export const BROWSER_PUBLISH_PROJECT_TYPE_LIST: readonly BrowserPublishProjectType[] = [
+    "layabox",
+    "cocoscreator",
+    "unity",
+    "threejs",
+    "egret",
+];
+
+export interface BrowserSessionDirtyPackageChange {
+    packageId: string;
+    packageName: string;
+    change: "added" | "removed" | "updated";
+}
+
+export interface BrowserSessionDirtyResourceChange {
+    packageId: string;
+    resourceId: string;
+    resourceName: string;
+    kind: string;
+    change: "added" | "removed" | "updated";
+}
+
+export interface BrowserSessionDirtySummary {
+    sessionId: string;
+    revision: number;
+    lastSavedRevision: number;
+    dirty: boolean;
+    projectSettingsChanged: boolean;
+    branchesChanged: boolean;
+    changedPackages: BrowserSessionDirtyPackageChange[];
+    changedResources: BrowserSessionDirtyResourceChange[];
+}
+
+export interface BrowserSessionCheckpointSnapshot {
+    checkpointId: string;
+    sessionId: string;
+    revision: number;
+    dirty: boolean;
+    createdAt: string;
+    label?: string;
+}
+
+export type BrowserSessionRevertResult =
+    | { ok: true; revision: number; dirty: boolean; uamFidelity?: "full" | "unsupported"; uamFidelityReport?: UamFidelityReport }
+    | { ok: false; code: string; message: string };
+
+export type BrowserSessionCheckpointActionResult<T> =
+    | { ok: true; data: T }
+    | { ok: false; code: string; message: string };
+
+export interface BrowserResourceDigestEntry {
+    packageId: string;
+    resourceId: string;
+    name: string;
+    kind: string;
+    fileName?: string;
+    byteLength: number | null;
+    sha256?: string | null;
+}
+
+export interface BrowserResourceDigestsSnapshot {
+    sessionId: string;
+    revision: number;
+    resources: BrowserResourceDigestEntry[];
+}
+
+export interface BrowserResourceBytesBatchItem {
+    selector: {
+        packageId: string;
+        resourceId: string;
+    };
+    byteLength: number;
+    sourceBytes: Uint8Array;
+}
+
+export interface BrowserResourceBytesBatchSnapshot {
+    sessionId: string;
+    revision: number;
+    totalBytes: number;
+    items: BrowserResourceBytesBatchItem[];
+}
+
 export interface BrowserLiveSessionRuntime {
     getState(): BrowserLiveSessionState;
     getProjectSnapshot(): EditorProjectSnapshot | null;

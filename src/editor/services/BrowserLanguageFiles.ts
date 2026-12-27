@@ -5,6 +5,7 @@ import type {
     DisplayNodeEditableProps,
     SetDisplayNodePropsCommand,
 } from "../model/EditorCommand";
+import { getOpenFairyGuiCoreUtilities } from "./OpenFairyGuiCoreBridge";
 
 type JsonObject = Record<string, unknown>;
 
@@ -361,6 +362,15 @@ export function formatBrowserLanguageAuditCopyText(
 
 export function readBrowserLanguageValues(xml: string): Map<string, string> {
     if (xml.length > 8 * 1024 * 1024) throw new Error("Language file exceeds the 8 MiB browser limit.");
+    const upstreamParseStringsXml = getOpenFairyGuiCoreUtilities().parseStringsXml;
+    if (typeof upstreamParseStringsXml === "function") {
+        const parsed = upstreamParseStringsXml(xml);
+        const result = new Map<string, string>();
+        for (const entry of parsed.entries) {
+            if (entry.key) result.set(entry.key, entry.value);
+        }
+        return result;
+    }
     const document = new DOMParser().parseFromString(xml, "application/xml");
     if (document.querySelector("parsererror") || document.documentElement.localName !== "resources") {
         throw new Error("Language file is not valid <resources> XML.");
@@ -380,7 +390,21 @@ export function createBrowserLanguageXml(
     packageIds?: ReadonlySet<string>,
     ignoreDiscarded = true,
 ): string {
-    const rows = collectBrowserLanguageEntries(project, packageIds, ignoreDiscarded).map((entry) => {
+    const entries = collectBrowserLanguageAuditEntries(project, packageIds, ignoreDiscarded);
+    const upstreamSerializeStringsXml = getOpenFairyGuiCoreUtilities().serializeStringsXml;
+    if (typeof upstreamSerializeStringsXml === "function") {
+        return upstreamSerializeStringsXml(
+            entries.map((entry) => ({
+                key: entry.name,
+                value: preservedValues.get(entry.name) ?? entry.text,
+                packageName: entry.packageName,
+                componentName: entry.componentName,
+                nodeName: entry.nodeName,
+            })),
+            { includeComments: true, includeNodeNameAttr: true },
+        );
+    }
+    const rows = entries.map((entry) => {
         const value = preservedValues.get(entry.name) ?? entry.text;
         return `  <string name="${escapeXml(entry.name)}" mz="${escapeXml(entry.nodeName)}">${escapeXml(value)}</string>`;
     });

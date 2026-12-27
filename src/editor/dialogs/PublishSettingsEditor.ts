@@ -7,9 +7,15 @@ import {
 } from "../commands/HighRiskAuthoringTransactions";
 import type { EditorHighRiskTransaction } from "../model/EditorCommand";
 import {
+    BROWSER_PUBLISH_PROJECT_TYPE_LIST,
+    type BrowserPublishProjectType,
+} from "../model/BrowserLiveSession";
+import {
     addDialogBackground,
+    addInspectorLine,
     bindModalDialogLifecycle,
     createInspectorButton,
+    createTimelineComboBox,
     reflowNestedGroups,
 } from "../ui/EditorFormControls";
 import { requestNestedEditorTextInput } from "./EditorDialogs";
@@ -29,11 +35,20 @@ export interface PublishSettingsEditorContext {
     getWorkingProject(): unknown | null;
     getActiveDialog(): fgui.Window | null;
     setActiveDialog(dialog: fgui.Window | null): void;
+    getSupportedPublishProjectTypes?: () => readonly BrowserPublishProjectType[];
     applyPreparation(preparation: HighRiskTransactionPreparation): Promise<boolean>;
-    publish(mode: "current" | "modified" | "all"): Promise<void>;
+    publish(mode: "current" | "modified" | "all", projectType?: BrowserPublishProjectType): Promise<void>;
     setStatus(message: string): void;
     eventOwner: object;
 }
+
+const PUBLISH_TARGET_LABELS: Record<BrowserPublishProjectType, string> = {
+    layabox: "LayaBox (预览+导出)",
+    unity: "Unity (导出 ZIP)",
+    cocoscreator: "CocosCreator (导出 ZIP)",
+    threejs: "ThreeJS (导出 ZIP)",
+    egret: "Egret (导出 ZIP)",
+};
 
 function object(value: unknown): JsonObject {
     return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
@@ -631,6 +646,22 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     content.getChild("publishDesc").enabled = true;
     content.getChild("publishDesc").tooltips = "仅重新发布本次浏览器会话中修改过的包。";
 
+    const supportedTargets = options.getSupportedPublishProjectTypes?.().length
+        ? options.getSupportedPublishProjectTypes()
+        : BROWSER_PUBLISH_PROJECT_TYPE_LIST;
+    addInspectorLine(content, "publishTargetEngineLabel", "目标引擎", 398, 556, 58, "#bdbdbd");
+    const targetEngineSelect = createTimelineComboBox(
+        content,
+        "publishTargetEngine",
+        458,
+        554,
+        180,
+        supportedTargets.map((target) => PUBLISH_TARGET_LABELS[target] || target),
+        [...supportedTargets],
+        Math.max(0, supportedTargets.indexOf("layabox")),
+    );
+    targetEngineSelect.tooltips = "选择浏览器发布目标引擎：LayaBox 会同步更新画布与测试预览；其他引擎直接打包对应格式 ZIP 下载，不覆盖编辑器预览包。";
+
     const commitAndPublish = async (mode: "current" | "modified" | "all"): Promise<void> => {
         storePackagePanel();
         const jpegQuality = Number(text(globalPanel, "jpegQuality"));
@@ -733,8 +764,9 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
                 },
             })) return;
         }
+        const selectedTarget = (targetEngineSelect.value || "layabox") as BrowserPublishProjectType;
         dialog.dispose();
-        await options.publish(mode);
+        await options.publish(mode, selectedTarget);
     };
     content.getChild("publish").asButton.onClick(options.eventOwner, () => void commitAndPublish("current"));
     content.getChild("publishDesc").asButton.onClick(options.eventOwner, () => void commitAndPublish("modified"));

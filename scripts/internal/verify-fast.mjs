@@ -28,6 +28,7 @@ const steps = [
 	['Runtime preview source lifecycle', process.execPath, ['scripts/internal/verify-runtime-preview-source-lifecycle.mjs'], 0],
 	['Spine runtime loader', process.execPath, ['scripts/internal/verify-spine-runtime.mjs'], 0],
 	['OpenFairyGUI 0.14 UI features', process.execPath, ['scripts/internal/verify-openfairygui-014-ui-features.mjs'], 0],
+	['OpenFairyGUI 0.15 capabilities', process.execPath, ['scripts/internal/verify-openfairygui-015-capabilities.mjs'], 0],
 	['Editor workbench', process.execPath, ['scripts/internal/verify-editor-workbench.mjs'], 0],
 	['Desktop console', process.execPath, ['scripts/internal/verify-desktop-console-log.mjs'], 0],
 	['Project search', process.execPath, ['scripts/internal/verify-desktop-project-search.mjs'], 0],

@@ -1,6 +1,8 @@
 import type { EditorResourceSelector } from "../model/EditorCommand";
+import type { BrowserResourceDigestsSnapshot } from "../model/BrowserLiveSession";
 import {
     auditProjectResources,
+    type ResourceHealthDigestEntry,
     type ResourceHealthEntry,
     type ResourceHealthIssue,
 } from "../runtime/ResourceHealthAudit";
@@ -30,6 +32,7 @@ export interface ResourceHealthDialogContext {
     getActiveDialog(): fgui.Window | null;
     setActiveDialog(dialog: fgui.Window | null): void;
     countIncomingReferences(selector: EditorResourceSelector): number;
+    listResourceDigests?: () => Promise<BrowserResourceDigestsSnapshot | null>;
     locate(entry: ResourceHealthEntry): void;
     repair(issue: ResourceHealthIssue, entries: ResourceHealthEntry[], keeper?: ResourceHealthEntry): void;
     setDebugAttribute(name: string, value: string): void;
@@ -215,9 +218,22 @@ export function showResourceHealthDialog(context: ResourceHealthDialogContext): 
         result.text = "正在扫描资源…";
         context.setStatus("资源健康扫描已开始。");
         try {
+            const digestSnapshot = await context.listResourceDigests?.();
+            if (currentScan !== scanId || context.getActiveDialog() !== dialog) return;
+            let resourceDigests: Map<string, ResourceHealthDigestEntry> | undefined;
+            if (digestSnapshot?.resources?.length) {
+                resourceDigests = new Map();
+                for (const entry of digestSnapshot.resources) {
+                    resourceDigests.set(`${entry.packageId}\0${entry.resourceId}`, {
+                        byteLength: entry.byteLength,
+                        sha256: entry.sha256,
+                    });
+                }
+            }
             const report = await auditProjectResources(
                 context.getWorkingProject(),
                 (selector) => context.countIncomingReferences(selector),
+                resourceDigests,
             );
             if (currentScan !== scanId || context.getActiveDialog() !== dialog) return;
             for (const issue of report.issues) {

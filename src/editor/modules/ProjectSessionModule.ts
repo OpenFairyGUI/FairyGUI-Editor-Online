@@ -17,6 +17,13 @@ import type {
 } from "../model/EditorCommand";
 import type { EditorProjectSnapshot } from "../model/ProjectSnapshot";
 import type { BrowserSaveTarget } from "../model/BrowserWorkspace";
+import type {
+    BrowserSessionCheckpointActionResult,
+    BrowserSessionCheckpointSnapshot,
+    BrowserSessionDirtySummary,
+    BrowserSessionRevertResult,
+} from "../model/BrowserLiveSession";
+import { getDesktopDocumentTabId } from "../runtime/DesktopDocumentTabs";
 import type { BrowserLiveSessionIdentity } from "../services/BrowserLiveSessionBridge";
 import type { EditorModule } from "../workbench/EditorWorkbench";
 import type { FairyGuiEditorWorkbenchHost } from "../workbench/EditorShellModuleHost";
@@ -68,6 +75,59 @@ export class EditorProjectSession {
         return [...this.modifiedPackageIds];
     }
 
+    getAuthoritativeDirtySummary(): BrowserSessionDirtySummary | null {
+        return this.liveSessionBridge.getSessionDirtySummary();
+    }
+
+    getAuthoritativeDirtyDocumentIds(): Set<string> {
+        const summary = this.liveSessionBridge.getSessionDirtySummary();
+        if (summary && !summary.dirty) return new Set();
+        // OpenFairyGUI@0.15.0 getSessionDirtySummary() currently reports lift-vs-normalize drift on untouched resources
+        // for openSession() workspaces (upstream #224). Prefer exact per-transaction tracking whenever command history
+        // is present, and fall back to backend summary only when history was cleared (e.g. after restoring a dirty checkpoint).
+        if (this.commandAdapter.hasTrackedDirtyHistory()) {
+            return this.commandAdapter.getDirtyDocumentIds();
+        }
+        if (summary?.dirty) {
+            const dirty = new Set<string>();
+            for (const changed of summary.changedResources) {
+                if (changed.kind === "component" && changed.change !== "removed") {
+                    dirty.add(getDesktopDocumentTabId({
+                        packageId: changed.packageId,
+                        componentId: changed.resourceId,
+                    }));
+                }
+            }
+            return dirty;
+        }
+        return this.commandAdapter.getDirtyDocumentIds();
+    }
+
+    isSoleDirtyComponent(packageId: string, componentId: string): boolean {
+        if (!this.commandAdapter.getSessionState().dirty) return false;
+        const targetId = getDesktopDocumentTabId({ packageId, componentId });
+        if (this.commandAdapter.hasTrackedDirtyHistory()) {
+            if (this.commandAdapter.hasNonComponentDirtyChanges()) return false;
+            const dirtyDocs = this.commandAdapter.getDirtyDocumentIds();
+            return dirtyDocs.size === 1 && dirtyDocs.has(targetId);
+        }
+        const summary = this.liveSessionBridge.getSessionDirtySummary();
+        if (!summary?.dirty || summary.projectSettingsChanged || summary.branchesChanged) return false;
+        if (summary.changedResources.length !== 1) return false;
+        const only = summary.changedResources[0];
+        return (
+            only.kind === "component"
+            && only.change === "updated"
+            && only.packageId === packageId
+            && only.resourceId === componentId
+        );
+    }
+
+    canRevertWorkspace(): boolean {
+        return this.commandAdapter.getSessionState().dirty
+            && this.liveSessionBridge.canRevertWorkspace();
+    }
+
     markPackagesPublished(packageIds: string[]): void {
         for (const packageId of packageIds) this.modifiedPackageIds.delete(packageId);
     }
@@ -86,12 +146,17 @@ export class EditorProjectSession {
         return () => this.snapshotSyncListeners.delete(listener);
     }
 
-    resetSnapshot(snapshot: EditorProjectSnapshot, revision = 0): void {
+    resetSnapshot(
+        snapshot: EditorProjectSnapshot,
+        revision = 0,
+        options?: { dirty?: boolean; preserveModifiedPackages?: boolean },
+    ): void {
         const previous = this.currentSnapshot;
         this.currentSnapshot = snapshot;
-        this.commandAdapter.reset(snapshot, revision);
+        if (options?.dirty) this.commandAdapter.reset(snapshot, revision, { dirty: true });
+        else this.commandAdapter.reset(snapshot, revision);
         this.currentLastResult = null;
-        this.modifiedPackageIds.clear();
+        if (!options?.preserveModifiedPackages) this.modifiedPackageIds.clear();
         for (const listener of this.snapshotResetListeners) listener(snapshot, previous);
     }
 
@@ -186,6 +251,77 @@ export class EditorProjectSession {
             await this.commandAdapter.redoLastWithRuntime(),
             notify,
         );
+    }
+
+    async revertWorkspaceNow(): Promise<
+        | { ok: true; revision: number; snapshot: EditorProjectSnapshot }
+        | { ok: false; code: string; message: string }
+    > {
+        if (!this.commandAdapter.isLiveSessionAligned()) {
+            return {
+                ok: false,
+                code: "live_session_unaligned",
+                message: "当前会话与后端版本不一致，请先重新连接工作区。",
+            };
+        }
+        const reverted: BrowserSessionRevertResult = await this.liveSessionBridge.revertWorkspace();
+        if (!reverted.ok) return reverted;
+        const snapshot = this.liveSessionBridge.getProjectSnapshot();
+        if (!snapshot) {
+            return {
+                ok: false,
+                code: "revert_snapshot_missing",
+                message: "工作区已还原，但未能生成工程快照。",
+            };
+        }
+        this.resetSnapshot(snapshot, reverted.revision, { dirty: false });
+        return { ok: true, revision: reverted.revision, snapshot };
+    }
+
+    async createCheckpointNow(
+        label?: string,
+    ): Promise<BrowserSessionCheckpointActionResult<BrowserSessionCheckpointSnapshot>> {
+        if (!this.commandAdapter.isLiveSessionAligned()) {
+            return { ok: false, code: "live_session_unaligned", message: "当前会话未对齐，无法创建检查点。" };
+        }
+        return this.liveSessionBridge.createSessionCheckpoint(label);
+    }
+
+    listCheckpoints(): BrowserSessionCheckpointSnapshot[] {
+        return this.liveSessionBridge.listSessionCheckpoints();
+    }
+
+    async restoreCheckpointNow(
+        checkpointId: string,
+    ): Promise<
+        | { ok: true; revision: number; dirty: boolean; snapshot: EditorProjectSnapshot }
+        | { ok: false; code: string; message: string }
+    > {
+        if (!this.commandAdapter.isLiveSessionAligned()) {
+            return { ok: false, code: "live_session_unaligned", message: "当前会话未对齐，无法恢复检查点。" };
+        }
+        const restored = await this.liveSessionBridge.restoreSessionCheckpoint(checkpointId);
+        if (!restored.ok) return restored;
+        const snapshot = this.liveSessionBridge.getProjectSnapshot();
+        if (!snapshot) {
+            return { ok: false, code: "checkpoint_snapshot_missing", message: "检查点已恢复，但未能重建工程快照。" };
+        }
+        this.resetSnapshot(snapshot, restored.data.revision, {
+            dirty: restored.data.dirty,
+            preserveModifiedPackages: true,
+        });
+        return {
+            ok: true,
+            revision: restored.data.revision,
+            dirty: restored.data.dirty,
+            snapshot,
+        };
+    }
+
+    async discardCheckpointNow(
+        checkpointId: string,
+    ): Promise<BrowserSessionCheckpointActionResult<{ checkpointId: string; discarded: true }>> {
+        return this.liveSessionBridge.discardSessionCheckpoint(checkpointId);
     }
 
     async saveWorkspaceNow(target?: BrowserSaveTarget, notify = true) {

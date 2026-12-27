@@ -15,6 +15,8 @@ export type ShellAction =
     | "menu:help"
     | "workspace:showPanel"
     | "workspace:importProject"
+    | "workspace:revert"
+    | "workspace:checkpoints"
     | "toolbar:createPackage"
     | "toolbar:createComponent"
     | "toolbar:createButton"

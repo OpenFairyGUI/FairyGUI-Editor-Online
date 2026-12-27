@@ -160,6 +160,11 @@ for (const exportName of [
 	'liftDocumentToUamProject',
 	'parseProjectManifest',
 	'validateProjectManifest',
+	'encodeJta',
+	'parseJta',
+	'extractTranslationStrings',
+	'parseStringsXml',
+	'serializeStringsXml',
 	'applyUamTransaction',
 	'applyUamTransactionAsync',
 	'lintUamProject',
@@ -171,6 +176,11 @@ for (const exportName of [
 		`openfairygui-backend-browser.js must export ${exportName}.`,
 	);
 }
+assert(
+	Array.isArray(backendModule.BROWSER_PUBLISH_PROJECT_TYPES)
+		&& backendModule.BROWSER_PUBLISH_PROJECT_TYPES.includes('layabox'),
+	'openfairygui-backend-browser.js must export BROWSER_PUBLISH_PROJECT_TYPES.',
+);
 
 // 3. CSP-safe dynamic import & versioned asset URLs in source
 const bridgeSource = readFileSync('src/editor/services/BrowserLiveSessionBridge.ts', 'utf8');

@@ -45,6 +45,7 @@ export const DOCUMENT_AUTHORING_SERVICE = "fairygui.document-authoring";
 
 export type DocumentAuthoringEvents = {
     activateDocument(tab: DesktopDocumentTab): void;
+    requestCloseDocument?(tab: DesktopDocumentTab, event?: Laya.Event): boolean;
     closeDocument(tab: DesktopDocumentTab, event?: Laya.Event): void;
     changeGroupPathDepth(depth: number): void;
     selectPreviewNodes(nodeIds: string[], primaryNodeId: string): void;
@@ -86,6 +87,7 @@ export class EditorDocumentAuthoring {
             },
             closeDocument: (tab, event) => {
                 event?.stopPropagation();
+                if (this.events?.requestCloseDocument?.(tab, event)) return;
                 this.close(tab);
                 this.events?.closeDocument(tab, event);
             },
@@ -689,7 +691,7 @@ export class EditorDocumentAuthoring {
     }
 
     render(snapshot: EditorProjectSnapshot): void {
-        const dirtyDocuments = this.session.commandAdapter.getDirtyDocumentIds();
+        const dirtyDocuments = this.session.getAuthoritativeDirtyDocumentIds();
         this.workspace.render(snapshot, this.getActiveTab(snapshot), dirtyDocuments);
         this.syncPreviewScope(snapshot);
         this.persist(snapshot);
