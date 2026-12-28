@@ -293,12 +293,15 @@ function createMemoryStorageAdapter() {
     assert.equal(edit1.ok, true);
     assert.equal(edit1.data.dirty, true);
 
-    // Dirty summary reports dirty=true and includes the exact modified component
-    // (Note: openSession() lift-vs-normalize drift on untouched resources is tracked in OpenFairyGUI#224;
-    // normalized openProjectSession() exactness is verified separately below.)
+    // Dirty summary reports dirty=true and strictly reports ONLY the modified component (#224 fixed in 0.16.0)
     const afterEditDirty = hostController.getSessionDirtySummary({ sessionId });
     assert.equal(afterEditDirty.ok, true);
     assert.equal(afterEditDirty.data.dirty, true);
+    assert.equal(
+        afterEditDirty.data.changedResources.length,
+        1,
+        "getSessionDirtySummary must report zero false-positive untouched resources on openSession().",
+    );
     assert.ok(
         afterEditDirty.data.changedResources.some((entry) => (
             entry.packageId === targetPkg.id && entry.resourceId === targetComp.id && entry.change === "updated"

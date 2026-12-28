@@ -247,13 +247,27 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
     globalPanel.getChild("square").asButton.selected = atlas.forceSquare === true;
     globalPanel.getChild("rotation").asButton.selected = atlas.allowRotation === true;
     globalPanel.getChild("trimImage").asButton.selected = atlas.trimImage === true;
+    const codeGen = object(publish.codeGeneration);
     const allowGenCode = globalPanel.getChild("allowGenCode").asButton;
-    allowGenCode.selected = object(publish.codeGeneration).allowGenCode === true;
+    allowGenCode.selected = codeGen.allowGenCode === true;
     allowGenCode.enabled = true;
-    allowGenCode.tooltips = "浏览器端发布不支持代码生成；请关闭此项后再发布运行时资源。";
-    for (const name of ["codePath", "classNamePrefix", "memberNamePrefix", "ignoreNoname", "getMemberByName", "codePackageName"]) {
-        globalPanel.getChild(name).enabled = false;
-    }
+    allowGenCode.tooltips = "启用浏览器内置代码生成（输出至导出 ZIP 内的 code/ 隔离目录，不写入本地磁盘路径）。";
+    setText(globalPanel, "codePath", codeGen.codePath ?? "code");
+    globalPanel.getChild("codePath").enabled = false;
+    globalPanel.getChild("codePath").tooltips = "浏览器发布固定将代码写入导出 ZIP 内的 code/ 隔离目录，忽略主机本地路径。";
+    setText(globalPanel, "classNamePrefix", codeGen.classNamePrefix ?? "UI_");
+    setText(globalPanel, "memberNamePrefix", codeGen.memberNamePrefix ?? "m_");
+    globalPanel.getChild("ignoreNoname").asButton.selected = codeGen.ignoreNoname === true;
+    globalPanel.getChild("getMemberByName").asButton.selected = codeGen.getMemberByName === true;
+    setText(globalPanel, "codePackageName", codeGen.packageName ?? "");
+    const syncGlobalCodeGenFields = (): void => {
+        const enabled = allowGenCode.selected;
+        for (const name of ["classNamePrefix", "memberNamePrefix", "ignoreNoname", "getMemberByName", "codePackageName"]) {
+            globalPanel.getChild(name).enabled = enabled;
+        }
+    };
+    syncGlobalCodeGenFields();
+    allowGenCode.on(fgui.Events.STATE_CHANGED, options.eventOwner, syncGlobalCodeGenFields);
     for (const name of ["browse1", "browse2", "browse3"]) {
         const globalBrowse = globalPanel.getChild(name);
         if (globalBrowse) globalBrowse.visible = false;
@@ -390,7 +404,7 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
         const genCode = packagePanel.getChild("genCode").asButton;
         genCode.selected = current.genCode === true;
         genCode.enabled = true;
-        genCode.tooltips = "浏览器端发布不支持单包代码生成；请关闭此项后再发布运行时资源。";
+        genCode.tooltips = "为此包生成绑定代码（需同时勾选全局“允许发布代码”，随发布 ZIP 输出至 code/ 目录）。";
         setText(packagePanel, "codePath", current.codePath);
         packagePanel.getChild("codePath").enabled = false;
         renderExcluded();
@@ -678,6 +692,13 @@ export function showPublishSettingsEditor(options: PublishSettingsEditorContext)
             ? {
                 ...object(publish.codeGeneration),
                 allowGenCode: allowGenCode.selected,
+                ...(allowGenCode.selected ? {
+                    classNamePrefix: text(globalPanel, "classNamePrefix"),
+                    memberNamePrefix: text(globalPanel, "memberNamePrefix"),
+                    ignoreNoname: globalPanel.getChild("ignoreNoname").asButton.selected,
+                    getMemberByName: globalPanel.getChild("getMemberByName").asButton.selected,
+                    packageName: text(globalPanel, "codePackageName"),
+                } : {}),
             }
             : undefined;
         projectSettings.publish = {

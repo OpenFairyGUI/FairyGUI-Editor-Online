@@ -11,6 +11,7 @@ import {
 import {
     getProjectResourceUrl,
     prepareRemoveComponent,
+    prepareSetListTreeView,
     readComponentProperties,
     type HighRiskTransactionPreparation,
     type PrimitiveDisplayNodeKind
@@ -1195,26 +1196,38 @@ export class EditorShell {
         const dirtyDocuments = this.projectSession.getAuthoritativeDirtyDocumentIds();
         if (!dirtyDocuments.has(tabId)) return false;
 
-        if (!this.projectSession.canRevertWorkspace() || !this.isSoleDirtyComponentTab(documentTab)) {
+        if (!this.projectSession.canRevertComponent()) {
             this.documentAuthoring.close(documentTab);
             this.onDocumentClosed(
                 documentTab,
-                "已关闭标签页（未保存改动仍保留在当前会话中；若需放弃全部未保存更改，请使用「文件 → 还原到上次保存」）。",
+                "已关闭标签页（当前会话未支持单组件还原；未保存改动仍保留在会话中）。",
             );
             return true;
         }
 
         const label = this.formatDocumentTabLabel(documentTab);
+        const selector = {
+            packageId: documentTab.packageId,
+            componentResourceId: documentTab.componentId,
+        };
         void requestSaveConfirmDialog(this.createEditorDialogContext(), [label], "保存修改").then(async (choice) => {
             if (this.disposed || choice === "cancel") return;
             if (choice === "yes") {
-                await this.workspaceLifecycle.save();
-                if (this.disposed || this.commandAdapter.getSessionState().dirty) return;
+                const useFullSave = this.isSoleDirtyComponentTab(documentTab)
+                    || this.projectSession.workspaceLifecycle.hasDirectoryBinding()
+                    || !this.projectSession.canSaveComponents();
+                if (useFullSave) {
+                    await this.workspaceLifecycle.save();
+                    if (this.disposed || this.projectSession.getAuthoritativeDirtyDocumentIds().has(tabId)) return;
+                } else {
+                    const saved = await this.saveComponentChanges(selector, label);
+                    if (this.disposed || !saved) return;
+                }
                 this.documentAuthoring.close(documentTab);
                 this.onDocumentClosed(documentTab, `已保存并关闭组件：${label}。`);
                 return;
             }
-            const reverted = await this.revertWorkspaceChanges();
+            const reverted = await this.revertComponentChanges(selector, label);
             if (this.disposed || !reverted) return;
             this.documentAuthoring.close(documentTab);
             this.onDocumentClosed(documentTab, `已放弃修改并关闭组件：${label}。`);
@@ -1504,6 +1517,7 @@ export class EditorShell {
             case "properties:loader": this.authoringDialogs.showLoaderProperties(); return;
             case "properties:loader3d": this.authoringDialogs.showLoader3DProperties(); return;
             case "properties:list": this.authoringDialogs.showListProperties(); return;
+            case "properties:toggleListTreeView": void this.toggleSelectedListTreeView(); return;
             case "properties:listItems": this.authoringDialogs.showListItems(); return;
             case "properties:componentInstance": this.authoringDialogs.showComponentInstanceProperties(); return;
             case "properties:componentComboItems": this.authoringDialogs.showComponentInstanceComboItems(); return;
@@ -1515,6 +1529,27 @@ export class EditorShell {
             case "resourceFolder:atlas": this.resourceAuthoring.showResourceFolderPropertiesEditor(); return;
             case "display:relations": this.authoringDialogs.showRelationEditor(); return;
             case "display:gears": this.authoringDialogs.showGearEditor(); return;
+        }
+    }
+
+    private async toggleSelectedListTreeView(): Promise<void> {
+        const componentSelector = this.getSelectedComponentSelector();
+        const selectedNode = this.getSelectedDisplayNode();
+        if (!componentSelector || !selectedNode || (selectedNode.type !== "GList" && selectedNode.type !== "GTree")) {
+            return;
+        }
+        const nextTreeView = selectedNode.type !== "GTree";
+        const preparation = prepareSetListTreeView(
+            this.liveSessionBridge.getWorkingProject(),
+            { ...componentSelector, displayNodeId: selectedNode.id },
+            nextTreeView,
+        );
+        const applied = await this.applyAuthoringPreparation(preparation);
+        if (applied) {
+            this.setDebugAttribute(
+                "data-fairy-editor-list-tree-view",
+                `${selectedNode.id}:${nextTreeView ? "tree" : "list"}`,
+            );
         }
     }
 
@@ -1954,6 +1989,8 @@ export class EditorShell {
         register(["library:refresh"], () => { void this.refreshProjectSnapshot(); });
         register(["menu:file", "workspace:showPanel"], () => this.showBrowserWorkspaceSelector());
         register(["workspace:revert"], () => this.confirmRevertWorkspaceChanges());
+        register(["workspace:revertComponent"], () => this.confirmRevertActiveComponentChanges());
+        register(["workspace:saveComponent"], () => { void this.saveActiveComponentChanges(); });
         register(["workspace:checkpoints"], () => this.showSessionCheckpoints());
         register(["menu:resource"], () => this.showSelectedResourceInspector());
         register(["menu:tools"], () => this.openProjectSettingsDialog("basic"));
@@ -2574,6 +2611,24 @@ export class EditorShell {
         this.addMenuItem(menu, "workspaceMenuSave", "保存", () => {
             this.runEditorAction("save");
         }, this.editorPreferences.shortcuts.save);
+        const activeTab = this.getActiveDocumentTab();
+        const activeTabDirty = Boolean(
+            activeTab
+            && this.projectSession.getAuthoritativeDirtyDocumentIds().has(getDesktopDocumentTabId(activeTab)),
+        );
+        const saveComponentItem = this.addMenuItem(menu, "workspaceMenuSaveComponent", "保存当前组件", () => {
+            this.runEditorAction("workspace:saveComponent");
+        });
+        setEditorFormActionEnabled(
+            saveComponentItem,
+            activeTabDirty
+                && this.projectSession.canSaveComponents()
+                && !this.projectSession.workspaceLifecycle.hasDirectoryBinding(),
+        );
+        const revertComponentItem = this.addMenuItem(menu, "workspaceMenuRevertComponent", "还原当前组件…", () => {
+            this.runEditorAction("workspace:revertComponent");
+        });
+        setEditorFormActionEnabled(revertComponentItem, activeTabDirty && this.projectSession.canRevertComponent());
         const revertItem = this.addMenuItem(menu, "workspaceMenuRevert", "还原到上次保存…", () => {
             this.runEditorAction("workspace:revert");
         });
@@ -2621,6 +2676,100 @@ export class EditorShell {
             this.workspaceLifecycle.invalidateRuntime(true);
             this.setDebugAttribute("data-fairy-editor-workspace-revert", `ok:r${result.revision}`);
             this.setStatus(`已还原到上次保存的状态（修订 r${result.revision}）。`);
+            return true;
+        });
+    }
+
+    private confirmRevertActiveComponentChanges(): void {
+        const activeTab = this.getActiveDocumentTab();
+        if (!activeTab || !this.projectSession.canRevertComponent()) {
+            this.setStatus("当前没有可还原的未保存组件。");
+            return;
+        }
+        const tabId = getDesktopDocumentTabId(activeTab);
+        if (!this.projectSession.getAuthoritativeDirtyDocumentIds().has(tabId)) {
+            this.setStatus("当前组件没有未保存修改。");
+            return;
+        }
+        const label = this.formatDocumentTabLabel(activeTab);
+        const selector = { packageId: activeTab.packageId, componentResourceId: activeTab.componentId };
+        showEditorConfirmation(
+            this.createEditorDialogContext(),
+            "revertComponentConfirmDialog",
+            "还原当前组件",
+            `确定放弃组件“${label}”的未保存修改并还原到上次保存的状态吗？\n其他已修改的组件将保持不变；此操作会重置撤销历史。`,
+            "放弃修改并还原",
+            "data-fairy-editor-component-revert-confirm",
+            `正在还原组件 ${label}…`,
+            "已取消组件还原。",
+            () => {
+                void this.revertComponentChanges(selector, label);
+            },
+        );
+    }
+
+    private async saveActiveComponentChanges(): Promise<boolean> {
+        const activeTab = this.getActiveDocumentTab();
+        if (!activeTab) {
+            this.setStatus("当前没有活动的组件标签页。");
+            return false;
+        }
+        const label = this.formatDocumentTabLabel(activeTab);
+        if (this.projectSession.workspaceLifecycle.hasDirectoryBinding()) {
+            this.setStatus("当前工作区已绑定本地目录，请使用完整保存（Ctrl+S）以保持目录写回一致性。");
+            return false;
+        }
+        return this.saveComponentChanges(
+            { packageId: activeTab.packageId, componentResourceId: activeTab.componentId },
+            label,
+        );
+    }
+
+    private revertComponentChanges(
+        selector: { packageId: string; componentResourceId: string },
+        label: string,
+    ): Promise<boolean> {
+        return this.enqueueAuthoringOperation(async () => {
+            const result = await this.projectSession.revertComponentNow(selector, {
+                allowRemoveAdded: true,
+            });
+            if (!result.ok) {
+                const detail = result.reason ? `${result.code}/${result.reason}` : result.code;
+                this.setDebugAttribute("data-fairy-editor-component-revert", `failed:${detail}`);
+                this.setStatus(`还原组件“${label}”失败：${result.message}`, "error");
+                return false;
+            }
+            this.workspaceLifecycle.invalidateRuntime(true);
+            this.setDebugAttribute("data-fairy-editor-component-revert", `ok:r${result.revision}`);
+            this.setStatus(
+                `已还原组件“${label}”（修订 r${result.revision}${result.dirty ? "，仍有其他未保存修改" : "，已恢复干净状态"}）。`,
+            );
+            return true;
+        });
+    }
+
+    private saveComponentChanges(
+        selector: { packageId: string; componentResourceId: string },
+        label: string,
+    ): Promise<boolean> {
+        return this.enqueueAuthoringOperation(async () => {
+            const result = await this.projectSession.saveComponentsNow([selector]);
+            if (!result.ok) {
+                const detail = result.reason ? `${result.code}/${result.reason}` : result.code;
+                this.setDebugAttribute("data-fairy-editor-component-save", `failed:${detail}`);
+                const hint = result.reason === "component_manifest_changed"
+                    || result.reason === "unsaved_dependency"
+                    || result.reason === "component_not_in_baseline"
+                    || result.reason === "package_manifest_changed"
+                    ? "请使用完整保存（Ctrl+S）。"
+                    : "";
+                this.setStatus(`保存组件“${label}”失败：${result.message}${hint ? ` ${hint}` : ""}`, "error");
+                return false;
+            }
+            this.setDebugAttribute("data-fairy-editor-component-save", `ok:r${result.revision}`);
+            this.setStatus(
+                `已保存组件“${label}”（写入 ${result.writtenPaths.length} 个文件${result.dirty ? "，仍有其他未保存修改" : "，工作区已全部保存"}）。`,
+            );
             return true;
         });
     }

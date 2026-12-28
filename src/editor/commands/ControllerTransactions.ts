@@ -458,3 +458,62 @@ export function prepareRemoveController(
         },
     };
 }
+
+export function prepareRenameController(
+    projectValue: unknown,
+    selector: EditorComponentSelector,
+    controllerName: string,
+    newName: string,
+): HighRiskTransactionPreparation {
+    const component = findComponent(projectValue, selector);
+    const controller = findNamedController(component, controllerName);
+    const normalizedName = newName.trim();
+    if (!component || !controller?.name) {
+        return {
+            ok: false,
+            code: "controller_unavailable",
+            message: "Choose an existing controller to rename.",
+        };
+    }
+    if (!normalizedName || normalizedName.includes(",")) {
+        return {
+            ok: false,
+            code: "invalid_controller_name",
+            message: "Controller name must be a non-empty string without commas.",
+        };
+    }
+    if (normalizedName === controller.name) {
+        return {
+            ok: false,
+            code: "controller_name_unchanged",
+            message: "Controller name is unchanged.",
+        };
+    }
+    if ((component.controllers || []).some((item) => item.name === normalizedName)) {
+        return {
+            ok: false,
+            code: "controller_name_conflict",
+            message: `Controller ${normalizedName} already exists.`,
+        };
+    }
+
+    const oldName = controller.name;
+    return {
+        ok: true,
+        transaction: {
+            summary: `Rename controller ${oldName} to ${normalizedName}`,
+            operation: {
+                opId: createOpId("rename-controller"),
+                kind: "renameController",
+                selector: { ...selector, controllerName: oldName },
+                newName: normalizedName,
+            },
+            inverseOperation: {
+                opId: createOpId("rename-controller-undo"),
+                kind: "renameController",
+                selector: { ...selector, controllerName: normalizedName },
+                newName: oldName,
+            },
+        },
+    };
+}

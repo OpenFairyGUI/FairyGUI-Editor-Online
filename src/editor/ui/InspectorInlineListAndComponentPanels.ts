@@ -50,6 +50,7 @@ export function buildInlineListPanel(options: {
     lineWidth: number;
     eventOwner: object;
     onCommit: () => void;
+    onToggleTreeView?: (treeView: boolean) => void;
     onOpenDetails: () => void;
     onOpenItems?: () => void;
     onOpenGlobalScrollSettings?: () => void;
@@ -61,6 +62,7 @@ export function buildInlineListPanel(options: {
         lineWidth,
         eventOwner,
         onCommit,
+        onToggleTreeView,
         onOpenDetails,
         onOpenItems,
         onOpenGlobalScrollSettings,
@@ -246,8 +248,16 @@ export function buildInlineListPanel(options: {
     panel.getController("c1").selectedIndex = isTree ? 1 : 0;
     const treeEnabled = panel.getChild("treeViewEnabled").asButton;
     treeEnabled.selected = isTree;
-    treeEnabled.enabled = false;
-    treeEnabled.tooltips = "切换列表/树属于结构变更，请新建对应组件类型。";
+    setActionEnabled(treeEnabled, editable && Boolean(onToggleTreeView));
+    treeEnabled.tooltips = "原位切换列表 / 树视图（保留节点 ID、关联、齿轮与动效目标）";
+    if (editable && onToggleTreeView) {
+        const onTreeViewToggle = (): void => {
+            closePopups(false);
+            onToggleTreeView(treeEnabled.selected);
+        };
+        treeEnabled.on(fgui.Events.STATE_CHANGED, eventOwner, onTreeViewToggle);
+        disposers.push(() => treeEnabled.off(fgui.Events.STATE_CHANGED, eventOwner, onTreeViewToggle));
+    }
 
     const defaultItem = configureInlineTextInput(panel, "defaultItem", current.defaultItem, editable, eventOwner, onCommit);
 

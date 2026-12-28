@@ -1,6 +1,7 @@
 import type {
     EditorCommandDiagnostic,
     EditorCommandOperation,
+    EditorComponentSelector,
     EditorResourceSelector,
     EditorTransactionNoopPolicy,
 } from "../model/EditorCommand";
@@ -27,8 +28,10 @@ import type {
     BrowserResourceDigestsSnapshot,
     BrowserSessionCheckpointActionResult,
     BrowserSessionCheckpointSnapshot,
+    BrowserSessionComponentRevertResult,
     BrowserSessionDirtySummary,
     BrowserSessionRevertResult,
+    BrowserSessionScopedSaveResult,
     BrowserWorkspaceRestoreStatus,
     UamCraftDiagnostic,
     UamCraftRule,
@@ -148,9 +151,24 @@ interface BrowserBackendModule {
         packages?: string[];
         branch?: string;
         componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
+        codeGeneration?:
+            | "reject"
+            | "skip"
+            | false
+            | {
+                enabled: boolean;
+                output?: string;
+                outputFileSystem?: unknown;
+                overrides?: Record<string, unknown>;
+            };
     }) => Promise<{
         success: boolean;
         files: Array<{ path: string; size: number }>;
+        codeGeneration?: {
+            packageCount?: number;
+            fileCount?: number;
+            files?: Array<{ path: string; bytes?: number }>;
+        };
         diagnostics: Array<{ level: string; message: string }>;
     }>;
     BROWSER_PUBLISH_PROJECT_TYPES?: readonly BrowserPublishProjectType[];
@@ -229,6 +247,8 @@ interface BrowserBackendRuntime {
     queryResourceReferences?(input: {
         sessionId: string;
         selector: EditorResourceSelector;
+        expectedRevision?: number;
+        cursor?: string;
         limit?: number;
     }): {
         ok: boolean;
@@ -238,6 +258,7 @@ interface BrowserBackendRuntime {
             target: EditorResourceSelector;
             totalMatched: number;
             truncated: boolean;
+            nextCursor?: string;
             references: InboundResourceReferencesSnapshot["references"];
             uninspectedBitmapFonts: EditorResourceSelector[];
         };
@@ -251,6 +272,29 @@ interface BrowserBackendHostController {
         sessionId: string;
         expectedRevision?: number;
     }): Promise<BrowserBackendOpenProjectResult>;
+    revertComponent?(input: {
+        sessionId: string;
+        expectedRevision?: number;
+        selector: EditorComponentSelector;
+        allowRemoveAdded?: boolean;
+    }): Promise<BrowserBackendOpenProjectResult>;
+    saveComponents?(input: {
+        sessionId: string;
+        expectedRevision?: number;
+        selectors: readonly EditorComponentSelector[];
+        targetPath?: string;
+        fileSystem?: unknown;
+    }): Promise<{
+        ok: boolean;
+        data?: {
+            sessionId: string;
+            revision: number;
+            dirty: boolean;
+            savedSelectors: EditorComponentSelector[];
+            writtenPaths: string[];
+        };
+        error?: BrowserBackendError;
+    }>;
     createCheckpoint(input: {
         sessionId: string;
         expectedRevision?: number;
@@ -386,6 +430,7 @@ interface BrowserBackendSaveSessionResult {
 
 interface BrowserBackendError {
     code?: string;
+    reason?: string;
     message?: string;
     expectedRevision?: number;
     actualRevision?: number;
@@ -577,6 +622,24 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         );
     }
 
+    canRevertComponent(): boolean {
+        return Boolean(
+            this.status === "connected"
+            && typeof this.hostController?.revertComponent === "function"
+            && this.sessionId,
+        );
+    }
+
+    canSaveComponents(): boolean {
+        return Boolean(
+            this.status === "connected"
+            && typeof this.hostController?.saveComponents === "function"
+            && this.sessionId
+            && this.projectSource === "browser_workspace"
+            && this.fileSystem,
+        );
+    }
+
     getSessionDirtySummary(): BrowserSessionDirtySummary | null {
         if (!this.hostController || !this.sessionId || this.status !== "connected") return null;
         try {
@@ -704,6 +767,160 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             dirty: this.dirty,
             uamFidelity: this.uamFidelity,
             uamFidelityReport: this.uamFidelityReport ? cloneJson(this.uamFidelityReport) : undefined,
+        };
+    }
+
+    async revertComponent(
+        selector: EditorComponentSelector,
+        options?: { allowRemoveAdded?: boolean },
+    ): Promise<BrowserSessionComponentRevertResult> {
+        try {
+            return await this.runLifecycleOperation((token) =>
+                this.revertComponentInternal(token, selector, options),
+            );
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return { ok: false, code: error.code, message: error.message };
+            }
+            return {
+                ok: false,
+                code: "component_revert_failed",
+                message: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private async revertComponentInternal(
+        token: BrowserLiveSessionLifecycleToken,
+        selector: EditorComponentSelector,
+        options?: { allowRemoveAdded?: boolean },
+    ): Promise<BrowserSessionComponentRevertResult> {
+        if (!this.runtime || !this.hostController?.revertComponent || !this.sessionId || this.status !== "connected") {
+            return {
+                ok: false,
+                code: "live_session_not_connected",
+                message: "还原单个组件需要支持 OpenFairyGUI 0.16.0 的已连接会话。",
+            };
+        }
+        const reverted = await this.hostController.revertComponent({
+            sessionId: this.sessionId,
+            expectedRevision: this.revision,
+            selector: {
+                packageId: selector.packageId,
+                componentResourceId: selector.componentResourceId,
+            },
+            ...(options?.allowRemoveAdded !== undefined ? { allowRemoveAdded: options.allowRemoveAdded } : {}),
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!reverted.ok || !reverted.data) {
+            return {
+                ok: false,
+                code: reverted.error?.code || "component_revert_failed",
+                reason: reverted.error?.reason,
+                message: reverted.error?.message || "还原组件失败。",
+            };
+        }
+
+        const syncedProject = await this.readHydratedSessionProject(
+            reverted.data.revision,
+            this.workingProject,
+            token,
+        );
+        if (!syncedProject) {
+            return {
+                ok: false,
+                code: "component_revert_sync_failed",
+                message: "后端已还原该组件，但未能同步重建本地工程快照。",
+            };
+        }
+
+        this.revision = reverted.data.revision;
+        this.dirty = reverted.data.dirty;
+        if (reverted.data.uamFidelity !== undefined) {
+            this.uamFidelity = reverted.data.uamFidelity;
+        }
+        if (reverted.data.uamFidelityReport !== undefined) {
+            this.uamFidelityReport = cloneJson(reverted.data.uamFidelityReport);
+        }
+        this.lastSaveTarget = null;
+        this.setWorkingProject(
+            syncedProject,
+            this.projectSource === "browser_workspace" ? "BrowserWorkspace" : "UamBaseline",
+        );
+        return {
+            ok: true,
+            revision: this.revision,
+            dirty: this.dirty,
+            selector: {
+                packageId: selector.packageId,
+                componentResourceId: selector.componentResourceId,
+            },
+        };
+    }
+
+    async saveComponents(
+        selectors: readonly EditorComponentSelector[],
+    ): Promise<BrowserSessionScopedSaveResult> {
+        try {
+            return await this.runLifecycleOperation((token) =>
+                this.saveComponentsInternal(token, selectors),
+            );
+        } catch (error) {
+            if (error instanceof BrowserLiveSessionLifecycleInterruptedError) {
+                return { ok: false, code: error.code, message: error.message };
+            }
+            return {
+                ok: false,
+                code: "scoped_save_failed",
+                message: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private async saveComponentsInternal(
+        token: BrowserLiveSessionLifecycleToken,
+        selectors: readonly EditorComponentSelector[],
+    ): Promise<BrowserSessionScopedSaveResult> {
+        if (!this.runtime || !this.hostController?.saveComponents || !this.sessionId || this.status !== "connected") {
+            return {
+                ok: false,
+                code: "live_session_not_connected",
+                message: "保存单个组件需要支持 OpenFairyGUI 0.16.0 的已连接会话。",
+            };
+        }
+        if (this.projectSource !== "browser_workspace" || !this.fileSystem || !this.projectStorage) {
+            return {
+                ok: false,
+                code: "scoped_save_unavailable_for_memory_session",
+                message: "当前会话尚未落盘至浏览器工作区，请先执行完整保存。",
+            };
+        }
+        const saved = await this.hostController.saveComponents({
+            sessionId: this.sessionId,
+            expectedRevision: this.revision,
+            selectors: selectors.map((item) => ({
+                packageId: item.packageId,
+                componentResourceId: item.componentResourceId,
+            })),
+        });
+        this.assertLifecycleCurrent(token, true);
+        if (!saved.ok || !saved.data) {
+            return {
+                ok: false,
+                code: saved.error?.code || "scoped_save_failed",
+                reason: saved.error?.reason,
+                message: saved.error?.message || "单组件保存失败。",
+            };
+        }
+
+        this.revision = saved.data.revision;
+        this.dirty = saved.data.dirty;
+        return {
+            ok: true,
+            revision: this.revision,
+            dirty: this.dirty,
+            savedSelectors: cloneJson(saved.data.savedSelectors || []),
+            writtenPaths: [...(saved.data.writtenPaths || [])],
         };
     }
 
@@ -967,23 +1184,68 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         return project;
     }
 
+    queryResourceReferencesPage(
+        selector: EditorResourceSelector,
+        options?: { limit?: number; cursor?: string; expectedRevision?: number },
+    ): (InboundResourceReferencesSnapshot & { revision: number; nextCursor?: string }) | null {
+        if (!this.runtime?.queryResourceReferences || !this.sessionId) return null;
+        const revision = options?.expectedRevision ?? this.revision;
+        const result = this.runtime.queryResourceReferences({
+            sessionId: this.sessionId,
+            selector,
+            expectedRevision: revision,
+            ...(options?.cursor !== undefined ? { cursor: options.cursor } : {}),
+            ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        });
+        if (!result.ok || !result.data) return null;
+        return {
+            revision: result.data.revision,
+            target: cloneJson(result.data.target),
+            references: cloneJson(result.data.references),
+            uninspectedBitmapFonts: cloneJson(result.data.uninspectedBitmapFonts),
+            totalMatched: result.data.totalMatched,
+            truncated: result.data.truncated,
+            ...(result.data.nextCursor !== undefined ? { nextCursor: result.data.nextCursor } : {}),
+        };
+    }
+
     queryResourceReferences(
         selector: EditorResourceSelector,
         limit = 2000,
     ): InboundResourceReferencesSnapshot | null {
         if (this.runtime?.queryResourceReferences && this.sessionId) {
-            const result = this.runtime.queryResourceReferences({
-                sessionId: this.sessionId,
-                selector,
-                limit,
-            });
-            if (result.ok && result.data) {
+            const firstPage = this.queryResourceReferencesPage(selector, { limit });
+            if (firstPage) {
+                if (!firstPage.truncated || !firstPage.nextCursor || limit < 2000) {
+                    return {
+                        target: firstPage.target,
+                        references: firstPage.references,
+                        uninspectedBitmapFonts: firstPage.uninspectedBitmapFonts,
+                        totalMatched: firstPage.totalMatched,
+                        truncated: firstPage.truncated,
+                    };
+                }
+                const references = [...firstPage.references];
+                let cursor: string | undefined = firstPage.nextCursor;
+                let truncated: boolean = firstPage.truncated;
+                const maxExtraPages = 50;
+                for (let page = 0; page < maxExtraPages && cursor; page += 1) {
+                    const nextPage = this.queryResourceReferencesPage(selector, {
+                        limit,
+                        cursor,
+                        expectedRevision: firstPage.revision,
+                    });
+                    if (!nextPage) break;
+                    references.push(...nextPage.references);
+                    truncated = Boolean(nextPage.truncated);
+                    cursor = nextPage.nextCursor;
+                }
                 return {
-                    target: cloneJson(result.data.target),
-                    references: cloneJson(result.data.references),
-                    uninspectedBitmapFonts: cloneJson(result.data.uninspectedBitmapFonts),
-                    totalMatched: result.data.totalMatched,
-                    truncated: result.data.truncated,
+                    target: firstPage.target,
+                    references,
+                    uninspectedBitmapFonts: firstPage.uninspectedBitmapFonts,
+                    totalMatched: firstPage.totalMatched,
+                    truncated,
                 };
             }
         }
@@ -1136,10 +1398,12 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             packageIds?: string[];
             branch?: string;
             projectType?: BrowserPublishProjectType;
+            codeGeneration?: "reject" | "skip" | false | { enabled: boolean; output?: string };
         } = {},
     ): Promise<{
         success: boolean;
         fileCount: number;
+        codeFileCount: number;
         packageCount: number;
         projectType: BrowserPublishProjectType;
         updatedRuntimePreview: boolean;
@@ -1164,10 +1428,12 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             packageIds?: string[];
             branch?: string;
             projectType?: BrowserPublishProjectType;
+            codeGeneration?: "reject" | "skip" | false | { enabled: boolean; output?: string };
         },
     ): Promise<{
         success: boolean;
         fileCount: number;
+        codeFileCount: number;
         packageCount: number;
         projectType: BrowserPublishProjectType;
         updatedRuntimePreview: boolean;
@@ -1196,6 +1462,35 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         this.assertLifecycleCurrent(token, true);
         const output = isLayaPreviewTarget ? ".fairygui-runtime" : targetProjectType;
         const memoryOutput = isLayaPreviewTarget ? null : createInMemoryPublishOutputAdapter();
+        const projectAllowGenCode = Boolean(
+            (this.workingProject as {
+                settings?: { publish?: { codeGeneration?: { allowGenCode?: boolean } } };
+            } | null)?.settings?.publish?.codeGeneration?.allowGenCode === true,
+        );
+        const explicitCodeGen = options.codeGeneration;
+        const codeMemoryOutput = (
+            (typeof explicitCodeGen === "object" && explicitCodeGen !== null && explicitCodeGen.enabled)
+            || (explicitCodeGen === undefined && projectAllowGenCode)
+        )
+            ? createInMemoryPublishOutputAdapter()
+            : null;
+        const resolvedCodeGenOutput = (
+            typeof explicitCodeGen === "object" && explicitCodeGen !== null && explicitCodeGen.output
+        )
+            ? explicitCodeGen.output
+            : "code";
+        const codeGenerationOption = explicitCodeGen === "reject" || explicitCodeGen === "skip" || explicitCodeGen === false
+            ? explicitCodeGen
+            : codeMemoryOutput
+                ? {
+                    enabled: true,
+                    output: resolvedCodeGenOutput,
+                    outputFileSystem: {
+                        ...codeMemoryOutput.adapter,
+                        deleteFile: (filePath: string) => codeMemoryOutput.adapter.unlink(filePath),
+                    },
+                }
+                : "skip";
         const result = await backendModule.publishBrowser({
             document,
             sourceFileSystem: this.fileSystem,
@@ -1207,6 +1502,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                 return name ? [name] : [];
             }),
             branch: options.branch || undefined,
+            codeGeneration: codeGenerationOption,
             ...this.getComponentExtensionsOption(),
         });
         this.assertLifecycleCurrent(token, true);
@@ -1214,6 +1510,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             return {
                 success: false,
                 fileCount: result.files.length,
+                codeFileCount: 0,
                 packageCount: 0,
                 projectType: targetProjectType,
                 updatedRuntimePreview: false,
@@ -1221,14 +1518,16 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             };
         }
 
+        const codeFiles = codeMemoryOutput ? codeMemoryOutput.getFiles() : [];
         const publishedIds = options.packageIds ? new Set(options.packageIds) : null;
         if (!isLayaPreviewTarget && memoryOutput) {
-            const exportedFiles = memoryOutput.getFiles();
+            const exportedFiles = [...memoryOutput.getFiles(), ...codeFiles];
             const publishedPackageCount = snapshot.packages.filter((pkg) => !publishedIds || publishedIds.has(pkg.id)).length;
             const archive = await this.projectStorage.exportFilesAsZip(exportedFiles, targetProjectType);
             return {
                 success: true,
                 fileCount: result.files.length,
+                codeFileCount: codeFiles.length,
                 packageCount: publishedPackageCount,
                 projectType: targetProjectType,
                 updatedRuntimePreview: false,
@@ -1270,7 +1569,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             packages: [...previousPackages, ...packages],
         }, null, 2)}\n`);
         this.assertLifecycleCurrent(token, true);
-        const archive = await this.projectStorage.exportRuntimeBundleZip().catch((error) => {
+        const archive = await this.projectStorage.exportRuntimeBundleZip(codeFiles).catch((error) => {
             const message = error instanceof Error ? error.message : String(error);
             throw new Error(`Browser runtime ZIP export failed: ${message}`);
         });
@@ -1279,6 +1578,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         return {
             success: true,
             fileCount: result.files.length,
+            codeFileCount: codeFiles.length,
             packageCount: packages.length,
             projectType: targetProjectType,
             updatedRuntimePreview: true,

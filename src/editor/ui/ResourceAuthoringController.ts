@@ -1,5 +1,6 @@
 import {
     getProjectResourceUrl,
+    inspectResourceFolderSubtree,
     parseMovieClipJta,
     parseMovieClipSpriteSheetDescriptor,
     prepareAddBinaryResource,
@@ -16,6 +17,7 @@ import {
     prepareMergeDuplicateResources,
     prepareMoveComponent,
     prepareMoveResourceFolder,
+    prepareMoveResourceToPackage,
     prepareRemoveAssetResource,
     prepareRemoveBinaryResource,
     prepareRemovePackage,
@@ -1382,9 +1384,17 @@ export class ResourceAuthoringController {
             this.addMenuItem(menu, "desktopMenuMoveResourceFolder", "移动文件夹…", () => {
                 void this.moveSelectedResourceFolder();
             });
-            this.addMenuItem(menu, "desktopMenuRemoveResourceFolder", "删除空文件夹", () => {
-                this.removeSelectedResourceFolder();
-            });
+            const folderSubtree = this.selectedResourceFolder
+                ? inspectResourceFolderSubtree(this.liveSessionBridge.getWorkingProject(), this.selectedResourceFolder)
+                : null;
+            this.addMenuItem(
+                menu,
+                "desktopMenuRemoveResourceFolder",
+                folderSubtree && !folderSubtree.isEmpty ? "删除文件夹（含内容）…" : "删除空文件夹",
+                () => {
+                    this.removeSelectedResourceFolder();
+                },
+            );
             this.addMenuItem(
                 menu,
                 "desktopMenuFavoriteResourceFolder",
@@ -1413,6 +1423,12 @@ export class ResourceAuthoringController {
             });
             this.setActionEnabled(rename, editable && liveSession);
             this.setActionEnabled(move, editable && liveSession);
+            if (selectedResource.type !== "Component" && this.options.getPackages().length > 1) {
+                const moveToPackage = this.addMenuItem(menu, "desktopMenuMoveResourceToPackage", "移动资源到资源包…", () => {
+                    void this.requestAuthoringMoveResourceToPackage();
+                });
+                this.setActionEnabled(moveToPackage, liveSession);
+            }
             if (selectedResource.type === "MiscResource") {
                 this.addMenuItem(menu, "desktopMenuReplaceBinaryResource", "替换文件…", () => {
                     void this.applyAuthoringReplaceBinaryResource();
@@ -1748,26 +1764,72 @@ export class ResourceAuthoringController {
         this.refreshProjectViews();
     }
 
+    async requestAuthoringMoveResourceToPackage(): Promise<void> {
+        const selectedPackage = this.getSelectedPackage();
+        const resource = this.getSelectedResource();
+        if (!selectedPackage || !resource || resource.type === "Component") {
+            this.setStatus("跨包移动跳过：请选择一个非组件资源。");
+            return;
+        }
+        const selected: EditorResourceSelector = {
+            packageId: selectedPackage.id,
+            resourceId: resource.id,
+        };
+        const packages = this.options.getPackages().filter((entry) => entry.id !== selected.packageId);
+        if (packages.length === 0) {
+            this.setStatus("跨包移动不可用：当前工程只有一个资源包。");
+            return;
+        }
+        const targetPackageId = await this.authoringDialogs.requestPackage("移动资源到资源包", packages);
+        if (!targetPackageId) return;
+        const inbound = this.liveSessionBridge.queryResourceReferences(selected);
+        const hasExternalReferences = Boolean(
+            inbound?.references.some((ref) => ref.ownerPackageId !== targetPackageId),
+        );
+        const preparation = prepareMoveResourceToPackage(
+            this.liveSessionBridge.getWorkingProject(),
+            selected,
+            targetPackageId,
+            { hasExternalReferences },
+        );
+        if (preparation.ok === false) {
+            this.setStatus(`跨包移动不可用：${preparation.code}。${preparation.message}`);
+            return;
+        }
+        const targetPackageName = packages.find((entry) => entry.id === targetPackageId)?.name || targetPackageId;
+        const applied = await this.applyAuthoringPreparation(preparation);
+        if (!applied) return;
+        this.refreshProjectViews();
+        this.setDebugAttribute("data-fairy-editor-resource-move-package", `${selected.resourceId}->${targetPackageId}`);
+        this.setStatus(`已将资源 ${resource.name} 移动到资源包 ${targetPackageName}。`);
+    }
+
     removeSelectedResourceFolder(): void {
         const selected = this.selectedResourceFolder;
         const folder = this.getSelectedResourceFolder();
         if (!selected || !folder) return;
+        const subtree = inspectResourceFolderSubtree(this.liveSessionBridge.getWorkingProject(), selected);
+        const recursive = Boolean(subtree && !subtree.isEmpty);
         const preparation = prepareRemoveResourceFolder(
             this.liveSessionBridge.getWorkingProject(),
             selected,
+            { recursive },
         );
         const preparationIdentity = this.liveSessionBridge.captureSessionIdentity();
         if (preparation.ok === false) {
             this.setStatus(`Resource folder removal unavailable: ${preparation.code}. ${preparation.message}`);
             return;
         }
+        const message = recursive && subtree
+            ? `确定递归删除文件夹 ${folder.path}（含 ${subtree.folderCount} 个子文件夹、${subtree.resourceCount} 个未引用资源）？保存前可撤销。`
+            : `Remove ${folder.path}?`;
         this.authoringDialogs.showConfirmation(
             "desktopRemoveResourceFolderConfirmDialog",
-            "Remove empty folder",
-            `Remove ${folder.path}?`,
+            recursive ? "删除文件夹" : "Remove empty folder",
+            message,
             "Remove",
             "data-fairy-editor-resource-folder-remove-confirmation",
-            "Confirm empty resource folder removal.",
+            recursive ? "请确认递归删除文件夹。" : "Confirm empty resource folder removal.",
             "Resource folder removal cancelled.",
             () => void this.applyAuthoringPreparation(preparation, preparationIdentity).then((applied) => {
                 if (!applied) return;

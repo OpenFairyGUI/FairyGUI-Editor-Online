@@ -9,7 +9,7 @@ import { resolveAuthoringProjectPath, resolveOpenFairyGuiModuleRoot } from "../p
 const moduleRoot = resolveOpenFairyGuiModuleRoot(process.argv[2]);
 const projectPath = resolveAuthoringProjectPath(process.argv[3]);
 const packageVersion = JSON.parse(readFileSync(path.join(moduleRoot, "core/package.json"), "utf8")).version;
-assert.equal(packageVersion, "0.15.0", "Resource batch verification requires OpenFairyGUI 0.15.0.");
+assert.equal(packageVersion, "0.16.0", "Resource batch verification requires OpenFairyGUI 0.16.0.");
 const editorUiSource = [
     readFileSync("src/editor/EditorShell.ts", "utf8"),
     readFileSync("src/editor/modules/ProjectExplorerModule.ts", "utf8"),
@@ -572,10 +572,11 @@ assert.equal(undoneComp.displayList.find((n) => n.id === "n_dup_loader").url, `u
 const undoneExcluded = findPackage(reloadedUndone, mergePkg.id).publish.excludedResourceIds;
 assert(undoneExcluded.includes(keeperImg.id) && undoneExcluded.includes(dupImg.id), "Both keeper and duplicate must be preserved in excludedResourceIds after Undo.");
 
-// Fail-closed guard: .fnt bitmap font glyph img= reference must block merge
-const fntBlockedProject = structuredClone(mergeProject);
-const fntBlockedPkg = findPackage(fntBlockedProject, mergePkg.id);
-fntBlockedPkg.resources.push({
+// 0.16.0 (#222): same-package text .fnt bitmap font glyph img= reference is now retargetable,
+// while unhydrated bitmap fonts still fail closed.
+const fntTextProject = structuredClone(mergeProject);
+const fntTextPkg = findPackage(fntTextProject, mergePkg.id);
+fntTextPkg.resources.push({
     kind: "font",
     id: "p3_glyph_font",
     name: "p3_glyph_font.fnt",
@@ -588,14 +589,25 @@ fntBlockedPkg.resources.push({
     metadata: {},
     sourceBytes: new TextEncoder().encode(`info creator=UIBuilder size=16\ncommon xadvance=16\nchar id=48 img=${dupImg.id} xoffset=0 yoffset=0 xadvance=16\n`),
 });
+const fntTextPrep = transactions.prepareMergeDuplicateResources(
+    fntTextProject,
+    { packageId: mergePkg.id, resourceId: keeperImg.id },
+    [{ packageId: mergePkg.id, resourceId: dupImg.id }],
+    (proj, sel) => uam.collectInboundResourceReferences(proj, sel),
+);
+assert.equal(fntTextPrep.ok, true, "0.16.0 must allow merging duplicates referenced by same-package text .fnt glyphs.");
+
+const fntUnhydratedProject = structuredClone(fntTextProject);
+const fntUnhydratedPkg = findPackage(fntUnhydratedProject, mergePkg.id);
+delete fntUnhydratedPkg.resources.find((r) => r.id === "p3_glyph_font").sourceBytes;
 const fntBlockedPrep = transactions.prepareMergeDuplicateResources(
-    fntBlockedProject,
+    fntUnhydratedProject,
     { packageId: mergePkg.id, resourceId: keeperImg.id },
     [{ packageId: mergePkg.id, resourceId: dupImg.id }],
     (proj, sel) => uam.collectInboundResourceReferences(proj, sel),
 );
 assert.equal(fntBlockedPrep.ok, false);
-assert.equal(fntBlockedPrep.code, "unsupported_reference_retarget");
+assert.equal(fntBlockedPrep.code, "uninspected_bitmap_fonts");
 
 console.log(JSON.stringify({
     ok: true,
@@ -625,7 +637,8 @@ console.log(JSON.stringify({
         subsetRetargetUndo: true,
         duplicateMergeSaveReloadUndo: true,
         excludedCollisionPreserved: true,
-        bitmapGlyphBlocked: fntBlockedPrep.code,
+        textBitmapGlyphSupported: fntTextPrep.ok,
+        unhydratedBitmapFontBlocked: fntBlockedPrep.code,
     },
     sourceUnchanged: true,
 }, null, 2));

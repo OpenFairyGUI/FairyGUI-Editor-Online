@@ -1039,6 +1039,7 @@ export class EditorCommandAdapter {
     private isSingleComponentContentOperation(operation: EditorCommandOperation): boolean {
         switch (operation.kind) {
             case "setDisplayNodeProps":
+            case "setListTreeView":
             case "setComponentProps":
             case "attachDisplayNode":
             case "detachDisplayNode":
@@ -1087,6 +1088,7 @@ export class EditorCommandAdapter {
     ): void {
         switch (operation.kind) {
             case "setDisplayNodeProps":
+            case "setListTreeView":
             case "setComponentProps":
             case "removeComponent":
             case "attachDisplayNode":
@@ -1094,9 +1096,11 @@ export class EditorCommandAdapter {
             case "addController":
             case "updateController":
             case "removeController":
+            case "renameController":
             case "addTransition":
             case "updateTransition":
             case "removeTransition":
+            case "renameTransition":
             case "addLookGear":
             case "updateLookGear":
             case "removeLookGear":

@@ -82,6 +82,7 @@ export type InspectorPanelAction =
     | "properties:loader"
     | "properties:loader3d"
     | "properties:list"
+    | "properties:toggleListTreeView"
     | "properties:listItems"
     | "properties:componentInstance"
     | "properties:componentComboItems"
@@ -1048,6 +1049,7 @@ export class InspectorCommandPanel {
                 lineWidth,
                 eventOwner: this,
                 onCommit: () => this.emit("command:apply"),
+                onToggleTreeView: () => this.emit("properties:toggleListTreeView"),
                 onOpenDetails: () => this.emit("properties:list"),
                 onOpenItems: () => this.emit("properties:listItems"),
                 onOpenGlobalScrollSettings: () => this.emit("project:scrollSettings"),

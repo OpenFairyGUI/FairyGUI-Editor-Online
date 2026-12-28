@@ -13,6 +13,7 @@ export const AUTHORING_PREVIEW_PROJECTION_MATRIX: Record<
     AuthoringPreviewProjectionCapability
 > = {
     setDisplayNodeProps: "live-properties",
+    setListTreeView: "live-structure",
     setComponentProps: "live-model",
     setImageResourceProps: "publish-required",
     setMovieClipResourceProps: "publish-required",
@@ -26,9 +27,11 @@ export const AUTHORING_PREVIEW_PROJECTION_MATRIX: Record<
     addController: "live-model",
     updateController: "live-model",
     removeController: "live-model",
+    renameController: "live-model",
     addTransition: "live-model",
     updateTransition: "live-model",
     removeTransition: "live-model",
+    renameTransition: "live-model",
     addLookGear: "live-model",
     updateLookGear: "live-model",
     removeLookGear: "live-model",
@@ -37,6 +40,8 @@ export const AUTHORING_PREVIEW_PROJECTION_MATRIX: Record<
     removeGear: "live-model",
     renameResource: "unaffected",
     moveResource: "unaffected",
+    moveResourceToPackage: "publish-required",
+    setResourceBranchOverride: "publish-required",
     setResourceFavorite: "unaffected",
     setResourceFolderFavorite: "unaffected",
     setResourceFolderAtlas: "publish-required",
@@ -53,6 +58,7 @@ export const AUTHORING_PREVIEW_PROJECTION_MATRIX: Record<
     moveComponent: "unaffected",
     removeComponent: "unaffected",
     updateProjectSettings: "publish-required",
+    setProjectType: "publish-required",
     updatePackageSettings: "publish-required",
     addBranch: "publish-required",
     renameBranch: "publish-required",
@@ -87,6 +93,7 @@ export function planAuthoringPreviewProjection(
             || operation.kind === "setFontResourceProps"
             || operation.kind === "setSkeletonResourceProps"
             || operation.kind === "retargetResourceReferences"
+            || operation.kind === "moveResourceToPackage"
         ) {
             mode = "model";
             runtimeStatus = "publish-required";
@@ -95,8 +102,10 @@ export function planAuthoringPreviewProjection(
 
         if (
             operation.kind === "updateProjectSettings"
+            || operation.kind === "setProjectType"
             || operation.kind === "updatePackageSettings"
             || operation.kind === "setResourceFolderAtlas"
+            || operation.kind === "setResourceBranchOverride"
             || operation.kind === "addBranch"
             || operation.kind === "renameBranch"
             || operation.kind === "removeBranch"
@@ -181,6 +190,7 @@ function targetsComponent(
 ): boolean {
     if (
         operation.kind === "setDisplayNodeProps"
+        || operation.kind === "setListTreeView"
         || operation.kind === "setComponentProps"
         || operation.kind === "detachDisplayNode"
         || operation.kind === "addLookGear"
@@ -193,9 +203,11 @@ function targetsComponent(
         || operation.kind === "addController"
         || operation.kind === "updateController"
         || operation.kind === "removeController"
+        || operation.kind === "renameController"
         || operation.kind === "addTransition"
         || operation.kind === "updateTransition"
         || operation.kind === "removeTransition"
+        || operation.kind === "renameTransition"
     ) {
         return operation.selector.packageId === packageId
             && operation.selector.componentResourceId === componentResourceId;

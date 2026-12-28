@@ -92,6 +92,10 @@ export class WorkspaceLifecycleController {
         return this.coordinator.restoreWorkspaceBinding();
     }
 
+    hasDirectoryBinding(): boolean {
+        return this.coordinator.hasDirectoryBinding();
+    }
+
     save(target?: BrowserSaveTarget) {
         return this.coordinator.save(target);
     }

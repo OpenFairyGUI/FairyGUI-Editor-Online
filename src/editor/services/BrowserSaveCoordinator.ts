@@ -41,6 +41,10 @@ export class BrowserSaveCoordinator {
         private readonly storage: BrowserProjectStorage,
     ) {}
 
+    hasDirectoryBinding(): boolean {
+        return Boolean(this.directoryBinding);
+    }
+
     async getStorageState(): Promise<BrowserProjectStorageState> {
         return await this.restoreWorkspaceBinding();
     }

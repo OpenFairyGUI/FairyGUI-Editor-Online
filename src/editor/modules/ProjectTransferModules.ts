@@ -684,10 +684,12 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                             chrome.setDebugAttribute("data-fairy-editor-preview-projection-reason", "browser_publish");
                         }
                         chrome.setDebugAttribute("data-fairy-editor-publish-target", projectType);
+                        chrome.setDebugAttribute("data-fairy-editor-publish-codegen", String(result.codeFileCount));
+                        const codeSuffix = result.codeFileCount > 0 ? ` + ${result.codeFileCount} 个代码文件` : "";
                         chrome.setStatus(
                             result.updatedRuntimePreview !== false
-                                ? `发布完成：共 ${result.packageCount} 个包、${result.fileCount} 个文件，已下载 ${result.archive.fileName}。`
-                                : `已导出 ${projectType} 发布包：共 ${result.packageCount} 个包、${result.fileCount} 个文件，已下载 ${result.archive.fileName}（未改动 Laya 预览包）。`,
+                                ? `发布完成：共 ${result.packageCount} 个包、${result.fileCount} 个文件${codeSuffix}，已下载 ${result.archive.fileName}。`
+                                : `已导出 ${projectType} 发布包：共 ${result.packageCount} 个包、${result.fileCount} 个文件${codeSuffix}，已下载 ${result.archive.fileName}（未改动 Laya 预览包）。`,
                         );
                     } catch (error) {
                         const message = error instanceof Error ? error.message : String(error);

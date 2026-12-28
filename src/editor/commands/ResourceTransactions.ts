@@ -28,6 +28,7 @@ import {
     createCopyName,
     createAssetCopy,
     createAddResourceSnapshot,
+    cloneJson,
     createOpId,
     missingResource,
 } from "./AuthoringTransactionSupport";
@@ -511,30 +512,313 @@ export function prepareMoveResourceFolder(
     };
 }
 
+export function inspectResourceFolderSubtree(
+    projectValue: unknown,
+    selector: EditorResourceFolderSelector,
+): { folderCount: number; resourceCount: number; isEmpty: boolean } | null {
+    const pkg = findPackage(projectValue, selector.packageId);
+    const folder = pkg && findResourceFolder(pkg, selector);
+    if (!pkg || !folder) return null;
+    const branch = selector.branch || "";
+    const rootPath = String(folder.path);
+    const descendantFolders = (pkg.folders || []).filter((candidate) => (
+        (candidate.branch || "") === branch
+        && candidate.path !== rootPath
+        && String(candidate.path || "").startsWith(rootPath)
+    ));
+    const resources = (pkg.resources || []).filter((resource) => (
+        (resource.branch || "") === branch
+        && normalizeResourceFolderForMatch(String(resource.path || "/")).startsWith(rootPath)
+    ));
+    return {
+        folderCount: descendantFolders.length,
+        resourceCount: resources.length,
+        isEmpty: descendantFolders.length === 0 && resources.length === 0,
+    };
+}
+
 export function prepareRemoveResourceFolder(
     projectValue: unknown,
     selector: EditorResourceFolderSelector,
+    options?: { recursive?: boolean },
 ): HighRiskTransactionPreparation {
     const pkg = findPackage(projectValue, selector.packageId);
     const folder = pkg && findResourceFolder(pkg, selector);
-    if (!folder) return missingResourceFolder(selector);
+    if (!pkg || !folder) return missingResourceFolder(selector);
     const branch = selector.branch || "";
+    const rootPath = String(folder.path);
+    const subtreeFolders = (pkg.folders || [])
+        .filter((candidate) => (
+            (candidate.branch || "") === branch
+            && (candidate.path === rootPath || String(candidate.path || "").startsWith(rootPath))
+        ))
+        .sort((left, right) => String(left.path || "").length - String(right.path || "").length);
+    const subtreeResources = (pkg.resources || [])
+        .map((resource, index) => ({ resource, index }))
+        .filter(({ resource }) => (
+            (resource.branch || "") === branch
+            && normalizeResourceFolderForMatch(String(resource.path || "/")).startsWith(rootPath)
+        ));
+    const hasChildren = subtreeFolders.length > 1 || subtreeResources.length > 0;
+    const recursive = options?.recursive === true;
+    const removeOperation = {
+        opId: createOpId("remove-resource-folder"),
+        kind: "removeResourceFolder" as const,
+        selector: { ...selector, branch },
+        ...(recursive ? { recursive: true } : {}),
+    };
+    const restoreFolderOps: EditorCommandOperation[] = (recursive ? subtreeFolders : [folder]).map((entry) => ({
+        opId: createOpId("add-resource-folder-undo"),
+        kind: "addResourceFolder" as const,
+        selector: { packageId: selector.packageId },
+        path: String(entry.path),
+        branch,
+        favorite: entry.favorite === true,
+        atlas: String(entry.atlas || ""),
+    }));
+    const restoreResourceOps: EditorCommandOperation[] = recursive
+        ? subtreeResources.map(({ resource, index }) => (
+            resource.kind === "component"
+                ? {
+                    opId: createOpId("add-folder-component-undo"),
+                    kind: "addComponent" as const,
+                    selector: { packageId: selector.packageId },
+                    atIndex: index,
+                    component: cloneJson(resource),
+                }
+                : {
+                    opId: createOpId("add-folder-resource-undo"),
+                    kind: "addResource" as const,
+                    selector: { packageId: selector.packageId },
+                    atIndex: index,
+                    resource: createAddResourceSnapshot(resource),
+                }
+        ))
+        : [];
+    const inverseOperations = [...restoreFolderOps, ...restoreResourceOps];
     return {
         ok: true,
         transaction: {
-            summary: `Remove empty resource folder ${folder.path}`,
-            operation: { opId: createOpId("remove-resource-folder"), kind: "removeResourceFolder", selector: { ...selector, branch } },
-            inverseOperation: {
-                opId: createOpId("add-resource-folder-undo"),
-                kind: "addResourceFolder",
-                selector: { packageId: selector.packageId },
-                path: String(folder.path),
-                branch,
-                favorite: folder.favorite === true,
-                atlas: String(folder.atlas || ""),
-            },
+            summary: recursive && hasChildren
+                ? `Remove resource folder ${rootPath} recursively (${subtreeResources.length} resource(s))`
+                : `Remove empty resource folder ${rootPath}`,
+            operation: removeOperation,
+            inverseOperation: inverseOperations[0],
+            ...(inverseOperations.length > 1 ? {
+                operations: [removeOperation],
+                inverseOperations,
+            } : {}),
         },
     };
+}
+
+export function prepareMoveResourceToPackage(
+    projectValue: unknown,
+    selector: EditorResourceSelector,
+    toPackageId: string,
+    options?: { toPath?: string; toIndex?: number; hasExternalReferences?: boolean },
+): HighRiskTransactionPreparation {
+    const sourcePkg = findPackage(projectValue, selector.packageId);
+    const targetPkg = findPackage(projectValue, toPackageId);
+    if (!sourcePkg) return { ok: false, code: "package_not_found", message: `Source package ${selector.packageId} was not found.` };
+    if (!targetPkg) return { ok: false, code: "package_not_found", message: `Target package ${toPackageId} was not found.` };
+    if (selector.packageId === toPackageId) {
+        return { ok: false, code: "resource_package_unchanged", message: "Choose a different destination package." };
+    }
+    const sourceIndex = (sourcePkg.resources || []).findIndex((candidate) => candidate.id === selector.resourceId);
+    const resource = sourceIndex >= 0 ? sourcePkg.resources?.[sourceIndex] : null;
+    if (!resource) return missingResource(selector);
+    if (resource.kind === "component") {
+        return {
+            ok: false,
+            code: "component_move_required",
+            message: "Use moveComponent to move components across packages.",
+        };
+    }
+    const normalizedToPath = options?.toPath !== undefined
+        ? normalizeResourceFolderPath(options.toPath, true)
+        : "/";
+    if (!normalizedToPath) return invalidResourceFolderPath();
+    const originalPath = normalizeResourceFolderForMatch(String(resource.path || "/"));
+    const originalExported = resource.exported === true;
+    const existingTargetFolders = new Set(
+        (targetPkg.folders || [])
+            .filter((folder) => !(folder.branch || ""))
+            .map((folder) => String(folder.path || "")),
+    );
+    const createdAncestorFolders: string[] = [];
+    if (normalizedToPath !== "/") {
+        const segments = normalizedToPath.split("/").filter(Boolean);
+        for (let depth = 1; depth <= segments.length; depth += 1) {
+            const candidate = `/${segments.slice(0, depth).join("/")}/`;
+            if (!existingTargetFolders.has(candidate)) createdAncestorFolders.push(candidate);
+        }
+    }
+
+    const forwardOp = {
+        opId: createOpId("move-resource-to-package"),
+        kind: "moveResourceToPackage" as const,
+        selector,
+        toPackageId,
+        ...(normalizedToPath !== "/" ? { toPath: normalizedToPath } : {}),
+        ...(options?.toIndex !== undefined ? { toIndex: options.toIndex } : {}),
+    };
+    const moveBackOp = {
+        opId: createOpId("move-resource-to-package-undo"),
+        kind: "moveResourceToPackage" as const,
+        selector: { packageId: toPackageId, resourceId: selector.resourceId },
+        toPackageId: selector.packageId,
+        toPath: originalPath,
+        toIndex: sourceIndex,
+    };
+    const inverseOperations: EditorCommandOperation[] = [];
+    if (!originalExported && options?.hasExternalReferences) {
+        inverseOperations.push({
+            opId: createOpId("move-resource-to-package-restore-exported-undo"),
+            kind: "setResourceExported" as const,
+            selector: { packageId: toPackageId, resourceId: selector.resourceId },
+            exported: false,
+        });
+    }
+    inverseOperations.push(moveBackOp);
+    for (const createdPath of createdAncestorFolders.slice().reverse()) {
+        inverseOperations.push({
+            opId: createOpId("move-resource-to-package-remove-folder-undo"),
+            kind: "removeResourceFolder" as const,
+            selector: { packageId: toPackageId, branch: "", path: createdPath },
+        });
+    }
+
+    return {
+        ok: true,
+        transaction: {
+            summary: `Move resource ${resource.name || selector.resourceId} to package ${targetPkg.name || toPackageId}`,
+            operation: forwardOp,
+            inverseOperation: moveBackOp,
+            ...(inverseOperations.length > 1 ? {
+                operations: [forwardOp],
+                inverseOperations,
+            } : {}),
+        },
+    };
+}
+
+export function prepareSetResourceBranchOverride(
+    projectValue: unknown,
+    selector: EditorResourceSelector,
+    branch: string,
+    overrideResourceId: string | null,
+    options?: { detachTo?: { path?: string; newName?: string }; removeOverride?: boolean },
+): HighRiskTransactionPreparation {
+    const project = getHighRiskWorkingProject(projectValue);
+    const pkg = findPackage(projectValue, selector.packageId);
+    const main = pkg && findResource(projectValue, selector);
+    if (!project || !pkg || !main) return missingResource(selector);
+    const trimmedBranch = branch.trim();
+    if (!trimmedBranch || !(project.branches || []).includes(trimmedBranch)) {
+        return { ok: false, code: "branch_not_found", message: `Branch ${branch} is not defined by the project.` };
+    }
+    if (main.branch) {
+        return { ok: false, code: "main_resource_required", message: "Branch overrides must target a main-branch resource." };
+    }
+
+    const forwardOp = {
+        opId: createOpId("set-resource-branch-override"),
+        kind: "setResourceBranchOverride" as const,
+        selector,
+        branch: trimmedBranch,
+        overrideResourceId,
+        ...(options?.detachTo ? { detachTo: cloneJson(options.detachTo) } : {}),
+        ...(options?.removeOverride ? { removeOverride: true } : {}),
+    };
+
+    if (overrideResourceId !== null) {
+        const override = findResource(projectValue, { packageId: selector.packageId, resourceId: overrideResourceId });
+        if (!override) {
+            return {
+                ok: false,
+                code: "override_resource_not_found",
+                message: `Override resource ${overrideResourceId} was not found in package ${selector.packageId}.`,
+            };
+        }
+        const originalPath = normalizeResourceFolderForMatch(String(override.path || "/"));
+        const originalName = override.kind === "component"
+            ? String(override.name || "")
+            : String(override.fileName || override.file || override.name || "");
+        const inverseOp = {
+            opId: createOpId("set-resource-branch-override-undo"),
+            kind: "setResourceBranchOverride" as const,
+            selector,
+            branch: trimmedBranch,
+            overrideResourceId: null,
+            detachTo: {
+                path: originalPath,
+                newName: originalName,
+            },
+        };
+        return {
+            ok: true,
+            transaction: {
+                summary: `Link branch ${trimmedBranch} override ${override.name || overrideResourceId} to ${main.name || selector.resourceId}`,
+                operation: forwardOp,
+                inverseOperation: inverseOp,
+            },
+        };
+    }
+
+    const branchNames = (pkg as { branchNames?: string[] }).branchNames || [];
+    const slotIndex = branchNames.indexOf(trimmedBranch);
+    const existingOverrideId = slotIndex >= 0 ? String(main.branchItemIds?.[slotIndex] || "") : "";
+    const existingIndex = existingOverrideId
+        ? (pkg.resources || []).findIndex((candidate) => candidate.id === existingOverrideId)
+        : -1;
+    const existingOverride = existingIndex >= 0 ? pkg.resources?.[existingIndex] : null;
+    if (options?.removeOverride && existingOverride) {
+        const restoreOp: EditorCommandOperation = existingOverride.kind === "component"
+            ? {
+                opId: createOpId("restore-branch-override-component-undo"),
+                kind: "addComponent" as const,
+                selector: { packageId: selector.packageId },
+                atIndex: existingIndex,
+                component: cloneJson(existingOverride),
+            }
+            : {
+                opId: createOpId("restore-branch-override-resource-undo"),
+                kind: "addResource" as const,
+                selector: { packageId: selector.packageId },
+                atIndex: existingIndex,
+                resource: createAddResourceSnapshot(existingOverride),
+            };
+        return {
+            ok: true,
+            transaction: {
+                summary: `Remove branch ${trimmedBranch} override for ${main.name || selector.resourceId}`,
+                operation: forwardOp,
+                inverseOperation: restoreOp,
+            },
+        };
+    }
+
+    const relinkOp = {
+        opId: createOpId("relink-branch-override-undo"),
+        kind: "setResourceBranchOverride" as const,
+        selector,
+        branch: trimmedBranch,
+        overrideResourceId: existingOverrideId || null,
+    };
+    return {
+        ok: true,
+        transaction: {
+            summary: `Unlink branch ${trimmedBranch} override for ${main.name || selector.resourceId}`,
+            operation: forwardOp,
+            inverseOperation: relinkOp,
+        },
+    };
+}
+
+function normalizeResourceFolderForMatch(value: string): string {
+    const normalized = normalizeResourceFolderPath(value, true);
+    return normalized || "/";
 }
 
 function normalizeResourceFolderPath(value: string, allowRoot: boolean): string | null {

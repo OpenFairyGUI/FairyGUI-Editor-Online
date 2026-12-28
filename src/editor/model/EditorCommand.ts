@@ -435,6 +435,28 @@ export interface MoveResourceOperation {
     toPath: string;
 }
 
+export interface MoveResourceToPackageOperation {
+    opId: string;
+    kind: "moveResourceToPackage";
+    selector: EditorResourceSelector;
+    toPackageId: string;
+    toPath?: string;
+    toIndex?: number;
+}
+
+export interface SetResourceBranchOverrideOperation {
+    opId: string;
+    kind: "setResourceBranchOverride";
+    selector: EditorResourceSelector;
+    branch: string;
+    overrideResourceId: string | null;
+    detachTo?: {
+        path?: string;
+        newName?: string;
+    };
+    removeOverride?: boolean;
+}
+
 export interface SetResourceFavoriteOperation {
     opId: string;
     kind: "setResourceFavorite";
@@ -497,6 +519,7 @@ export interface RemoveResourceFolderOperation {
     opId: string;
     kind: "removeResourceFolder";
     selector: EditorResourceFolderSelector;
+    recursive?: boolean;
 }
 
 export interface AddResourceOperation {
@@ -644,6 +667,12 @@ export interface UpdateProjectSettingsOperation {
     settings: unknown;
 }
 
+export interface SetProjectTypeOperation {
+    opId: string;
+    kind: "setProjectType";
+    projectType: number;
+}
+
 export interface UpdatePackageSettingsOperation {
     opId: string;
     kind: "updatePackageSettings";
@@ -751,6 +780,15 @@ export interface DetachDisplayNodeOperation {
     selector: EditorDisplayNodeSelector;
 }
 
+export interface SetListTreeViewOperation {
+    opId: string;
+    kind: "setListTreeView";
+    selector: EditorDisplayNodeSelector;
+    treeView: boolean;
+    indent?: number;
+    clickToExpand?: number;
+}
+
 export interface AddControllerOperation {
     opId: string;
     kind: "addController";
@@ -771,6 +809,13 @@ export interface RemoveControllerOperation {
     selector: EditorControllerSelector;
 }
 
+export interface RenameControllerOperation {
+    opId: string;
+    kind: "renameController";
+    selector: EditorControllerSelector;
+    newName: string;
+}
+
 export interface AddTransitionOperation {
     opId: string;
     kind: "addTransition";
@@ -789,6 +834,13 @@ export interface RemoveTransitionOperation {
     opId: string;
     kind: "removeTransition";
     selector: EditorTransitionSelector;
+}
+
+export interface RenameTransitionOperation {
+    opId: string;
+    kind: "renameTransition";
+    selector: EditorTransitionSelector;
+    newName: string;
 }
 
 export interface AddLookGearOperation {
@@ -833,8 +885,11 @@ export interface RemoveGearOperation {
 
 export type EditorCommandOperation =
     | SetDisplayNodePropsOperation
+    | SetListTreeViewOperation
     | RenameResourceOperation
     | MoveResourceOperation
+    | MoveResourceToPackageOperation
+    | SetResourceBranchOverrideOperation
     | SetResourceFavoriteOperation
     | SetResourceFolderFavoriteOperation
     | SetResourceFolderAtlasOperation
@@ -851,6 +906,7 @@ export type EditorCommandOperation =
     | RetargetResourceReferencesOperation
     | ReplaceResourceBytesOperation
     | UpdateProjectSettingsOperation
+    | SetProjectTypeOperation
     | UpdatePackageSettingsOperation
     | AddBranchOperation
     | RenameBranchOperation
@@ -868,9 +924,11 @@ export type EditorCommandOperation =
     | AddControllerOperation
     | UpdateControllerOperation
     | RemoveControllerOperation
+    | RenameControllerOperation
     | AddTransitionOperation
     | UpdateTransitionOperation
     | RemoveTransitionOperation
+    | RenameTransitionOperation
     | AddLookGearOperation
     | UpdateLookGearOperation
     | RemoveLookGearOperation

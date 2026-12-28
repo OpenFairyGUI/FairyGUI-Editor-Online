@@ -80,19 +80,12 @@ const renamed = prepareRenameTransition(project, {
 }, "t0", "renamed");
 assert.equal(renamed.ok, true);
 if (!renamed.ok) throw new Error(renamed.message);
-assert.deepEqual(
-    renamed.transaction.operations.map((operation) => operation.kind),
-    ["addTransition", "updateController", "updateTransition", "updateTransition", "removeTransition"],
-);
-assert.equal(renamed.transaction.operations[0].transition.name, "renamed");
-assert.equal(renamed.transaction.operations[0].transition.items[0].startValue[0], "renamed");
-assert.equal(renamed.transaction.operations[1].controller.actions[0].transitionName, "renamed");
-assert.equal(renamed.transaction.operations[2].transition.items[0].startValue[0], "renamed");
-assert.equal(renamed.transaction.operations[3].transition.items[0].startValue[0], "renamed");
-assert.deepEqual(
-    renamed.transaction.inverseOperations.map((operation) => operation.kind),
-    ["addTransition", "updateController", "updateTransition", "updateTransition", "removeTransition"],
-);
+assert.equal(renamed.transaction.operation.kind, "renameTransition");
+assert.equal(renamed.transaction.operation.selector.transitionName, "t0");
+assert.equal(renamed.transaction.operation.newName, "renamed");
+assert.equal(renamed.transaction.inverseOperation.kind, "renameTransition");
+assert.equal(renamed.transaction.inverseOperation.selector.transitionName, "renamed");
+assert.equal(renamed.transaction.inverseOperation.newName, "t0");
 assert.equal(prepareRenameTransition(project, {
     packageId: "pkg",
     componentResourceId: "component",

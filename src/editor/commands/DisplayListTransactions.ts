@@ -9,7 +9,7 @@ import type {
     DisplayNodeClipboardPreparation,
     DisplayNodeRelationModel,
 } from "./AuthoringTransactionTypes";
-import { readTextInputProperties, readTextProperties } from "./DisplayListReaders";
+import { readListProperties, readTextInputProperties, readTextProperties } from "./DisplayListReaders";
 import {
     SUPPORTED_ATTACHABLE_NODE_KINDS,
     createDefaultUamDisplayNodeBase,
@@ -1535,6 +1535,83 @@ export function prepareUpdateDisplayNodeRelations(
             inverseOperation: inverseAttach,
             operations: [detach, attach],
             inverseOperations: [inverseDetach, inverseAttach],
+        },
+    };
+}
+
+export function prepareSetListTreeView(
+    projectValue: unknown,
+    selector: EditorDisplayNodeSelector,
+    treeView: boolean,
+    options?: { indent?: number; clickToExpand?: number },
+): HighRiskTransactionPreparation {
+    const node = findDisplayNode(projectValue, selector);
+    if (!node) return missingDisplayNode(selector);
+    if (node.kind !== "list" && node.kind !== "tree") {
+        return {
+            ok: false,
+            code: "list_node_required",
+            message: `Display node ${selector.displayNodeId} is not a list or tree.`,
+        };
+    }
+    const wasTree = node.kind === "tree";
+    const previousIndent = wasTree ? Number((node as { indent?: unknown }).indent ?? 15) : 15;
+    const previousClickToExpand = wasTree ? Number((node as { clickToExpand?: unknown }).clickToExpand ?? 0) : 0;
+    const nextIndent = treeView ? (options?.indent ?? previousIndent) : undefined;
+    const nextClickToExpand = treeView ? (options?.clickToExpand ?? previousClickToExpand) : undefined;
+    if (
+        wasTree === treeView
+        && (!treeView || (nextIndent === previousIndent && nextClickToExpand === previousClickToExpand))
+    ) {
+        return {
+            ok: false,
+            code: "list_tree_view_unchanged",
+            message: "List treeView settings are unchanged.",
+        };
+    }
+
+    const forwardOp = {
+        opId: createOpId("set-list-tree-view"),
+        kind: "setListTreeView" as const,
+        selector,
+        treeView,
+        ...(treeView && nextIndent !== undefined ? { indent: nextIndent } : {}),
+        ...(treeView && nextClickToExpand !== undefined ? { clickToExpand: nextClickToExpand } : {}),
+    };
+    const inverseToggleOp = {
+        opId: createOpId("set-list-tree-view-undo"),
+        kind: "setListTreeView" as const,
+        selector,
+        treeView: wasTree,
+        ...(wasTree ? { indent: previousIndent, clickToExpand: previousClickToExpand } : {}),
+    };
+    const previousListProps = readListProperties(node);
+    const needsListItemsRestore = wasTree && !treeView && Boolean(
+        previousListProps?.listItems?.some((item) => Number(item.level ?? 0) !== 0 || item.isFolder === true),
+    );
+    const inverseRestoreItemsOp = needsListItemsRestore && previousListProps
+        ? {
+            opId: createOpId("set-list-tree-view-restore-items-undo"),
+            kind: "setDisplayNodeProps" as const,
+            selector,
+            props: {
+                listProperties: cloneJson(previousListProps),
+            },
+        }
+        : null;
+
+    return {
+        ok: true,
+        transaction: {
+            summary: treeView
+                ? `Convert ${node.name || selector.displayNodeId} to tree view`
+                : `Convert ${node.name || selector.displayNodeId} to list view`,
+            operation: forwardOp,
+            inverseOperation: inverseToggleOp,
+            ...(inverseRestoreItemsOp ? {
+                operations: [forwardOp],
+                inverseOperations: [inverseToggleOp, inverseRestoreItemsOp],
+            } : {}),
         },
     };
 }

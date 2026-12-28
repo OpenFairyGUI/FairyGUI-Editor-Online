@@ -489,11 +489,10 @@ export function prepareRenameTransition(
     transitionName: string,
     newName: string,
 ): HighRiskTransactionPreparation {
-    const project = getHighRiskWorkingProject(projectValue);
     const component = findComponent(projectValue, selector);
     const transition = findNamedTransition(component, transitionName);
     const normalizedName = newName.trim();
-    if (!project || !component || !transition?.name) {
+    if (!component || !transition?.name) {
         return {
             ok: false,
             code: "transition_unavailable",
@@ -510,170 +509,23 @@ export function prepareRenameTransition(
         return { ok: false, code: "transition_name_conflict", message: `Transition ${normalizedName} already exists.` };
     }
 
-    let referenceError = "";
-    const rewriteTransitionReferences = (
-        model: UamTransitionLike,
-        ownerPackageId: string,
-        ownerComponentResourceId: string,
-        ownerComponent: UamComponentLike,
-    ): boolean => {
-        let changed = false;
-        for (const item of model.items || []) {
-            if (Number(item.actionType) !== 10 || item.startValue?.[0] !== transition.name) continue;
-            const targetNodeId = String(item.targetNodeId || "");
-            let targetMatches = ownerPackageId === selector.packageId
-                && ownerComponentResourceId === selector.componentResourceId;
-            if (targetNodeId) {
-                const targetNode = (ownerComponent.displayList || []).find((node) => node.id === targetNodeId);
-                const reference = targetNode ? readComponentReference(targetNode, ownerPackageId) : null;
-                if (!reference) {
-                    referenceError = `Transition action target ${targetNodeId} cannot be resolved safely.`;
-                    return false;
-                }
-                targetMatches = reference.packageId === selector.packageId
-                    && reference.componentResourceId === selector.componentResourceId;
-            }
-            if (!targetMatches) continue;
-            item.startValue = [...(item.startValue || [])];
-            item.startValue[0] = normalizedName;
-            changed = true;
-        }
-        return changed;
-    };
-
-    const renamed = cloneJson(transition) as UamTransitionLike;
-    renamed.name = normalizedName;
-    rewriteTransitionReferences(
-        renamed,
-        selector.packageId,
-        selector.componentResourceId,
-        component,
-    );
-    if (referenceError) {
-        return { ok: false, code: "transition_reference_unavailable", message: referenceError };
-    }
-
-    const forwardUpdates = [];
-    const inverseUpdates = [];
-    for (const controller of component.controllers || []) {
-        const updated = cloneJson(controller) as UamControllerLike;
-        let changed = false;
-        for (const action of updated.actions || []) {
-            if (Number(action.actionType) === 0 && action.transitionName === transition.name) {
-                action.transitionName = normalizedName;
-                changed = true;
-            }
-        }
-        if (!changed) continue;
-        if (!controller.name) {
-            return {
-                ok: false,
-                code: "transition_reference_unavailable",
-                message: "A controller transition reference has no stable controller name.",
-            };
-        }
-        const controllerSelector = { ...selector, controllerName: controller.name };
-        forwardUpdates.push({
-            opId: createOpId("rename-transition-controller-reference"),
-            kind: "updateController" as const,
-            selector: controllerSelector,
-            controller: updated,
-        });
-        inverseUpdates.push({
-            opId: createOpId("rename-transition-controller-reference-undo"),
-            kind: "updateController" as const,
-            selector: controllerSelector,
-            controller: cloneJson(controller),
-        });
-    }
-
-    for (const pkg of project.packages || []) {
-        if (!pkg.id) continue;
-        for (const resource of pkg.resources || []) {
-            const ownerComponent = resource.component;
-            if (resource.kind !== "component" || !resource.id || !ownerComponent) continue;
-            for (const ownerTransition of ownerComponent.transitions || []) {
-                if (
-                    pkg.id === selector.packageId
-                    && resource.id === selector.componentResourceId
-                    && ownerTransition.name === transition.name
-                ) {
-                    continue;
-                }
-                const updated = cloneJson(ownerTransition) as UamTransitionLike;
-                if (!rewriteTransitionReferences(updated, pkg.id, resource.id, ownerComponent)) {
-                    if (referenceError) {
-                        return { ok: false, code: "transition_reference_unavailable", message: referenceError };
-                    }
-                    continue;
-                }
-                if (!ownerTransition.name) {
-                    return {
-                        ok: false,
-                        code: "transition_reference_unavailable",
-                        message: "A transition reference has no stable owner transition name.",
-                    };
-                }
-                const transitionSelector = {
-                    packageId: pkg.id,
-                    componentResourceId: resource.id,
-                    transitionName: ownerTransition.name,
-                };
-                forwardUpdates.push({
-                    opId: createOpId("rename-transition-reference"),
-                    kind: "updateTransition" as const,
-                    selector: transitionSelector,
-                    transition: updated,
-                });
-                inverseUpdates.push({
-                    opId: createOpId("rename-transition-reference-undo"),
-                    kind: "updateTransition" as const,
-                    selector: transitionSelector,
-                    transition: cloneJson(ownerTransition),
-                });
-            }
-        }
-    }
-
-    const newSelector = { ...selector, transitionName: normalizedName };
-    const oldSelector = { ...selector, transitionName: transition.name };
-    const addRenamed = {
-        opId: createOpId("rename-transition-add"),
-        kind: "addTransition" as const,
-        selector: newSelector,
-        transition: renamed,
-    };
-    const removeRenamed = {
-        opId: createOpId("rename-transition-remove-undo"),
-        kind: "removeTransition" as const,
-        selector: newSelector,
-    };
+    const oldName = transition.name;
     return {
         ok: true,
         transaction: {
-            summary: `Rename transition ${transition.name} to ${normalizedName}`
-                + `${forwardUpdates.length ? ` and retarget ${forwardUpdates.length} reference model(s)` : ""}`,
-            operation: addRenamed,
-            inverseOperation: removeRenamed,
-            operations: [
-                addRenamed,
-                ...forwardUpdates,
-                {
-                    opId: createOpId("rename-transition-remove"),
-                    kind: "removeTransition",
-                    selector: oldSelector,
-                },
-            ],
-            inverseOperations: [
-                {
-                    opId: createOpId("rename-transition-add-undo"),
-                    kind: "addTransition",
-                    selector: oldSelector,
-                    transition: cloneJson(transition),
-                },
-                ...inverseUpdates,
-                removeRenamed,
-            ],
+            summary: `Rename transition ${oldName} to ${normalizedName}`,
+            operation: {
+                opId: createOpId("rename-transition"),
+                kind: "renameTransition",
+                selector: { ...selector, transitionName: oldName },
+                newName: normalizedName,
+            },
+            inverseOperation: {
+                opId: createOpId("rename-transition-undo"),
+                kind: "renameTransition",
+                selector: { ...selector, transitionName: normalizedName },
+                newName: oldName,
+            },
         },
     };
 }

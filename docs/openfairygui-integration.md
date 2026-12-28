@@ -14,16 +14,17 @@
 
 已有浏览器工作区必须通过 `BackendRuntime({ fileSystem }).openSession({ projectPath })` 打开，由后端读取源工程并报告保真度与结构化 `uamFidelityReport`。无法读取、工程提升失败或保真度为 `unsupported` 时，保存和物化操作必须保持零写入并在故障引导弹窗展示失败原因与差异路径，不能静默回退为默认工程。
 
-会话同时通过 `createBackendHostController(runtime)` 接入 OpenFairyGUI `0.15.0` 的宿主控制面：
-- `getSessionDirtySummary` 提供相对 `cleanBaselineProject` 的权威脏组件/脏包清单，驱动文档标签页未保存指示点与“发布已修改”；
-- `revertSession` 与 `createCheckpoint` / `listCheckpoints` / `restoreCheckpoint` / `discardCheckpoint` 支撑「文件 → 还原到上次保存… / 会话检查点…」及唯一脏组件关闭时的 `SaveConfirmDialog` 确认；
+会话同时通过 `createBackendHostController(runtime)` 接入 OpenFairyGUI `0.16.0` 的宿主控制面：
+- `getSessionDirtySummary` 提供相对归一化 `cleanBaselineProject` 的权威脏组件/脏包清单（`0.16.0` 已消除 `openSession()` 下的键漂移误报），驱动文档标签页未保存指示点与“发布已修改”；
+- `revertComponent` 与 `saveComponents`（`#220`）支撑多文档场景下的单组件独立还原、局部保存、文件菜单「保存当前组件 / 还原当前组件…」以及任意未保存组件标签页关闭时的 `SaveConfirmDialog` 确认（绑定本地目录时保持完整保存以维护目录 SHA-256 写回一致性）；
+- `revertSession` 与 `createCheckpoint` / `listCheckpoints` / `restoreCheckpoint` / `discardCheckpoint` 支撑「文件 → 还原到上次保存… / 会话检查点…」；
 - `listResourceDigests` 与 `readResourceBytesBatch` 为资源健康审计提供后端缓存 SHA-256 摘要，并配合检查点恢复补齐二进制资源字节。
 
 `openProjectSession()` 只用于明确的空工作区初始化或内部内存验证。活跃工作区使用 Web Locks 阻止第二个标签同时写入；页面刷新或终止后锁必须可释放并重新打开。
 
 ## 事务规则
 
-产品代码只调用公开的 UAM 事务（当前锁定 OpenFairyGUI `0.15.0`，Backend 契约 `6.0.0`，Capability Schema `22`）。每个编辑动作必须具备：
+产品代码只调用公开的 UAM 事务（当前锁定 OpenFairyGUI `0.16.0`，Backend 契约 `6.0.0`，Capability Schema `23`，52 项 UAM 操作）。每个编辑动作必须具备：
 
 - 精确选择器和类型化操作。
 - 提交前依赖与引用校验。
@@ -31,7 +32,7 @@
 - 应用后的当前快照同步。
 - 保存并重载后的目标后验。
 
-显示节点、资源（含 `setImageResourceProps`、`setMovieClipResourceProps`、`setFontResourceProps`、`setSkeletonResourceProps` 与 `retargetResourceReferences`）、组件（含声明式 `componentExtensions` 注册表校验）、控制器、动效、关联和齿轮属性都遵循同一历史路径；交互式事务默认传入 `noopPolicy: "ignore"`，未产生实际变更的提交保持 `revision`、`dirty` 与撤销/重做栈不变。跨包操作必须显式规划组件、图片、动画、字体、声音及 `ui://` 引用依赖；未知依赖结构、同包专用引用跨包替换或 `.fnt` 字形 `img=` 引用会在提交前 fail-closed 拒绝。
+显示节点（含 `setListTreeView` 原位列表/树切换与跨包 `<image>` 引用）、资源（含 `setImageResourceProps`、`setMovieClipResourceProps`、`setFontResourceProps`、`setSkeletonResourceProps`、`moveResourceToPackage`、`setResourceBranchOverride`、`retargetResourceReferences` 及非空目录重命名/移动/递归删除）、组件（含声明式 `componentExtensions` 注册表校验）、控制器（含原子 `renameController` 级联）、动效（含原子 `renameTransition` 级联）、关联、齿轮与 `setProjectType` 属性都遵循同一历史路径；交互式事务默认传入 `noopPolicy: "ignore"`，未产生实际变更的提交保持 `revision`、`dirty` 与撤销/重做栈不变。`queryResourceReferences` 通过 `expectedRevision` + `cursor` 自动分页遍历全量入向引用；纯文本 `.fnt` 字形 `img=` 引用支持不可变行索引替换，而未知依赖结构、二进制 `.fnt`、未水合位图字体、不兼容扩展名的分支覆写绑定或同包专用引用跨包替换仍在提交前 fail-closed 拒绝。
 
 除核心验证外，会话层接入了可选 UI 工艺诊断 `lintUamProject`（四项规则：`css-stretch-trap`、`relation-cycle`、`button-scale-pivot-zero` 及启发式 `scaled-node-pivot-zero`），仅作为交互式诊断提示展示，不阻断保存或发布。
 
@@ -45,8 +46,8 @@
 
 项目严格遵循上游 OpenFairyGUI 契约，不在应用层绕过 UAM 或做私有 XML hack：
 
-- **发布与代码生成**：画布与 `TestView` 预览固定使用 LayaBox 运行时包；发布设置已开放 `BROWSER_PUBLISH_PROJECT_TYPES`（`layabox`/`cocoscreator`/`unity`/`threejs`/`egret`）目标导出（非 Laya 目标写入隔离内存文件系统并直接导出 ZIP，不污染工作区 `.fairygui-runtime/`）；浏览器端代码生成（codegen）在零输出前显式拒绝（上游 `#223` 跟踪）；不开放 definition-only 与 AIR 全量本地化编辑面板；JTA 帧导入与 `strings.xml` 读写优先委托 `@openfairygui/core` 原生 `encodeJta`（开启 `deduplicateTextures`）与 `parseStringsXml`/`serializeStringsXml`。
-- **资源审计与引用替换**：跨分支重复资源、未水合位图字体及 `.fnt` 字形 `img=` 引用按上游契约 fail-closed 保持只读拦截；位图字体在 `package.xml` 中无独立 `atlas` 属性，其图集归属由绑定图片的纹理集决定。
+- **发布与代码生成**：画布与 `TestView` 预览固定使用 LayaBox 运行时包；发布设置已开放 `BROWSER_PUBLISH_PROJECT_TYPES`（`layabox`/`cocoscreator`/`unity`/`threejs`/`egret`）目标导出（非 Laya 目标写入隔离内存文件系统并直接导出 ZIP，不污染工作区 `.fairygui-runtime/`）；基于 OpenFairyGUI `0.16.0`（`#223`）已在发布设置中开放浏览器受控代码生成，开启 `allowGenCode` 时使用隔离内存 `outputFileSystem` 将绑定代码输出至导出 ZIP 内的 `code/` 目录（忽略主机本地 `codePath`，不污染 `.fairygui-runtime/`，直接调用 `publishBrowser()` 默认仍 fail-closed 拒绝）；不开放 definition-only 与 AIR 全量本地化编辑面板；JTA 帧导入与 `strings.xml` 读写优先委托 `@openfairygui/core` 原生 `encodeJta`（开启 `deduplicateTextures`）与 `parseStringsXml`/`serializeStringsXml`。
+- **资源审计与引用替换**：跨分支重复资源、未水合位图字体及二进制 `.fnt` 按上游契约 fail-closed 保持只读拦截；纯文本 `.fnt` 字形 `img=` 引用已在 `0.16.0` 支持同包原位替换与可逆 Undo；位图字体在 `package.xml` 中无独立 `atlas` 属性，其图集归属由绑定图片的纹理集决定。
 - **节点与动效约束**：悬空 transition target 由 preflight 拒绝而非静默修复；`GGroup`/`GLoader3D` 无 pivot，`GMovieClip` 无 anchor，`Loader`/`Loader3D` 拒绝加入 group membership。
 - **二进制资产导入边界**：所有二进制导入必须携带真实 `File.arrayBuffer()` 字节；BMFont 与 Sprite Sheet 多文件导入采用单次原生多选以符合 Chromium 手势策略；多页/二进制 BMFont、嵌入复合 URI 以及含跨包外部依赖的整包 `.fairypackage` 导入保持 preflight 拒绝。
 

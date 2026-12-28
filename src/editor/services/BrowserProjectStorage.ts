@@ -272,10 +272,17 @@ export class BrowserProjectStorage {
         };
     }
 
-    async exportRuntimeBundleZip(): Promise<BrowserWorkspaceExport> {
-        const files = (await this.readWorkspaceFiles()).filter((file) => (
+    async exportRuntimeBundleZip(
+        extraFiles: readonly Array<{ path: string; data: Uint8Array }>[number][] = [],
+    ): Promise<BrowserWorkspaceExport> {
+        const runtimeFiles = (await this.readWorkspaceFiles()).filter((file) => (
             file.path.startsWith(".fairygui-runtime/")
         ));
+        const normalizedExtraFiles: BrowserWorkspaceFile[] = extraFiles.map((file) => ({
+            path: file.path.replaceAll("\\", "/").replace(/^\/+/, ""),
+            data: file.data,
+        }));
+        const files = [...runtimeFiles, ...normalizedExtraFiles];
         if (files.length === 0) throw new Error("Published runtime bundle is empty.");
         const blob = await createStoredZipBlob(files);
         const totalBytes = files.reduce((total, file) => total + file.data.byteLength, 0);

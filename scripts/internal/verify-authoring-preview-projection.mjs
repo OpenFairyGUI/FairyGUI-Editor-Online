@@ -236,7 +236,43 @@ assert.equal(plan({
     from: { packageId: "package", resourceId: "img1" },
     to: { packageId: "package", resourceId: "img2" },
 }).runtimeStatus, "publish-required");
-assert.equal(Object.keys(AUTHORING_PREVIEW_PROJECTION_MATRIX).length, 45);
+assert.equal(plan({
+    opId: "set-list-tree-view",
+    kind: "setListTreeView",
+    selector,
+    treeView: true,
+}).mode, "structure");
+assert.equal(plan({
+    opId: "rename-controller",
+    kind: "renameController",
+    selector: { packageId: "package", componentResourceId: "component", controllerName: "page" },
+    newName: "state",
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "rename-transition",
+    kind: "renameTransition",
+    selector: { packageId: "package", componentResourceId: "component", transitionName: "t0" },
+    newName: "t1",
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "move-resource-pkg",
+    kind: "moveResourceToPackage",
+    selector: { packageId: "package", resourceId: "img1" },
+    toPackageId: "otherPkg",
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "set-branch-override",
+    kind: "setResourceBranchOverride",
+    selector: { packageId: "package", resourceId: "img1" },
+    branch: "en",
+    overrideResourceId: "img1_en",
+}).runtimeStatus, "publish-required");
+assert.equal(plan({
+    opId: "set-project-type",
+    kind: "setProjectType",
+    projectType: 7,
+}).runtimeStatus, "publish-required");
+assert.equal(Object.keys(AUTHORING_PREVIEW_PROJECTION_MATRIX).length, 51);
 
 console.log(JSON.stringify({
     ok: true,

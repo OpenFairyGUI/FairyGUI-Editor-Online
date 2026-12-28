@@ -189,6 +189,25 @@ export type BrowserSessionRevertResult =
     | { ok: true; revision: number; dirty: boolean; uamFidelity?: "full" | "unsupported"; uamFidelityReport?: UamFidelityReport }
     | { ok: false; code: string; message: string };
 
+export type BrowserSessionComponentRevertResult =
+    | {
+        ok: true;
+        revision: number;
+        dirty: boolean;
+        selector: { packageId: string; componentResourceId: string };
+    }
+    | { ok: false; code: string; reason?: string; message: string };
+
+export type BrowserSessionScopedSaveResult =
+    | {
+        ok: true;
+        revision: number;
+        dirty: boolean;
+        savedSelectors: Array<{ packageId: string; componentResourceId: string }>;
+        writtenPaths: string[];
+    }
+    | { ok: false; code: string; reason?: string; message: string };
+
 export type BrowserSessionCheckpointActionResult<T> =
     | { ok: true; data: T }
     | { ok: false; code: string; message: string };

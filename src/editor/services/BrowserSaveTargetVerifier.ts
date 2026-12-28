@@ -56,7 +56,7 @@ export function verifySaveTarget(
 }
 
 interface TransactionTargetState {
-    entity: "projectSettings" | "packageSettings" | "branches" | "package" | "component" | "resource" | "resourceFolder" | "resourceBytes" | "imageResource" | "movieClipResource" | "fontResource" | "skeletonResource" | "resourceReferences" | "displayNode" | "controller" | "transition" | "gear";
+    entity: "projectSettings" | "projectType" | "packageSettings" | "branches" | "package" | "component" | "resource" | "resourceBranchOverride" | "resourceFolder" | "resourceBytes" | "imageResource" | "movieClipResource" | "fontResource" | "skeletonResource" | "resourceReferences" | "displayNode" | "controller" | "transition" | "gear";
     exists: boolean;
     value?: unknown;
 }
@@ -164,6 +164,10 @@ function getTransactionTargetState(
             const candidate = project as { settings?: unknown };
             return { entity: "projectSettings", exists: Boolean(candidate.settings), value: cloneJson(candidate.settings) };
         }
+        case "setProjectType": {
+            const candidate = project as { projectType?: number };
+            return { entity: "projectType", exists: typeof candidate.projectType === "number", value: candidate.projectType };
+        }
         case "updatePackageSettings": {
             const pkg = findPackage(project, operation.selector.packageId);
             return {
@@ -266,6 +270,36 @@ function getTransactionTargetState(
                     kind: String(resource.kind || ""),
                     name: String(resource.name || ""),
                     path: String(resource.path || "/"),
+                } : undefined,
+            };
+        }
+        case "moveResourceToPackage": {
+            const resource = findResource(project, {
+                packageId: operation.toPackageId,
+                resourceId: operation.selector.resourceId,
+            });
+            return {
+                entity: "resource",
+                exists: Boolean(resource),
+                value: resource ? {
+                    id: String(resource.id || ""),
+                    kind: String(resource.kind || ""),
+                    name: String(resource.name || ""),
+                    path: String(resource.path || "/"),
+                    exported: resource.exported !== false,
+                } : undefined,
+            };
+        }
+        case "setResourceBranchOverride": {
+            const resource = findResource(project, operation.selector);
+            return {
+                entity: "resourceBranchOverride",
+                exists: Boolean(resource),
+                value: resource ? {
+                    id: String(resource.id || ""),
+                    branchItemIds: Array.isArray(resource.branchItemIds)
+                        ? resource.branchItemIds.map((entry) => String(entry || ""))
+                        : [],
                 } : undefined,
             };
         }
@@ -419,6 +453,20 @@ function getTransactionTargetState(
                 value: node ? { id: String((node as { id?: string }).id || "") } : undefined,
             };
         }
+        case "setListTreeView": {
+            const node = findDisplayNode(project, operation.selector) as Record<string, unknown> | null;
+            return {
+                entity: "displayNode",
+                exists: Boolean(node),
+                value: node ? {
+                    id: String(node.id || ""),
+                    kind: String(node.kind || ""),
+                    treeView: node.kind === "tree",
+                    indent: node.kind === "tree" ? Number(node.indent ?? 0) : null,
+                    clickToExpand: node.kind === "tree" ? Number(node.clickToExpand ?? 0) : null,
+                } : undefined,
+            };
+        }
         case "addController":
         case "updateController":
         case "removeController": {
@@ -429,10 +477,32 @@ function getTransactionTargetState(
                 value: controller ? normalizeControllerForComparison(controller) : undefined,
             };
         }
+        case "renameController": {
+            const controller = findController(project, {
+                ...operation.selector,
+                controllerName: operation.newName,
+            });
+            return {
+                entity: "controller",
+                exists: Boolean(controller),
+                value: controller ? normalizeControllerForComparison(controller) : undefined,
+            };
+        }
         case "addTransition":
         case "updateTransition":
         case "removeTransition": {
             const transition = findTransition(project, operation.selector);
+            return {
+                entity: "transition",
+                exists: Boolean(transition),
+                value: transition ? cloneJson(transition) : undefined,
+            };
+        }
+        case "renameTransition": {
+            const transition = findTransition(project, {
+                ...operation.selector,
+                transitionName: operation.newName,
+            });
             return {
                 entity: "transition",
                 exists: Boolean(transition),
@@ -628,6 +698,25 @@ function summarizeResourceReferenceTargets(
                 ) as { textureId?: unknown } | undefined;
                 const matched = matchTargetSelector(pkgId, pkgId, fontProps?.textureId);
                 if (matched) occurrences.push([`${basePath}.font.textureId`, matched]);
+                const sourceBytes = resource.sourceBytes;
+                const fileName = String(resource.fileName || resource.name || "");
+                const isBinary = sourceBytes instanceof Uint8Array
+                    && sourceBytes.byteLength >= 4
+                    && sourceBytes[0] === 0x42
+                    && sourceBytes[1] === 0x4d
+                    && sourceBytes[2] === 0x46;
+                if (sourceBytes instanceof Uint8Array && !isBinary && !/\.(?:ttf|ttc|otf)$/i.test(fileName)) {
+                    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(sourceBytes);
+                    const lines = text.split(/\r?\n/);
+                    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+                        const trimmed = lines[lineIndex].replace(/^\ufeff/, "").trimStart();
+                        if (!trimmed.startsWith("char ")) continue;
+                        for (const match of lines[lineIndex].matchAll(/\bimg=([^\s]+)/g)) {
+                            const matchedGlyph = matchTargetSelector(pkgId, pkgId, match[1]);
+                            if (matchedGlyph) occurrences.push([`${basePath}.sourceBytes.line[${lineIndex}].img`, matchedGlyph]);
+                        }
+                    }
+                }
             }
             if (resource.kind === "spine" || resource.kind === "dragonBones" || resource.kind === "skeleton") {
                 const skeletonProps = (
@@ -801,6 +890,7 @@ function readNodeId(value: unknown): string {
 function describeTransactionOperation(operation: EditorCommandOperation): string {
     switch (operation.kind) {
         case "updateProjectSettings": return "project settings update";
+        case "setProjectType": return `project type set ${operation.projectType}`;
         case "updatePackageSettings": return `package settings update ${operation.selector.packageId}`;
         case "addBranch": return `branch add ${operation.branch}`;
         case "renameBranch": return `branch rename ${operation.selector.branch}`;
@@ -814,6 +904,8 @@ function describeTransactionOperation(operation: EditorCommandOperation): string
         case "removeComponent": return `component remove ${operation.selector.componentResourceId}`;
         case "renameResource": return `resource rename ${operation.selector.resourceId}`;
         case "moveResource": return `resource move ${operation.selector.resourceId}`;
+        case "moveResourceToPackage": return `resource move ${operation.selector.resourceId} -> ${operation.toPackageId}`;
+        case "setResourceBranchOverride": return `resource branch override ${operation.selector.resourceId} (${operation.branch})`;
         case "setResourceFavorite": return `resource favorite ${operation.selector.resourceId}`;
         case "setResourceFolderFavorite": return `resource folder favorite ${operation.selector.path}`;
         case "setResourceFolderAtlas": return `resource folder Atlas ${operation.selector.path}`;
@@ -832,12 +924,15 @@ function describeTransactionOperation(operation: EditorCommandOperation): string
         case "removeResource": return `resource remove ${operation.selector.resourceId}`;
         case "attachDisplayNode": return `display-node attach ${readNodeId(operation.node)}`;
         case "detachDisplayNode": return `display-node detach ${operation.selector.displayNodeId}`;
+        case "setListTreeView": return `list treeView ${operation.selector.displayNodeId} -> ${operation.treeView ? "tree" : "list"}`;
         case "addController": return `controller add ${operation.selector.controllerName}`;
         case "updateController": return `controller update ${operation.selector.controllerName}`;
         case "removeController": return `controller remove ${operation.selector.controllerName}`;
+        case "renameController": return `controller rename ${operation.selector.controllerName} -> ${operation.newName}`;
         case "addTransition": return `transition add ${operation.selector.transitionName}`;
         case "updateTransition": return `transition update ${operation.selector.transitionName}`;
         case "removeTransition": return `transition remove ${operation.selector.transitionName}`;
+        case "renameTransition": return `transition rename ${operation.selector.transitionName} -> ${operation.newName}`;
         case "addLookGear": return `look gear add ${operation.selector.controllerName}`;
         case "updateLookGear": return `look gear update ${operation.selector.controllerName}`;
         case "removeLookGear": return `look gear remove ${operation.selector.controllerName}`;

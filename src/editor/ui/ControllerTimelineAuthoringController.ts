@@ -14,6 +14,7 @@ import {
     prepareDuplicateTransitionItem,
     prepareRemoveTransition,
     prepareRemoveTransitionItem,
+    prepareRenameController,
     prepareRenameTransition,
     prepareUpdateController,
     prepareUpdateTransitionItemTiming,
@@ -307,10 +308,12 @@ export class ControllerTimelineAuthoringController {
             nameButton.setSize(Math.max(54, nameButton.width + 18), 23);
             nameButton.enabled = liveSession;
             nameButton.selected = controller.name === this.selectedControllerName;
-            nameButton.tooltips = `控制器 ${controller.name}\n点击编辑控制器页面与动作。`;
+            nameButton.tooltips = `控制器 ${controller.name}\n左键：编辑控制器页面与动作\n右键：重命名或编辑控制器`;
             nameButton.data = { kind: "edit", sourceName: controller.name } satisfies ControllerPanelItemData;
             nameButton.offClick(this, this.onControllerPanelItemClick);
             nameButton.onClick(this, this.onControllerPanelItemClick, [nameButton]);
+            nameButton.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onControllerPageRightClick);
+            nameButton.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onControllerPageRightClick, [nameButton]);
 
             pages.forEach((page, pageIndex) => {
                 const pageLabel = page.name ? `${pageIndex}:${page.name}` : String(pageIndex);
@@ -772,33 +775,98 @@ export class ControllerTimelineAuthoringController {
         ));
     }
 
+    private async renameControllerFromPanel(controllerName: string): Promise<void> {
+        const selector = this.getSelectedComponentSelector();
+        if (!selector || !controllerName) return;
+        this.setDebugAttribute("data-fairy-editor-controller-rename", "open");
+        this.setStatus(`正在重命名控制器 ${controllerName}。`);
+        const renamedValue = await this.authoringDialogs.requestTextInput(
+            "desktopRenameControllerDialog",
+            "重命名控制器",
+            `重命名 ${controllerName}`,
+            controllerName,
+            "重命名",
+            (value) => {
+                const candidate = prepareRenameController(
+                    this.liveSessionBridge.getWorkingProject(),
+                    selector,
+                    controllerName,
+                    value,
+                );
+                if (candidate.ok === false) {
+                    this.setStatus(`无法重命名控制器：${candidate.message}`);
+                    return candidate.message;
+                }
+                return null;
+            },
+        );
+        if (renamedValue === null) {
+            this.setDebugAttribute("data-fairy-editor-controller-rename", "cancelled");
+            this.setStatus("已取消重命名控制器。");
+            return;
+        }
+        const preparation = prepareRenameController(
+            this.liveSessionBridge.getWorkingProject(),
+            selector,
+            controllerName,
+            renamedValue,
+        );
+        this.setDebugAttribute("data-fairy-editor-controller-rename", "confirmed");
+        if (!(await this.applyAuthoringPreparation(preparation))) return;
+        const trimmed = renamedValue.trim();
+        const oldPreviewKey = `${selector.packageId}/${selector.componentResourceId}:${controllerName}`;
+        const newPreviewKey = `${selector.packageId}/${selector.componentResourceId}:${trimmed}`;
+        if (this.previewControllerPages.has(oldPreviewKey)) {
+            const pageIndex = this.previewControllerPages.get(oldPreviewKey)!;
+            this.previewControllerPages.delete(oldPreviewKey);
+            this.previewControllerPages.set(newPreviewKey, pageIndex);
+        }
+        if (this.selectedControllerName === controllerName) {
+            this.selectedControllerName = trimmed;
+        }
+        this.populateControllerPanel();
+    }
+
     private onControllerPageRightClick(itemObject: fgui.GObject, event: Laya.Event): void {
         const data = itemObject.data as ControllerPanelItemData | null;
         const selector = this.getSelectedComponentSelector();
-        if (!data || data.kind !== "page" || !selector) return;
+        if (!data || !selector) return;
+        const targetControllerName = data.kind === "page"
+            ? data.controllerName
+            : data.kind === "edit"
+                ? data.sourceName
+                : "";
+        if (!targetControllerName) return;
         event.preventDefault();
         event.stopPropagation();
         disposePopupMenu(this.controllerPageMenu);
         const menu = new fgui.PopupMenu();
         this.controllerPageMenu = menu;
-        const setDefaultItem = menu.addItem(`设为默认初始页 (${data.pageLabel})`, () => {
-            const previewKey = `${selector.packageId}/${selector.componentResourceId}:${data.controllerName}`;
-            this.previewControllerPages.set(previewKey, data.pageIndex);
-            this.setDebugAttribute(
-                "data-fairy-editor-controller-action",
-                `default:${data.controllerName}->${data.pageIndex}`,
-            );
-            void this.applyAuthoringPreparation(prepareUpdateController(
-                this.liveSessionBridge.getWorkingProject(),
-                selector,
-                data.controllerName,
-                data.pageIndex,
-            ));
+        if (data.kind === "page") {
+            const setDefaultItem = menu.addItem(`设为默认初始页 (${data.pageLabel})`, () => {
+                const previewKey = `${selector.packageId}/${selector.componentResourceId}:${data.controllerName}`;
+                this.previewControllerPages.set(previewKey, data.pageIndex);
+                this.setDebugAttribute(
+                    "data-fairy-editor-controller-action",
+                    `default:${data.controllerName}->${data.pageIndex}`,
+                );
+                void this.applyAuthoringPreparation(prepareUpdateController(
+                    this.liveSessionBridge.getWorkingProject(),
+                    selector,
+                    data.controllerName,
+                    data.pageIndex,
+                ));
+            });
+            setDefaultItem.name = "desktopControllerSetDefaultPage";
+        }
+        const renameItem = menu.addItem(`重命名控制器 ${targetControllerName}…`, () => {
+            this.selectedControllerName = targetControllerName;
+            void this.renameControllerFromPanel(targetControllerName);
         });
-        setDefaultItem.name = "desktopControllerSetDefaultPage";
-        const editItem = menu.addItem(`编辑控制器 ${data.controllerName}…`, () => {
-            this.selectedControllerName = data.controllerName;
-            this.authoringDialogs.showControllerEditor(data.controllerName);
+        renameItem.name = "desktopControllerRename";
+        const editItem = menu.addItem(`编辑控制器 ${targetControllerName}…`, () => {
+            this.selectedControllerName = targetControllerName;
+            this.authoringDialogs.showControllerEditor(targetControllerName);
         });
         editItem.name = "desktopControllerEditFromPage";
         menu.show(itemObject);

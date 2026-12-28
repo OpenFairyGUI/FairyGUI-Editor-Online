@@ -158,9 +158,10 @@ function normalizeDisplayNodeForComparison(node, packageId) {
 	const normalized = cloneJson(node);
 	if (
 		['image', 'movieClip', 'component'].includes(normalized?.kind)
-		&& normalized.resource?.packageId === packageId
+		&& normalized.resource
+		&& (!normalized.resource.packageId || normalized.resource.packageId === packageId)
 	) {
-		normalized.resource.packageId = '';
+		delete normalized.resource.packageId;
 	}
 	return normalized;
 }

@@ -19,6 +19,27 @@ function sameJson(left: unknown, right: unknown): boolean {
     return JSON.stringify(left) === JSON.stringify(right);
 }
 
+export function prepareSetProjectType(
+    projectValue: unknown,
+    projectType: number,
+): HighRiskTransactionPreparation {
+    const project = getHighRiskWorkingProject(projectValue) as { projectType?: number } | null;
+    if (!project || typeof project.projectType !== "number") {
+        return { ok: false, code: "project_unavailable", message: "A hydrated project snapshot is required." };
+    }
+    if (!Number.isInteger(projectType) || projectType < 0) {
+        return { ok: false, code: "invalid_project_type", message: "Project type must be a valid non-negative integer." };
+    }
+    if (project.projectType === projectType) {
+        return { ok: false, code: "project_type_unchanged", message: "Project type is unchanged." };
+    }
+    return prepared(
+        `Set project type to ${projectType}`,
+        { opId: createOpId("set-project-type"), kind: "setProjectType", projectType },
+        { opId: createOpId("set-project-type-undo"), kind: "setProjectType", projectType: project.projectType },
+    );
+}
+
 export function prepareUpdateProjectSettings(
     projectValue: unknown,
     settings: unknown,
