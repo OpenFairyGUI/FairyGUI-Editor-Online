@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { MemoryBrowserStorage } from "../browser-storage-fixture.mjs";
 import { importTypeScriptModule } from "../import-typescript-module.mjs";
 import * as browserBackend from "../../assets/resources/editor/runtime/openfairygui-backend-browser.js";
 
@@ -32,94 +33,6 @@ const {
 } = await importTypeScriptModule("src/editor/services/BrowserLanguageFiles.ts");
 const { auditProjectResources } = await importTypeScriptModule("src/editor/runtime/ResourceHealthAudit.ts");
 const { EditorCommandAdapter } = await importTypeScriptModule("src/editor/commands/EditorCommandAdapter.ts");
-
-function createMemoryStorageAdapter() {
-    const files = new Map();
-    const dirs = new Set([""]);
-    const enc = new TextEncoder();
-    const dec = new TextDecoder();
-    const norm = (p) => {
-        const cleaned = String(p || "").replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/^\/+/, "").replace(/\/+$/, "");
-        return cleaned === "." ? "" : cleaned;
-    };
-    const adapter = {
-        join: (...parts) => norm(parts.filter(Boolean).join("/")),
-        dirname: (p) => {
-            const n = norm(p);
-            const i = n.lastIndexOf("/");
-            return i > 0 ? n.slice(0, i) : "";
-        },
-        resolve: (...parts) => norm(parts.filter(Boolean).join("/")),
-        async mkdir(dirPath) {
-            const n = norm(dirPath);
-            if (!n) return;
-            let cur = "";
-            for (const seg of n.split("/")) {
-                cur = cur ? `${cur}/${seg}` : seg;
-                dirs.add(cur);
-            }
-        },
-        async readFile(filePath) {
-            const data = files.get(norm(filePath));
-            if (!data) throw new Error(`Missing file: ${filePath}`);
-            return dec.decode(data);
-        },
-        async readFileRaw(filePath) {
-            const data = files.get(norm(filePath));
-            if (!data) throw new Error(`Missing file: ${filePath}`);
-            return data.slice();
-        },
-        async writeFile(filePath, content) {
-            await adapter.writeFileRaw(filePath, enc.encode(content));
-        },
-        async writeFileRaw(filePath, data) {
-            const n = norm(filePath);
-            const i = n.lastIndexOf("/");
-            if (i > 0) await adapter.mkdir(n.slice(0, i));
-            files.set(n, data.slice());
-        },
-        async unlink(filePath) {
-            files.delete(norm(filePath));
-        },
-        async rmdir(dirPath) {
-            const n = norm(dirPath);
-            dirs.delete(n);
-            for (const key of [...files.keys()]) {
-                if (key === n || key.startsWith(`${n}/`)) files.delete(key);
-            }
-        },
-        async readdir(dirPath) {
-            const n = norm(dirPath);
-            const prefix = n ? `${n}/` : "";
-            const out = new Set();
-            for (const k of files.keys()) {
-                if (k.startsWith(prefix)) {
-                    const rest = k.slice(prefix.length);
-                    if (rest) out.add(rest.split("/")[0]);
-                }
-            }
-            for (const d of dirs) {
-                if (d && d.startsWith(prefix)) {
-                    const rest = d.slice(prefix.length);
-                    if (rest) out.add(rest.split("/")[0]);
-                }
-            }
-            return [...out];
-        },
-        async exists(p) {
-            const n = norm(p);
-            return files.has(n) || dirs.has(n);
-        },
-        async stat(p) {
-            const n = norm(p);
-            if (files.has(n)) return { kind: "file" };
-            if (dirs.has(n)) return { kind: "directory" };
-            throw new Error(`Missing path: ${p}`);
-        },
-        listPaths: () => [...files.keys()].sort(),
-    };
-    return adapter;
-}
 
 // ---------------------------------------------------------------------------
 // 1. Verify OpenFairyGUI 0.15.0 bundle exports and core utility bridges
@@ -224,7 +137,7 @@ function createMemoryStorageAdapter() {
 // 2. BackendHostController: dirty summary, checkpoints, revert, digests, batch bytes
 // ---------------------------------------------------------------------------
 {
-    const storageAdapter = createMemoryStorageAdapter();
+    const storageAdapter = new MemoryBrowserStorage();
     const backendFs = browserBackend.createBackendStorageFileSystem(storageAdapter);
 
     // Bootstrap file-backed workspace from baseline project
