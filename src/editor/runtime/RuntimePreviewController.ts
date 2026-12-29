@@ -135,9 +135,13 @@ interface RuntimePreviewDragState {
     startLocalPointer: DesktopCanvasPoint;
     items: RuntimePreviewDragItem[];
     topLevelNodeIds: string[];
+    topLevelItems: RuntimePreviewDragItem[];
+    primaryTopLevelItem: RuntimePreviewDragItem;
     solverNodes: GroupSolverNode[];
     startStates: Map<string, RuntimePreviewObjectSnapshot>;
     appliedNodeIds: Set<string>;
+    lastDx: number | null;
+    lastDy: number | null;
     moved: boolean;
 }
 
@@ -146,6 +150,7 @@ interface RuntimePreviewMarqueeState {
     startStagePointer: DesktopCanvasPoint;
     currentStagePointer: DesktopCanvasPoint;
     additive: boolean;
+    lastRectKey: string;
     moved: boolean;
 }
 
@@ -167,10 +172,21 @@ interface RuntimePreviewResizeState {
     startBounds: { x: number; y: number; width: number; height: number };
     items: RuntimePreviewResizeItem[];
     topLevelItems: RuntimePreviewResizeItem[];
+    topLevelResizeInput: Array<{
+        id: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        pivotX: number;
+        pivotY: number;
+        pivotAsAnchor: boolean;
+    }>;
     targets: RuntimePreviewNodeTransform[];
     solverNodes: GroupSolverNode[];
     startStates: Map<string, RuntimePreviewObjectSnapshot>;
     appliedNodeIds: Set<string>;
+    lastBoundsKey: string;
     moved: boolean;
 }
 
@@ -196,12 +212,15 @@ interface RuntimePreviewRotateState {
     centerProject: DesktopCanvasPoint;
     startStagePointer: DesktopCanvasPoint;
     items: RuntimePreviewRotateItem[];
+    primaryItem: RuntimePreviewRotateItem;
     topLevelNodeIds: string[];
     usesGroupSolver: boolean;
     targets: RuntimePreviewNodeRotation[];
     solverNodes: GroupSolverNode[];
+    solverById: Map<string, GroupSolverNode>;
     startStates: Map<string, RuntimePreviewObjectSnapshot>;
     appliedNodeIds: Set<string>;
+    lastDeltaDegrees: number | null;
     moved: boolean;
 }
 
@@ -217,6 +236,7 @@ interface RuntimePreviewPivotState {
     rotation: number;
     pivotAsAnchor: boolean;
     target: RuntimePreviewNodePivot;
+    lastTargetKey: string;
     moved: boolean;
 }
 
@@ -372,6 +392,14 @@ export class RuntimePreviewController {
     private panY = 0;
     private panRafId: number | null = null;
     private pendingPanCommit = false;
+    private interactionRafId: number | null = null;
+    private pendingInteractionMove: {
+        touchId: number;
+        stageX: number;
+        stageY: number;
+        shiftKey: boolean;
+    } | null = null;
+    private alignmentGuideCache: { candidateX: number[]; candidateY: number[] } | null = null;
     private lastRootLayoutX = 0;
     private lastRootLayoutY = 0;
     private hasRootLayoutPosition = false;
@@ -494,12 +522,16 @@ export class RuntimePreviewController {
         this.snapVerticalGuide.name = "runtimePreviewSnapVertical";
         this.snapVerticalGuide.touchable = false;
         this.snapVerticalGuide.visible = false;
+        this.snapVerticalGuide.setSize(1, 1);
+        this.snapVerticalGuide.drawRect(0, "#57d6ff", "#57d6ff");
         this.owner.addChild(this.snapVerticalGuide);
 
         this.snapHorizontalGuide = new fgui.GGraph();
         this.snapHorizontalGuide.name = "runtimePreviewSnapHorizontal";
         this.snapHorizontalGuide.touchable = false;
         this.snapHorizontalGuide.visible = false;
+        this.snapHorizontalGuide.setSize(1, 1);
+        this.snapHorizontalGuide.drawRect(0, "#57d6ff", "#57d6ff");
         this.owner.addChild(this.snapHorizontalGuide);
 
         this.editingVerticesBar = this.createEditingVerticesBar();
@@ -518,6 +550,8 @@ export class RuntimePreviewController {
     dispose(): void {
         this.disposed = true;
         this.cancelPendingPanFrame();
+        this.cancelPendingInteractionFrame();
+        this.alignmentGuideCache = null;
         this.refreshRevision += 1;
         this.panShortcutActive = false;
         this.setResizeCursor("");
@@ -800,6 +834,7 @@ export class RuntimePreviewController {
 
     layout(): void {
         this.cancelPendingPanFrame();
+        this.alignmentGuideCache = null;
         const scrollPane = this.owner.scrollPane;
         if (scrollPane) {
             if (scrollPane.posX !== 0) scrollPane.setPosX(0, false);
@@ -846,6 +881,7 @@ export class RuntimePreviewController {
     }
 
     selectNodes(nodeIds: string[], primaryNodeId: string = ""): void {
+        this.alignmentGuideCache = null;
         const previousPrimary = this.selectedNodeId;
         this.selectedNodeIds = new Set(nodeIds.filter(Boolean));
         this.selectedNodeId = primaryNodeId && this.selectedNodeIds.has(primaryNodeId)
@@ -1220,6 +1256,7 @@ export class RuntimePreviewController {
     }
 
     private synchronizeAuthoringObjects(component: ProjectSnapshotComponent): void {
+        this.alignmentGuideCache = null;
         const root = this.previewRoot;
         if (!root) return;
         const presentNodeIds = new Set(component.children.map((node) => node.id));
@@ -1882,6 +1919,7 @@ export class RuntimePreviewController {
         this.projectedComponent = null;
         this.projectedNodeMapSource = null;
         this.projectedNodeById.clear();
+        this.alignmentGuideCache = null;
         this.hasRootLayoutPosition = false;
         this.componentCanvasGraphicsSignature = "";
         this.lastClickNodeId = "";
@@ -1986,6 +2024,7 @@ export class RuntimePreviewController {
                 startStagePointer: { x: event.stageX, y: event.stageY },
                 currentStagePointer: { x: event.stageX, y: event.stageY },
                 additive,
+                lastRectKey: "",
                 moved: false,
             };
             this.bindCanvasInteractionEvents();
@@ -2070,6 +2109,10 @@ export class RuntimePreviewController {
         });
         if (items.length === 0 || items.length !== effectiveNodeIds.length) return;
 
+        const topLevelNodeIdSet = new Set(topLevelNodeIds);
+        const topLevelItems = items.filter((item) => topLevelNodeIdSet.has(item.nodeId));
+        const primaryTopLevelItem = topLevelItems[0] || items[0];
+        this.alignmentGuideCache = null;
         this.dragState = {
             touchId: event.touchId,
             startedAt: Date.now(),
@@ -2077,9 +2120,13 @@ export class RuntimePreviewController {
             startLocalPointer: { x: localPointer.x, y: localPointer.y },
             items,
             topLevelNodeIds,
+            topLevelItems,
+            primaryTopLevelItem,
             solverNodes: this.snapshotComponentSolverNodes(component),
             startStates: this.capturePreviewObjectSnapshots(component),
             appliedNodeIds: new Set<string>(),
+            lastDx: null,
+            lastDy: null,
             moved: false,
         };
         this.bindCanvasInteractionEvents();
@@ -2255,6 +2302,7 @@ export class RuntimePreviewController {
         const localPointer = root.globalToLocal(event.stageX, event.stageY);
         const spec = RESIZE_HANDLE_SPECS.find((entry) => entry.handle === handle);
         if (spec) this.setResizeCursor(spec.cursor);
+        this.alignmentGuideCache = null;
         this.resizeState = {
             touchId: event.touchId,
             handle,
@@ -2264,6 +2312,16 @@ export class RuntimePreviewController {
             startBounds,
             items,
             topLevelItems,
+            topLevelResizeInput: topLevelItems.map((item) => ({
+                id: item.nodeId,
+                x: item.x,
+                y: item.y,
+                width: item.width,
+                height: item.height,
+                pivotX: item.pivotX,
+                pivotY: item.pivotY,
+                pivotAsAnchor: item.pivotAsAnchor,
+            })),
             targets: items.map((item) => ({
                 nodeId: item.nodeId,
                 x: item.x,
@@ -2274,6 +2332,7 @@ export class RuntimePreviewController {
             solverNodes: component ? this.snapshotComponentSolverNodes(component) : [],
             startStates: component ? this.capturePreviewObjectSnapshots(component) : new Map(),
             appliedNodeIds: new Set<string>(),
+            lastBoundsKey: "",
             moved: false,
         };
         this.bindCanvasInteractionEvents();
@@ -2349,12 +2408,15 @@ export class RuntimePreviewController {
         this.cancelCanvasInteraction(true);
         root.requestFocus();
         const centerStage = root.localToGlobal(centerProject.x, centerProject.y);
+        const solverNodes = component ? this.snapshotComponentSolverNodes(component) : [];
+        const primaryItem = items.find((item) => item.nodeId === this.selectedNodeId) || items[0];
         this.rotateState = {
             touchId: event.touchId,
             centerStage: { x: centerStage.x, y: centerStage.y },
             centerProject,
             startStagePointer: { x: event.stageX, y: event.stageY },
             items,
+            primaryItem,
             topLevelNodeIds,
             usesGroupSolver,
             targets: items.map((item) => ({
@@ -2363,9 +2425,11 @@ export class RuntimePreviewController {
                 y: item.startObjectPosition.y,
                 rotation: item.startObjectRotation,
             })),
-            solverNodes: component ? this.snapshotComponentSolverNodes(component) : [],
+            solverNodes,
+            solverById: new Map(solverNodes.map((node) => [node.id, node])),
             startStates: component ? this.capturePreviewObjectSnapshots(component) : new Map(),
             appliedNodeIds: new Set<string>(),
+            lastDeltaDegrees: null,
             moved: false,
         };
         this.bindCanvasInteractionEvents();
@@ -2415,6 +2479,7 @@ export class RuntimePreviewController {
                 pivotX: node.pivotX,
                 pivotY: node.pivotY,
             },
+            lastTargetKey: "",
             moved: false,
         };
         this.bindCanvasInteractionEvents();
@@ -2480,6 +2545,65 @@ export class RuntimePreviewController {
             return;
         }
 
+        if (
+            !this.graphPointState
+            && !this.pivotState
+            && !this.rotateState
+            && !this.resizeState
+            && !this.dragState
+            && !this.marqueeState
+        ) {
+            return;
+        }
+
+        this.pendingInteractionMove = {
+            touchId: event.touchId,
+            stageX: event.stageX,
+            stageY: event.stageY,
+            shiftKey: Boolean(event.shiftKey),
+        };
+        this.scheduleInteractionMove();
+    }
+
+    private scheduleInteractionMove(): void {
+        if (typeof requestAnimationFrame === "function") {
+            if (this.interactionRafId === null) {
+                this.interactionRafId = requestAnimationFrame(() => {
+                    this.interactionRafId = null;
+                    if (!this.disposed) this.flushPendingInteractionMove();
+                });
+            }
+            return;
+        }
+        this.flushPendingInteractionMove();
+    }
+
+    private flushPendingInteractionMove(): void {
+        const move = this.pendingInteractionMove;
+        if (this.interactionRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.interactionRafId);
+        }
+        this.interactionRafId = null;
+        this.pendingInteractionMove = null;
+        if (move && !this.disposed) {
+            this.applyInteractionMouseMove(move);
+        }
+    }
+
+    private cancelPendingInteractionFrame(): void {
+        this.pendingInteractionMove = null;
+        if (this.interactionRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.interactionRafId);
+        }
+        this.interactionRafId = null;
+    }
+
+    private applyInteractionMouseMove(event: {
+        touchId: number;
+        stageX: number;
+        stageY: number;
+        shiftKey: boolean;
+    }): void {
         const graphPoint = this.graphPointState;
         if (graphPoint && event.touchId === graphPoint.touchId) {
             if (!graphPoint.moved) {
@@ -2496,24 +2620,34 @@ export class RuntimePreviewController {
                 y: rawPointer.y - visualOffset.y,
             };
             if (graphPoint.properties.graphType === 4 && graphPoint.targetDistances) {
-                graphPoint.targetDistances[graphPoint.pointIndex] = resolveDesktopCanvasRegularPolygonDistance(
+                const nextDistance = resolveDesktopCanvasRegularPolygonDistance(
                     pointer,
                     graphPoint.object.width,
                     graphPoint.object.height,
                 );
+                if (graphPoint.targetDistances[graphPoint.pointIndex] === nextDistance) return;
+                graphPoint.targetDistances[graphPoint.pointIndex] = nextDistance;
                 graphPoint.targetPoints = this.createRegularPolygonPoints(
                     graphPoint.object,
                     graphPoint.properties,
                     graphPoint.targetDistances,
                 );
             } else {
-                graphPoint.targetPoints = resolveDesktopCanvasGraphPoint(
+                const nextPoints = resolveDesktopCanvasGraphPoint(
                     graphPoint.startPoints,
                     graphPoint.pointIndex,
                     { x: pointer.x, y: pointer.y },
                     this.snapEnabled ? this.snapStep : 0,
                     this.graphShapeLocked,
                 );
+                const idx = graphPoint.pointIndex * 2;
+                if (
+                    graphPoint.targetPoints[idx] === nextPoints[idx]
+                    && graphPoint.targetPoints[idx + 1] === nextPoints[idx + 1]
+                ) {
+                    return;
+                }
+                graphPoint.targetPoints = nextPoints;
             }
             this.drawGraphObject(graphPoint.object, {
                 ...graphPoint.properties,
@@ -2545,6 +2679,9 @@ export class RuntimePreviewController {
                 pivot.pivotAsAnchor,
                 { x: pointer.x, y: pointer.y },
             );
+            const targetKey = `${target.x}|${target.y}|${target.pivotX}|${target.pivotY}`;
+            if (targetKey === pivot.lastTargetKey) return;
+            pivot.lastTargetKey = targetKey;
             pivot.target = { nodeId: pivot.nodeId, ...target };
             pivot.object.setPivot(target.pivotX, target.pivotY, pivot.pivotAsAnchor);
             pivot.object.setXY(target.x, target.y);
@@ -2561,8 +2698,7 @@ export class RuntimePreviewController {
                 );
                 if (!rotate.moved) return;
             }
-            const primary = rotate.items.find((item) => item.nodeId === this.selectedNodeId)
-                || rotate.items[0];
+            const primary = rotate.primaryItem;
             const primaryRotation = resolveDesktopCanvasRotation(
                 primary.startObjectRotation,
                 rotate.centerStage,
@@ -2571,6 +2707,8 @@ export class RuntimePreviewController {
                 event.shiftKey ? 15 : 1,
             );
             const deltaDegrees = Math.round(primaryRotation - primary.startObjectRotation);
+            if (deltaDegrees === rotate.lastDeltaDegrees) return;
+            rotate.lastDeltaDegrees = deltaDegrees;
             if (rotate.usesGroupSolver && rotate.solverNodes.length > 0) {
                 const patches = solveGroupRotation(
                     rotate.solverNodes,
@@ -2580,10 +2718,9 @@ export class RuntimePreviewController {
                 );
                 this.applySolverPatchesToPreview(rotate.startStates, rotate.appliedNodeIds, patches);
                 const patchById = new Map(patches.map((patch) => [patch.nodeId, patch]));
-                const solverById = new Map(rotate.solverNodes.map((node) => [node.id, node]));
                 rotate.targets = rotate.items.map((item) => {
                     const patch = patchById.get(item.nodeId);
-                    const solverNode = solverById.get(item.nodeId);
+                    const solverNode = rotate.solverById.get(item.nodeId);
                     if (isGroupSolverNode(solverNode)) {
                         return {
                             nodeId: item.nodeId,
@@ -2647,17 +2784,11 @@ export class RuntimePreviewController {
                     snapStep: this.snapEnabled ? this.snapStep : 0,
                 },
             );
+            const boundsKey = `${targetBounds.x}|${targetBounds.y}|${targetBounds.width}|${targetBounds.height}`;
+            if (boundsKey === resize.lastBoundsKey) return;
+            resize.lastBoundsKey = boundsKey;
             const topLevelTargets = resolveDesktopCanvasGroupBoundsResize(
-                resize.topLevelItems.map((item) => ({
-                    id: item.nodeId,
-                    x: item.x,
-                    y: item.y,
-                    width: item.width,
-                    height: item.height,
-                    pivotX: item.pivotX,
-                    pivotY: item.pivotY,
-                    pivotAsAnchor: item.pivotAsAnchor,
-                })),
+                resize.topLevelResizeInput,
                 resize.startBounds,
                 targetBounds,
             ).map((target) => ({
@@ -2726,8 +2857,7 @@ export class RuntimePreviewController {
 
             const localPointer = root.globalToLocal(event.stageX, event.stageY);
             const currentPointer = { x: localPointer.x, y: localPointer.y };
-            const topLevelSet = new Set(state.topLevelNodeIds);
-            const first = state.items.find((item) => topLevelSet.has(item.nodeId)) || state.items[0];
+            const first = state.primaryTopLevelItem;
             const rawTarget = resolveDesktopCanvasDragPosition(
                 first.startProjectPosition,
                 state.startLocalPointer,
@@ -2742,14 +2872,15 @@ export class RuntimePreviewController {
                 : rawTarget;
             const dx = target.x - first.startProjectPosition.x;
             const dy = target.y - first.startProjectPosition.y;
-            const movedTargets = state.items
-                .filter((item) => topLevelSet.has(item.nodeId))
-                .map((item) => ({
+            if (dx === state.lastDx && dy === state.lastDy) return;
+            state.lastDx = dx;
+            state.lastDy = dy;
+            if (state.solverNodes.length > 0) {
+                const movedTargets = state.topLevelItems.map((item) => ({
                     nodeId: item.nodeId,
                     x: item.startProjectPosition.x + dx,
                     y: item.startProjectPosition.y + dy,
                 }));
-            if (state.solverNodes.length > 0) {
                 const patches = solveGroupTranslation(state.solverNodes, movedTargets);
                 this.applySolverPatchesToPreview(state.startStates, state.appliedNodeIds, patches);
                 const patchById = new Map(patches.map((patch) => [patch.nodeId, patch]));
@@ -2801,6 +2932,8 @@ export class RuntimePreviewController {
             return;
         }
 
+        this.flushPendingInteractionMove();
+
         const graphPoint = this.graphPointState;
         if (graphPoint && event.touchId === graphPoint.touchId) {
             this.graphPointState = null;
@@ -2834,6 +2967,7 @@ export class RuntimePreviewController {
         const resize = this.resizeState;
         if (resize && event.touchId === resize.touchId) {
             this.resizeState = null;
+            this.alignmentGuideCache = null;
             this.setResizeCursor("");
             this.unbindCanvasInteractionEvents();
             this.hideSnapGuides();
@@ -2846,6 +2980,7 @@ export class RuntimePreviewController {
         const state = this.dragState;
         if (state && event.touchId === state.touchId) {
             this.dragState = null;
+            this.alignmentGuideCache = null;
             this.unbindCanvasInteractionEvents();
             this.hideSnapGuides();
             if (!state.moved) return;
@@ -2980,6 +3115,8 @@ export class RuntimePreviewController {
         this.graphPointState = null;
         this.panState = null;
         this.cancelPendingPanFrame();
+        this.cancelPendingInteractionFrame();
+        this.alignmentGuideCache = null;
         this.setResizeCursor("");
         this.marqueeFrame.visible = false;
         this.hideSnapGuides();
@@ -3091,6 +3228,7 @@ export class RuntimePreviewController {
 
         this.lastRootLayoutX = nextX;
         this.lastRootLayoutY = nextY;
+        this.alignmentGuideCache = null;
         if (this.componentCanvasBackground.visible) {
             this.componentCanvasBackground.setXY(Math.round(nextX), Math.round(nextY));
         }
@@ -3136,10 +3274,18 @@ export class RuntimePreviewController {
     private updateMarqueeFrame(state: RuntimePreviewMarqueeState): void {
         const rect = resolveDesktopCanvasRect(state.startStagePointer, state.currentStagePointer);
         const topLeft = this.ownerGlobalToLocal(rect.x, rect.y);
+        const rx = Math.round(topLeft.x);
+        const ry = Math.round(topLeft.y);
+        const rw = Math.max(1, Math.round(rect.width));
+        const rh = Math.max(1, Math.round(rect.height));
+        const rectKey = `${rx}|${ry}|${rw}|${rh}`;
+        if (this.marqueeFrame.visible && rectKey === state.lastRectKey) return;
+        state.lastRectKey = rectKey;
         this.marqueeFrame.visible = true;
-        this.marqueeFrame.setXY(Math.round(topLeft.x), Math.round(topLeft.y));
-        this.marqueeFrame.setSize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
-        this.marqueeFrame.drawRect(1, "#8ac6ff", "rgba(109,184,255,0.12)");
+        this.marqueeFrame.setXY(rx, ry);
+        if (this.marqueeFrame.width !== rw || this.marqueeFrame.height !== rh) {
+            this.marqueeFrame.setSize(rw, rh);
+        }
     }
 
     private commitMarqueeSelection(state: RuntimePreviewMarqueeState): void {
@@ -3358,18 +3504,22 @@ export class RuntimePreviewController {
             const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
             const guides = this.resolveAlignmentGuides(localRect, nodeById);
             if (guides.verticalX !== null) {
+                const guideHeight = Math.max(1, Math.round(this.viewport.height));
                 this.snapVerticalGuide.visible = true;
                 this.snapVerticalGuide.setXY(Math.round(guides.verticalX), viewportY);
-                this.snapVerticalGuide.setSize(1, Math.max(1, this.viewport.height));
-                this.snapVerticalGuide.drawRect(0, "#57d6ff", "#57d6ff");
+                if (this.snapVerticalGuide.width !== 1 || this.snapVerticalGuide.height !== guideHeight) {
+                    this.snapVerticalGuide.setSize(1, guideHeight);
+                }
             } else {
                 this.snapVerticalGuide.visible = false;
             }
             if (guides.horizontalY !== null) {
+                const guideWidth = Math.max(1, Math.round(this.viewport.width));
                 this.snapHorizontalGuide.visible = true;
                 this.snapHorizontalGuide.setXY(viewportX, Math.round(guides.horizontalY));
-                this.snapHorizontalGuide.setSize(Math.max(1, this.viewport.width), 1);
-                this.snapHorizontalGuide.drawRect(0, "#57d6ff", "#57d6ff");
+                if (this.snapHorizontalGuide.width !== guideWidth || this.snapHorizontalGuide.height !== 1) {
+                    this.snapHorizontalGuide.setSize(guideWidth, 1);
+                }
             } else {
                 this.snapHorizontalGuide.visible = false;
             }
@@ -3802,13 +3952,9 @@ export class RuntimePreviewController {
         }) ?? { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, width: 1, height: 1 };
     }
 
-    private resolveAlignmentGuides(
-        localRect: { x: number; y: number; width: number; height: number },
+    private buildAlignmentGuideCache(
         nodeById: Map<string, ProjectSnapshotDisplayNode>,
-    ): { verticalX: number | null; horizontalY: number | null } {
-        const threshold = 4;
-        const activeX = [localRect.x, localRect.x + localRect.width / 2, localRect.x + localRect.width];
-        const activeY = [localRect.y, localRect.y + localRect.height / 2, localRect.y + localRect.height];
+    ): { candidateX: number[]; candidateY: number[] } {
         const candidateX: number[] = [];
         const candidateY: number[] = [];
         if (this.previewRoot) {
@@ -3833,6 +3979,19 @@ export class RuntimePreviewController {
             candidateX.push(local.x, local.x + local.width / 2, local.x + local.width);
             candidateY.push(local.y, local.y + local.height / 2, local.y + local.height);
         }
+        return { candidateX, candidateY };
+    }
+
+    private resolveAlignmentGuides(
+        localRect: { x: number; y: number; width: number; height: number },
+        nodeById: Map<string, ProjectSnapshotDisplayNode>,
+    ): { verticalX: number | null; horizontalY: number | null } {
+        const threshold = 4;
+        const activeX = [localRect.x, localRect.x + localRect.width / 2, localRect.x + localRect.width];
+        const activeY = [localRect.y, localRect.y + localRect.height / 2, localRect.y + localRect.height];
+        const { candidateX, candidateY } = this.alignmentGuideCache ?? (
+            this.alignmentGuideCache = this.buildAlignmentGuideCache(nodeById)
+        );
         let verticalX: number | null = null;
         let bestDx = threshold + 0.01;
         for (const ax of activeX) {

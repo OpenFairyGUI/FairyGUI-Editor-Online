@@ -1337,6 +1337,22 @@ for (const snippet of [
     assert(publishedTestRootSource.includes(snippet), `Missing PublishedTestRoot isolated overlay behavior: ${snippet}`);
 }
 for (const snippet of [
+    "setLibraryNodeIconResolver(",
+    "this.treeInteraction?.setLibraryNodeIconResolver?.(",
+    "private resolveTreeNodeIcon(",
+    "private updateVisibleTreeThumbnails(",
+    "private clearBlobIconsInTree(",
+    "private visitTreeCells(",
+    "if (!node.isFolder) return;",
+    '"data-fairy-editor-library-tree-thumbnails"',
+]) {
+    assert(
+        libraryControllerSource.includes(snippet) || projectTreeInteractionSource.includes(snippet),
+        `Missing single-column treeView thumbnail wiring: ${snippet}`,
+    );
+}
+
+for (const snippet of [
     "textField.displayObject.overflow = Laya.Text.ELLIPSIS;",
     "export function setOverflowButtonTitle(",
     "export function fitSingleRowButtons(",

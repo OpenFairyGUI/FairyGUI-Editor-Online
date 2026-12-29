@@ -144,6 +144,51 @@ export function setDisplayObjectDrawCallOptimize(
     }
 }
 
+interface HitTestPriorSprite {
+    hitTestPrior?: boolean;
+    displayObject?: HitTestPriorSprite | null;
+}
+
+/**
+ * Enables or disables LayaAir 3.4's `Sprite.hitTestPrior` bounding-box early-out on a FairyGUI
+ * object's `displayObject` (or raw `Laya.Sprite`). On bounded opaque (`mouseThrough = false`)
+ * editor docks, toolbars, inspector sections, and list/tree rows, this lets
+ * `Laya.InputManager.getSpriteUnderPoint` reject non-hovered subtrees in a single O(1) bounds check.
+ */
+export function setDisplayObjectHitTestPrior(
+    target: fgui.GObject | Laya.Sprite | null | undefined,
+    enabled: boolean,
+): void {
+    if (!target || typeof Laya === "undefined") return;
+    const candidate = target as unknown as HitTestPriorSprite;
+    const sprite = candidate.displayObject ?? candidate;
+    if (!sprite || typeof sprite !== "object") return;
+    if ("hitTestPrior" in sprite) {
+        sprite.hitTestPrior = enabled;
+    }
+}
+
+/**
+ * Prunes pointer hit-testing inside an editor shell chrome button/row cell:
+ * enables `hitTestPrior` on the button itself and disables `touchable` on its purely decorative
+ * `icon`, `sign`, and `title` children while leaving interactive sub-controls (`expandButton`,
+ * `lock`, `status`, `button`) completely untouched.
+ */
+export function setButtonChromeDecorativeUntouchable(
+    target: fgui.GObject | null | undefined,
+): void {
+    if (!target) return;
+    setDisplayObjectHitTestPrior(target, true);
+    const com = target.asCom;
+    if (!com || typeof com.getChild !== "function") return;
+    for (const childName of ["icon", "sign", "title"] as const) {
+        const child = com.getChild(childName);
+        if (child && child.touchable) {
+            child.touchable = false;
+        }
+    }
+}
+
 /**
  * Watches `window.devicePixelRatio` transitions (e.g. moving a browser window between 1x and 2x displays)
  * using recursive `matchMedia('(resolution: ...dppx)')` subscriptions. Returns a symmetric disposer.

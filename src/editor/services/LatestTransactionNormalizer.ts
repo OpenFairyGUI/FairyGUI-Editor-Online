@@ -49,6 +49,10 @@ export function normalizeLatestTransactionOperations(
         if (node.kind === "richText") {
             delete textProperties.demoText;
         }
+        delete props.text;
+        delete props.font;
+        delete props.fontSize;
+        delete props.color;
         (props as unknown as { textProperties: Record<string, unknown> }).textProperties = textProperties;
     }
     return normalized;

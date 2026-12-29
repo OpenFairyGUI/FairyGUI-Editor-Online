@@ -121,6 +121,8 @@ export class TimelinePanelController {
     private playStartMs = 0;
     private playStartFrame = 0;
     private playRafId: number | null = null;
+    private scrubRafId: number | null = null;
+    private pendingScrubStageX: number | null = null;
     private trackMenu: fgui.PopupMenu | null = null;
     private readonly dynamicRowOverlays: fgui.GObject[] = [];
     private syncingScroll = false;
@@ -658,15 +660,64 @@ export class TimelinePanelController {
     private renderTrackMarkers(row: fgui.GButton, track: TimelineTrack): void {
         if (this.pixelsPerFrame !== DEFAULT_TIMELINE_PIXELS_PER_FRAME) {
             const majorStep = this.pixelsPerFrame * 10;
-            for (let gx = majorStep; gx < row.width; gx += majorStep) {
-                const tick = new fgui.GGraph();
-                tick.name = `timelineGridTick_${gx}`;
-                tick.touchable = false;
-                tick.setXY(gx, 0);
-                tick.setSize(1, Math.max(18, row.height));
-                tick.drawRect(0, "rgba(255,255,255,0.08)", "rgba(255,255,255,0.08)");
-                row.addChildAt(tick, 0);
-                this.dynamicRowOverlays.push(tick);
+            const rowWidth = Math.max(0, row.width);
+            const rowHeight = Math.max(18, row.height);
+            const tickCount = majorStep > 0 ? Math.floor((rowWidth - 0.001) / majorStep) : 0;
+            if (tickCount > 0) {
+                const tickLayer = new fgui.GGraph();
+                tickLayer.name = "timelineGridTicks";
+                tickLayer.touchable = false;
+                tickLayer.setXY(0, 0);
+                tickLayer.setSize(Math.max(1, Math.round(rowWidth)), Math.round(rowHeight));
+                tickLayer.alpha = 0.08;
+                const graphics = tickLayer.displayObject?.graphics;
+                const drawTriangles = (graphics as unknown as {
+                    drawTriangles?: (
+                        texture: Laya.Texture | null,
+                        x: number,
+                        y: number,
+                        vertices: Float32Array,
+                        uvs: Float32Array,
+                        indices: Uint16Array,
+                        matrix?: Laya.Matrix | null,
+                        alpha?: number,
+                        color?: string | null,
+                        blendMode?: string | null,
+                    ) => void;
+                } | undefined)?.drawTriangles;
+                if (graphics && typeof drawTriangles === "function") {
+                    const vertices = new Float32Array(tickCount * 8);
+                    const uvs = new Float32Array(tickCount * 8);
+                    const indices = new Uint16Array(tickCount * 6);
+                    for (let index = 0; index < tickCount; index += 1) {
+                        const gx = (index + 1) * majorStep;
+                        const vOff = index * 8;
+                        vertices[vOff] = gx;
+                        vertices[vOff + 1] = 0;
+                        vertices[vOff + 2] = gx + 1;
+                        vertices[vOff + 3] = 0;
+                        vertices[vOff + 4] = gx + 1;
+                        vertices[vOff + 5] = rowHeight;
+                        vertices[vOff + 6] = gx;
+                        vertices[vOff + 7] = rowHeight;
+                        const baseVert = index * 4;
+                        const iOff = index * 6;
+                        indices[iOff] = baseVert;
+                        indices[iOff + 1] = baseVert + 1;
+                        indices[iOff + 2] = baseVert + 2;
+                        indices[iOff + 3] = baseVert;
+                        indices[iOff + 4] = baseVert + 2;
+                        indices[iOff + 5] = baseVert + 3;
+                    }
+                    drawTriangles.call(graphics, null, 0, 0, vertices, uvs, indices, null, 1, "#ffffff", null);
+                } else if (graphics) {
+                    for (let index = 0; index < tickCount; index += 1) {
+                        const gx = (index + 1) * majorStep;
+                        graphics.drawRect(gx, 0, 1, rowHeight, "#ffffff");
+                    }
+                }
+                row.addChildAt(tickLayer, 0);
+                this.dynamicRowOverlays.push(tickLayer);
             }
         }
         for (const entry of track.items) {
@@ -768,15 +819,44 @@ export class TimelinePanelController {
 
     private onRulerMouseMove(event: Laya.Event): void {
         if (!this.scrubState || event.touchId !== this.scrubState.touchId) return;
-        this.setCurrentFrame(this.resolveFrameFromStageX(event.stageX), true);
+        this.pendingScrubStageX = event.stageX;
+        if (typeof requestAnimationFrame === "function") {
+            if (this.scrubRafId === null) {
+                this.scrubRafId = requestAnimationFrame(() => {
+                    this.scrubRafId = null;
+                    this.flushPendingRulerScrub();
+                });
+            }
+            return;
+        }
+        this.flushPendingRulerScrub();
+    }
+
+    private flushPendingRulerScrub(): void {
+        const stageX = this.pendingScrubStageX;
+        this.cancelPendingScrubFrame();
+        if (stageX === null || !this.scrubState) return;
+        const nextFrame = this.resolveFrameFromStageX(stageX);
+        if (nextFrame === this.currentFrame) return;
+        this.setCurrentFrame(nextFrame, true);
+    }
+
+    private cancelPendingScrubFrame(): void {
+        this.pendingScrubStageX = null;
+        if (this.scrubRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.scrubRafId);
+        }
+        this.scrubRafId = null;
     }
 
     private onRulerMouseUp(event: Laya.Event): void {
         if (!this.scrubState || event.touchId !== this.scrubState.touchId) return;
+        this.flushPendingRulerScrub();
         this.cancelScrub();
     }
 
     private cancelScrub(): void {
+        this.cancelPendingScrubFrame();
         if (!this.scrubState) return;
         this.scrubState = null;
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onRulerMouseMove);
@@ -944,13 +1024,17 @@ export class TimelinePanelController {
             (event.stageX - state.startStageX) / this.pixelsPerFrame,
         );
         if (state.mode === "time") {
-            state.targetTime = Math.max(0, state.item.time + frameDelta);
-            state.range.x = state.targetTime * this.pixelsPerFrame;
+            const nextTime = Math.max(0, state.item.time + frameDelta);
+            if (nextTime === state.targetTime) return;
+            state.targetTime = nextTime;
+            state.range.x = nextTime * this.pixelsPerFrame;
         } else {
-            state.targetDuration = Math.max(1, state.item.duration + frameDelta);
+            const nextDuration = Math.max(1, state.item.duration + frameDelta);
+            if (nextDuration === state.targetDuration) return;
+            state.targetDuration = nextDuration;
             state.range.width = Math.max(
                 8,
-                state.targetDuration * this.pixelsPerFrame,
+                nextDuration * this.pixelsPerFrame,
             );
         }
         state.moved = state.targetTime !== state.item.time

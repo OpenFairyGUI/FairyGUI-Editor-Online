@@ -1,7 +1,11 @@
 import { EditorTextInput } from "../ui/EditorUiExtensions";
 import type { EditorActionId } from "../EditorShellConfig";
 import type { DesktopConsoleLevel } from "../runtime/DesktopConsoleLog";
-import { setDisplayObjectDrawCallOptimize } from "../runtime/DisplayQuality";
+import {
+    setButtonChromeDecorativeUntouchable,
+    setDisplayObjectDrawCallOptimize,
+    setDisplayObjectHitTestPrior,
+} from "../runtime/DisplayQuality";
 import type { DesktopLayoutPanels } from "../ui/DesktopLayoutController";
 import type { EditorModule } from "../workbench/EditorWorkbench";
 import type {
@@ -106,6 +110,8 @@ export class EditorShellChrome {
         this.testView = this.createPanel("TestView", "desktopTestView");
         this.testView.visible = false;
         mainView.addChild(this.testView);
+
+        this.configureShellHitTestPruning();
 
         this.roots = [
             this.libraryDock,
@@ -429,6 +435,65 @@ export class EditorShellChrome {
         dock.visible = false;
         this.mainView.addChild(dock);
         return { dock, closeButton };
+    }
+
+    private configureShellHitTestPruning(): void {
+        const boundedContainers: Array<fgui.GObject | null | undefined> = [
+            this.menuBar,
+            this.toolbar,
+            this.libraryDock,
+            this.hierarchyDock,
+            this.previewDock,
+            this.inspectorDock,
+            this.bottomDock,
+            this.panels.document,
+            this.testView,
+            this.panels.document.getChild("objToolbar"),
+            this.panels.document.getChild("alignToolbar"),
+            this.panels.document.getChild("tabs"),
+            this.panels.document.getChild("controllerPanel"),
+        ];
+        for (const dock of [
+            this.libraryDock,
+            this.hierarchyDock,
+            this.previewDock,
+            this.inspectorDock,
+            this.bottomDock,
+        ]) {
+            const tabList = dock.getChild("tab2")?.asList;
+            if (!tabList) continue;
+            boundedContainers.push(tabList);
+            for (let index = 0; index < tabList.numChildren; index += 1) {
+                setButtonChromeDecorativeUntouchable(tabList.getChildAt(index));
+            }
+        }
+        for (const container of boundedContainers) {
+            setDisplayObjectHitTestPrior(container, true);
+        }
+        for (const bar of [
+            this.toolbar,
+            this.panels.document.getChild("objToolbar")?.asCom,
+            this.panels.document.getChild("alignToolbar")?.asCom,
+        ]) {
+            if (!bar) continue;
+            for (let index = 0; index < bar.numChildren; index += 1) {
+                const child = bar.getChildAt(index);
+                if (typeof fgui.GButton === "function" && child instanceof fgui.GButton) {
+                    setButtonChromeDecorativeUntouchable(child);
+                }
+            }
+        }
+        for (const docButtonName of ["arrow", "hand"] as const) {
+            setButtonChromeDecorativeUntouchable(this.panels.document.getChild(docButtonName));
+        }
+        for (const decorativeName of ["tabBar", "n89", "n90", "n3"] as const) {
+            const child = this.panels.document.getChild(decorativeName);
+            if (child && child.touchable) child.touchable = false;
+        }
+        for (const decorativeName of ["n26", "n28", "n30", "n33"] as const) {
+            const child = this.panels.hierarchy.getChild(decorativeName);
+            if (child && child.touchable) child.touchable = false;
+        }
     }
 
     private requireChild(parent: fgui.GComponent, name: string): fgui.GObject {

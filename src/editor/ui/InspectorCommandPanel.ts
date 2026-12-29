@@ -15,6 +15,7 @@ import type {
     ProjectSnapshotPackage,
 } from "../model/ProjectSnapshot";
 import { resolveDesktopCanvasSharedValue } from "../runtime/DesktopCanvasInteraction";
+import { setButtonChromeDecorativeUntouchable, setDisplayObjectHitTestPrior } from "../runtime/DisplayQuality";
 import {
     addInspectorLine,
     createInspectorButton,
@@ -659,6 +660,8 @@ export class InspectorCommandPanel {
         titleBar.title = title;
         titleBar.changeStateOnClick = false;
         titleBar.setSize(lineWidth, 20);
+        setButtonChromeDecorativeUntouchable(titleBar);
+        setDisplayObjectHitTestPrior(panel, true);
         this.sectionPanels.add(panel);
         this.list.addChild(titleBar);
         this.list.addChild(panel);

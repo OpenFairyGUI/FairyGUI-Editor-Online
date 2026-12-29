@@ -42,6 +42,19 @@ export class ResourcePreviewController {
         pkg: ProjectSnapshotPackage;
         component: ProjectSnapshotComponent;
     } | null = null;
+    private readonly onDocumentVisibilityChange = (): void => {
+        if (!this.movieClip) return;
+        if (typeof document !== "undefined" && document.hidden) {
+            if (this.timer !== null) {
+                window.clearTimeout(this.timer);
+                this.timer = null;
+            }
+            return;
+        }
+        if (this.timer === null) {
+            this.scheduleMovieClipFrame();
+        }
+    };
 
     constructor(
         private readonly panel: fgui.GComponent,
@@ -78,6 +91,9 @@ export class ResourcePreviewController {
         this.host.visible = false;
         panel.addChild(this.host);
         this.optionButton.asButton.onClick(this, this.showOptionsMenu);
+        if (typeof document !== "undefined") {
+            document.addEventListener("visibilitychange", this.onDocumentVisibilityChange);
+        }
     }
 
     matches(packageId: string, resourceId: string): boolean {
@@ -194,6 +210,7 @@ export class ResourcePreviewController {
     }
 
     hasActiveAnimation(): boolean {
+        if (typeof document !== "undefined" && document.hidden) return false;
         return Boolean(this.movieClip || (this.spineSkeleton && this.spinePlaying));
     }
 
@@ -274,6 +291,9 @@ export class ResourcePreviewController {
     }
 
     dispose(): void {
+        if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", this.onDocumentVisibilityChange);
+        }
         this.clear();
         for (const [url, timer] of this.externalUrls) {
             window.clearTimeout(timer);
@@ -475,9 +495,30 @@ export class ResourcePreviewController {
             const mimeType = detectImageMimeType(texture, "");
             return mimeType ? this.createUrl(texture, mimeType) : "";
         });
+        this.prewarmMovieClipFrameTextures(this.urls);
         this.host.visible = true;
         this.renderMovieClipFrame();
         this.scheduleMovieClipFrame();
+    }
+
+    private prewarmMovieClipFrameTextures(urls: readonly string[]): void {
+        if (
+            typeof fgui === "undefined"
+            || typeof fgui.AssetProxy?.inst?.load !== "function"
+            || typeof Laya === "undefined"
+            || !Laya.Loader?.IMAGE
+        ) {
+            return;
+        }
+        for (const url of new Set(urls)) {
+            if (!url) continue;
+            if (Laya.loader?.getRes?.(url, Laya.Loader.IMAGE)) continue;
+            try {
+                void Promise.resolve(fgui.AssetProxy.inst.load(url, Laya.Loader.IMAGE)).catch(() => null);
+            } catch {
+                // Ignore prewarm failures; GLoader will still handle fallback on demand.
+            }
+        }
     }
 
     private renderCurrent(): void {
@@ -548,15 +589,22 @@ export class ResourcePreviewController {
     }
 
     private scheduleMovieClipFrame(): void {
+        if (this.timer !== null) {
+            window.clearTimeout(this.timer);
+            this.timer = null;
+        }
         const movieClip = this.movieClip;
         if (!movieClip) return;
+        if (typeof document !== "undefined" && document.hidden) return;
         const frame = movieClip.frames[this.frameIndex];
         const delayUnits = Math.max(
             1,
             movieClip.speed + frame.delay + (this.frameIndex === 0 && this.repeated ? movieClip.repeatDelay : 0),
         );
         this.timer = window.setTimeout(() => {
+            this.timer = null;
             if (!this.movieClip) return;
+            if (typeof document !== "undefined" && document.hidden) return;
             if (movieClip.swing) {
                 let next = this.frameIndex + this.frameDirection;
                 if (next >= movieClip.frames.length) {
@@ -613,7 +661,9 @@ export class ResourcePreviewController {
         this.spinePlaying = false;
         this.spineLabel = "";
         for (const url of new Set(this.urls)) {
-            Laya.loader.clearRes(url);
+            if (typeof Laya !== "undefined" && typeof Laya.loader?.clearRes === "function") {
+                Laya.loader.clearRes(url);
+            }
             window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
         }
         this.urls = [];

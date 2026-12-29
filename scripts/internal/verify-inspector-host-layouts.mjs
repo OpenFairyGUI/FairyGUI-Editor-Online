@@ -594,6 +594,95 @@ const richAfter = findNodeBySelector(richCommitted, richTextSelector);
 assert.equal(richAfter.templateVarsEnabled, true);
 assert.equal(richAfter.faceDilate, 0.25);
 
+// 6a-2) Text edit from InspectorController / TextGraphPropertyEditors combining top-level text/font/fontSize/color + textProperties
+let plainTextSelector = null;
+for (const pkg of richTextFixture.packages) {
+    for (const res of pkg.resources) {
+        if (res.kind !== "component" || !res.component) continue;
+        for (const node of res.component.displayList || []) {
+            if (!plainTextSelector && node.kind === "text") {
+                plainTextSelector = { packageId: pkg.id, componentResourceId: res.id, displayNodeId: node.id };
+            }
+        }
+    }
+}
+assert(plainTextSelector, "Baseline project must contain a plain text node.");
+const plainTextBefore = findNodeBySelector(richTextFixture, plainTextSelector);
+const combinedTextProps = {
+    text: "已修改文本内容",
+    font: plainTextBefore.font || "",
+    fontSize: Number(plainTextBefore.fontSize || 12),
+    color: String(plainTextBefore.color || "#000000"),
+    textProperties: {
+        ...readTextProperties(plainTextBefore),
+        text: "已修改文本内容",
+    },
+};
+const normalizedPlainTextOps = normalizeLatestTransactionOperations(richTextFixture, [{
+    opId: "op-plain-text-combined",
+    kind: "setDisplayNodeProps",
+    selector: plainTextSelector,
+    props: combinedTextProps,
+}]);
+assert.equal("text" in normalizedPlainTextOps[0].props, false, "Normalizer must strip top-level text when textProperties is present.");
+assert.equal("font" in normalizedPlainTextOps[0].props, false, "Normalizer must strip top-level font when textProperties is present.");
+assert.equal("fontSize" in normalizedPlainTextOps[0].props, false, "Normalizer must strip top-level fontSize when textProperties is present.");
+assert.equal("color" in normalizedPlainTextOps[0].props, false, "Normalizer must strip top-level color when textProperties is present.");
+assert.equal(normalizedPlainTextOps[0].props.textProperties.text, "已修改文本内容");
+const plainTextCommitted = applyUamTransaction(structuredClone(richTextFixture), normalizedPlainTextOps);
+assert.equal(findNodeBySelector(plainTextCommitted, plainTextSelector).text, "已修改文本内容");
+
+// End-to-end backend session dirty check for plain text edit + undo
+const { BackendRuntime, createBackendHostController } = await import("@openfairygui/backend");
+const textEditRuntime = new BackendRuntime();
+const textEditHost = createBackendHostController(textEditRuntime);
+const textEditOpened = textEditRuntime.openProjectSession({
+    project: structuredClone(richTextFixture),
+    canonicalProjectPath: "memory://verify-text-edit-dirty",
+});
+assert.equal(textEditOpened.ok, true, "Backend test session must open.");
+const textEditSessionId = textEditOpened.data.sessionId;
+const textEditApplied = await textEditRuntime.applyTransaction({
+    sessionId: textEditSessionId,
+    expectedRevision: textEditOpened.data.revision,
+    operations: normalizedPlainTextOps,
+    noopPolicy: "ignore",
+});
+assert.equal(textEditApplied.ok, true, `Combined text edit must succeed in backend: ${textEditApplied.error?.message || ""}`);
+assert.equal(textEditApplied.data.dirty, true, "Editing text content must mark the session dirty.");
+const dirtyAfterTextEdit = textEditHost.getSessionDirtySummary({ sessionId: textEditSessionId });
+assert.equal(dirtyAfterTextEdit.ok, true);
+assert.equal(dirtyAfterTextEdit.data.dirty, true);
+assert(
+    dirtyAfterTextEdit.data.changedResources.some((entry) => (
+        entry.kind === "component"
+        && entry.packageId === plainTextSelector.packageId
+        && entry.resourceId === plainTextSelector.componentResourceId
+        && entry.change === "updated"
+    )),
+    "Editing text content must mark the owning component dirty in session dirty summary.",
+);
+const normalizedUndoOps = normalizeLatestTransactionOperations(plainTextCommitted, [{
+    opId: "op-plain-text-undo",
+    kind: "setDisplayNodeProps",
+    selector: plainTextSelector,
+    props: {
+        text: plainTextBefore.text,
+        textProperties: readTextProperties(plainTextBefore),
+    },
+}]);
+const textEditUndone = await textEditRuntime.applyTransaction({
+    sessionId: textEditSessionId,
+    expectedRevision: textEditApplied.data.revision,
+    operations: normalizedUndoOps,
+    noopPolicy: "ignore",
+});
+assert.equal(textEditUndone.ok, true, "Undo of combined text edit must succeed.");
+const dirtyAfterUndo = textEditHost.getSessionDirtySummary({ sessionId: textEditSessionId });
+assert.equal(dirtyAfterUndo.ok, true);
+assert.equal(dirtyAfterUndo.data.changedResources.length, 0, "Undoing back to original text must clear component changedResources.");
+await textEditRuntime.closeSession({ sessionId: textEditSessionId });
+
 // 6b) TextInput textInputProperties transaction + Save target summary
 const nextInputProps = {
     promptText: "Enter name",

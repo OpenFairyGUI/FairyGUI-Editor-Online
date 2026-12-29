@@ -1,5 +1,6 @@
 import type { ProjectSnapshotComponent, ProjectSnapshotPackage } from "../model/ProjectSnapshot";
 import { resolveDesktopHierarchyDropIndex } from "../runtime/DesktopHierarchyInteraction";
+import { setButtonChromeDecorativeUntouchable } from "../runtime/DisplayQuality";
 import { setOverflowText } from "./EditorFormControls";
 
 export type LibraryItemData =
@@ -104,6 +105,11 @@ export type ProjectTreeInteractionContext = {
 export class ProjectTreeInteractionController {
     private readonly nodeLabels = new WeakMap<fgui.GTreeNode, string>();
     private readonly nodeIcons = new WeakMap<fgui.GTreeNode, { closed: string; open: string }>();
+    private libraryNodeIconResolver: ((
+        tree: fgui.GTree,
+        node: fgui.GTreeNode,
+        cell: fgui.GComponent,
+    ) => string | null) | null = null;
     private readonly dropIndicator = new fgui.GGraph();
     private hierarchyDragState: HierarchyDragState | null = null;
     private libraryDragState: LibraryDragState | null = null;
@@ -128,6 +134,12 @@ export class ProjectTreeInteractionController {
         this.nodeIcons.set(node, { closed, open });
     }
 
+    setLibraryNodeIconResolver(
+        resolver: ((tree: fgui.GTree, node: fgui.GTreeNode, cell: fgui.GComponent) => string | null) | null,
+    ): void {
+        this.libraryNodeIconResolver = resolver;
+    }
+
     resetTree(tree: fgui.GTree): void {
         tree.rootNode.removeChildren();
         tree.removeChildrenToPool();
@@ -138,8 +150,13 @@ export class ProjectTreeInteractionController {
         this.resetLibrarySelection(tree);
         tree.treeNodeRender = (node, cell) => {
             this.setCellLabel(cell, this.nodeLabels.get(node) || "");
-            const icon = this.nodeIcons.get(node);
-            cell.icon = icon ? fgui.UIPackage.getItemURL("Builder", node.expanded ? icon.open : icon.closed) : "";
+            const resolvedIcon = this.libraryNodeIconResolver?.(tree, node, cell);
+            if (resolvedIcon) {
+                cell.icon = resolvedIcon;
+            } else {
+                const icon = this.nodeIcons.get(node);
+                cell.icon = icon ? fgui.UIPackage.getItemURL("Builder", node.expanded ? icon.open : icon.closed) : "";
+            }
             this.configureLibraryCell(cell, node.data as LibraryItemData | null, true);
         };
     }
@@ -148,6 +165,11 @@ export class ProjectTreeInteractionController {
         tree.selectionMode = fgui.ListSelectionMode.Multiple;
         tree.treeNodeRender = (node, cell) => {
             this.setCellLabel(cell, this.nodeLabels.get(node) || "");
+            setButtonChromeDecorativeUntouchable(cell);
+            for (const decorativeName of ["n8", "n10", "n12"] as const) {
+                const child = cell.getChild(decorativeName);
+                if (child && child.touchable) child.touchable = false;
+            }
             const icon = this.nodeIcons.get(node);
             cell.icon = icon ? fgui.UIPackage.getItemURL("Builder", node.expanded ? icon.open : icon.closed) : "";
             cell.off(fgui.Events.DRAG_START, this, this.onHierarchyDragStart);
@@ -233,11 +255,13 @@ export class ProjectTreeInteractionController {
         (list as unknown as { _lastSelectedIndex: number })._lastSelectedIndex = -1;
     }
 
-    configureLibraryCell(cell: fgui.GComponent, data: LibraryItemData | null, skipLabel = false): void {
-        if (cell.parent === this.libraryList) {
-            const titleChild = cell.getChild("title");
-            if (titleChild && titleChild.touchable) titleChild.touchable = false;
-        }
+    configureLibraryCell(
+        cell: fgui.GComponent,
+        data: LibraryItemData | null,
+        skipLabel = false,
+        isLibraryList = cell.parent === this.libraryList,
+    ): void {
+        setButtonChromeDecorativeUntouchable(cell);
         if (!skipLabel && cell.text) this.setCellLabel(cell, cell.text);
         cell.off(fgui.Events.DRAG_START, this, this.onLibraryDragStart);
         cell.off(fgui.Events.DRAG_MOVE, this, this.onLibraryDragMove);
@@ -263,7 +287,7 @@ export class ProjectTreeInteractionController {
         if (data) cell.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onLibraryRightMouseDown, [cell]);
         if (
             data?.kind === "component" || data?.kind === "resource"
-            || (data?.kind === "folder" && cell.parent === this.libraryList)
+            || (data?.kind === "folder" && isLibraryList)
         ) {
             cell.on(Laya.Event.DOUBLE_CLICK, this, this.onLibraryDoubleClick, [cell]);
         }

@@ -84,6 +84,8 @@ export class DesktopLayoutController {
 
     private readonly splitters: Record<"left" | "right" | "library" | "preview" | "bottom", fgui.GGraph>;
     private splitterDragState: DockSplitterDragState | null = null;
+    private splitterRafId: number | null = null;
+    private pendingSplitterPointer: { stageX: number; stageY: number } | null = null;
     private preferredLeftWidth: number | null = null;
     private preferredRightWidth: number | null = null;
     private preferredLibraryHeight: number | null = null;
@@ -330,6 +332,7 @@ export class DesktopLayoutController {
 
     cancelSplitterDrag(restore: boolean): boolean {
         const state = this.splitterDragState;
+        this.cancelPendingSplitterFrame();
         if (!state) return false;
         if (restore) {
             if (state.kind === "left") this.preferredLeftWidth = state.startValue;
@@ -656,73 +659,122 @@ export class DesktopLayoutController {
     }
 
     private onSplitterMouseMove(event: Laya.Event): void {
+        if (!this.splitterDragState) return;
+        this.pendingSplitterPointer = { stageX: event.stageX, stageY: event.stageY };
+        this.scheduleSplitterUpdate();
+    }
+
+    private scheduleSplitterUpdate(): void {
+        if (typeof requestAnimationFrame === "function") {
+            if (this.splitterRafId === null) {
+                this.splitterRafId = requestAnimationFrame(() => {
+                    this.splitterRafId = null;
+                    this.flushPendingSplitterUpdate();
+                });
+            }
+            return;
+        }
+        this.flushPendingSplitterUpdate();
+    }
+
+    private flushPendingSplitterUpdate(): void {
+        const pointer = this.pendingSplitterPointer;
+        this.cancelPendingSplitterFrame();
+        if (pointer && this.splitterDragState) {
+            this.applySplitterPointer(pointer.stageX, pointer.stageY);
+        }
+    }
+
+    private cancelPendingSplitterFrame(): void {
+        this.pendingSplitterPointer = null;
+        if (this.splitterRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.splitterRafId);
+        }
+        this.splitterRafId = null;
+    }
+
+    private applySplitterPointer(stageX: number, stageY: number): void {
         const state = this.splitterDragState;
         if (!state) return;
         const { holder, panels, libraryDock, previewDock, inspectorDock } = this.options;
-        const dx = event.stageX - state.startStageX;
-        const dy = event.stageY - state.startStageY;
+        const dx = stageX - state.startStageX;
+        const dy = stageY - state.startStageY;
         const availableWidth = Math.max(720, holder.width);
         const availableHeight = Math.max(420, holder.height);
+        let changed = false;
         if (state.kind === "left") {
             const occupiedRight = this.inspectorDockVisible ? inspectorDock.width + DESKTOP_PANEL_GAP : 0;
             const max = Math.min(
                 LEFT_PANEL_MAX_WIDTH,
                 availableWidth - occupiedRight - MIN_DOCUMENT_WIDTH - DESKTOP_PANEL_GAP,
             );
-            this.preferredLeftWidth = this.clamp(
+            const next = Math.round(this.clamp(
                 state.startValue + dx,
                 LEFT_PANEL_MIN_WIDTH,
                 Math.max(LEFT_PANEL_MIN_WIDTH, max),
-            );
+            ));
+            changed = this.preferredLeftWidth !== next;
+            this.preferredLeftWidth = next;
         } else if (state.kind === "right") {
             const occupiedLeft = this.leftDockVisible ? libraryDock.width + DESKTOP_PANEL_GAP : 0;
             const max = Math.min(
                 RIGHT_PANEL_MAX_WIDTH,
                 availableWidth - occupiedLeft - MIN_DOCUMENT_WIDTH - DESKTOP_PANEL_GAP,
             );
-            this.preferredRightWidth = this.clamp(
+            const next = Math.round(this.clamp(
                 state.startValue - dx,
                 RIGHT_PANEL_MIN_WIDTH,
                 Math.max(RIGHT_PANEL_MIN_WIDTH, max),
-            );
+            ));
+            changed = this.preferredRightWidth !== next;
+            this.preferredRightWidth = next;
         } else if (state.kind === "library") {
             const componentPreviewEnabled = true;
             const max = availableHeight
                 - (componentPreviewEnabled ? previewDock.height : 0)
                 - MIN_HIERARCHY_DOCK_HEIGHT
                 - DESKTOP_PANEL_GAP * (componentPreviewEnabled ? 2 : 1);
-            this.preferredLibraryHeight = this.clamp(
+            const next = Math.round(this.clamp(
                 state.startValue + dy,
                 MIN_LEFT_STACK_PANEL_HEIGHT,
                 Math.max(MIN_LEFT_STACK_PANEL_HEIGHT, max),
-            );
+            ));
+            changed = this.preferredLibraryHeight !== next;
+            this.preferredLibraryHeight = next;
         } else if (state.kind === "preview") {
             const max = availableHeight
                 - libraryDock.height
                 - MIN_HIERARCHY_DOCK_HEIGHT
                 - DESKTOP_PANEL_GAP * 2;
-            this.preferredPreviewHeight = this.clamp(
+            const next = Math.round(this.clamp(
                 state.startValue - dy,
                 MIN_LEFT_STACK_PANEL_HEIGHT,
                 Math.max(MIN_LEFT_STACK_PANEL_HEIGHT, max),
-            );
+            ));
+            changed = this.preferredPreviewHeight !== next;
+            this.preferredPreviewHeight = next;
         } else if (state.kind === "bottom") {
             const max = Math.max(120, availableHeight - 200);
-            this.preferredBottomHeight = this.clamp(state.startValue - dy, 120, max);
+            const next = Math.round(this.clamp(state.startValue - dy, 120, max));
+            changed = this.preferredBottomHeight !== next;
+            this.preferredBottomHeight = next;
         } else {
             const libWidth = Math.max(200, panels.library.width);
-            this.preferredLibraryTreeRatio = this.clamp(
+            const next = this.clamp(
                 state.startValue + dx / libWidth,
                 96 / libWidth,
                 Math.max(96 / libWidth, (libWidth - 104) / libWidth),
             );
+            changed = Math.abs(next - this.preferredLibraryTreeRatio) >= 1e-5;
+            this.preferredLibraryTreeRatio = next;
         }
-        this.layout();
+        if (changed) this.layout();
     }
 
     private onSplitterMouseUp(): void {
         const state = this.splitterDragState;
         if (!state) return;
+        this.flushPendingSplitterUpdate();
         this.splitterDragState = null;
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onSplitterMouseUp);

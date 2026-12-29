@@ -32,6 +32,18 @@ import {
 import { getDesktopDocumentTabId } from "../runtime/DesktopDocumentTabs";
 
 const COMPONENT_REFERENCE_PATH_PATTERN = /^packages\.([^.]+)\.resources\.([^.]+)\.component(?:\.|$)/;
+const DEFAULT_MAX_HISTORY_GROUPS = 200;
+const DEFAULT_MAX_HISTORY_BINARY_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_COMMAND_LOG_ENTRIES = 500;
+
+export interface EditorCommandAdapterOptions {
+    /** Maximum number of undoable command groups retained in `history`. Defaults to 200. */
+    readonly maxHistoryGroups?: number;
+    /** Soft byte budget for binary `Uint8Array` payloads retained across `history`. Always keeps at least the newest entry. Defaults to 64 MiB. */
+    readonly maxHistoryBinaryBytes?: number;
+    /** Maximum rolling number of entries retained in `commandLog`. Defaults to 500. */
+    readonly maxCommandLogEntries?: number;
+}
 
 interface CommandHistoryGroup {
     command?: EditorCommand;
@@ -43,9 +55,13 @@ interface CommandHistoryGroup {
     after?: EditorCommandNodeState;
     beforeStateId: number;
     afterStateId: number;
+    binaryBytes: number;
 }
 
 export class EditorCommandAdapter {
+    private readonly maxHistoryGroups: number;
+    private readonly maxHistoryBinaryBytes: number;
+    private readonly maxCommandLogEntries: number;
     private snapshot: EditorProjectSnapshot | null = null;
     private revision = 0;
     private history: CommandHistoryGroup[] = [];
@@ -60,6 +76,18 @@ export class EditorCommandAdapter {
     private commandSequence = 0;
     private liveSessionRuntime: BrowserLiveSessionRuntime | null = null;
     private liveSnapshotSynchronized = true;
+
+    constructor(options: EditorCommandAdapterOptions = {}) {
+        this.maxHistoryGroups = Math.max(1, Math.trunc(options.maxHistoryGroups ?? DEFAULT_MAX_HISTORY_GROUPS));
+        this.maxHistoryBinaryBytes = Math.max(
+            0,
+            Math.trunc(options.maxHistoryBinaryBytes ?? DEFAULT_MAX_HISTORY_BINARY_BYTES),
+        );
+        this.maxCommandLogEntries = Math.max(
+            1,
+            Math.trunc(options.maxCommandLogEntries ?? DEFAULT_MAX_COMMAND_LOG_ENTRIES),
+        );
+    }
 
     reset(snapshot: EditorProjectSnapshot, revision = 0, options?: { dirty?: boolean }): void {
         this.clear();
@@ -154,6 +182,13 @@ export class EditorCommandAdapter {
 
     getCommandHistory(): EditorCommandHistoryEntry[] {
         return this.commandLog.slice();
+    }
+
+    getRetainedHistoryBinaryBytes(): number {
+        let total = 0;
+        for (const entry of this.history) total += entry.binaryBytes;
+        for (const entry of this.redoStack) total += entry.binaryBytes;
+        return total;
     }
 
     markSaved(stateId = this.currentStateId): void {
@@ -1000,7 +1035,7 @@ export class EditorCommandAdapter {
 
 
     private pushHistoryEntry(
-        entry: Omit<CommandHistoryGroup, "beforeStateId" | "afterStateId">,
+        entry: Omit<CommandHistoryGroup, "beforeStateId" | "afterStateId" | "binaryBytes">,
     ): void {
         const savedRedoIndex = this.redoStack.findIndex(
             (item) => item.afterStateId === this.savedAnchorStateId,
@@ -1014,9 +1049,35 @@ export class EditorCommandAdapter {
         }
         const beforeStateId = this.currentStateId;
         const afterStateId = ++this.nextStateId;
-        this.history.push({ ...entry, beforeStateId, afterStateId });
+        const binaryBytes = estimateCommandGroupBinaryBytes(
+            entry.forwardOperations,
+            entry.inverseOperations,
+        );
+        this.history.push({ ...entry, beforeStateId, afterStateId, binaryBytes });
         this.redoStack = [];
         this.currentStateId = afterStateId;
+        this.enforceHistoryRetentionLimits();
+    }
+
+    private enforceHistoryRetentionLimits(): void {
+        if (this.history.length <= 1) return;
+        let retainedBinaryBytes = 0;
+        for (const item of this.history) retainedBinaryBytes += item.binaryBytes;
+        while (
+            this.history.length > 1
+            && (this.history.length > this.maxHistoryGroups || retainedBinaryBytes > this.maxHistoryBinaryBytes)
+        ) {
+            const evicted = this.history.shift()!;
+            retainedBinaryBytes -= evicted.binaryBytes;
+            if (this.savedAnchorStateId === evicted.beforeStateId) {
+                this.collectOperationsDocumentIds(evicted.forwardOperations, this.savedDivergedDocumentIds);
+                this.collectOperationsDocumentIds(evicted.inverseOperations, this.savedDivergedDocumentIds);
+                if (this.historyEntriesHaveNonComponentChanges([evicted], 0)) {
+                    this.savedDivergedHasNonComponentChanges = true;
+                }
+                this.savedAnchorStateId = evicted.afterStateId;
+            }
+        }
     }
 
     private isDirty(): boolean {
@@ -1231,6 +1292,46 @@ export class EditorCommandAdapter {
             error: result.error,
             diagnostics: result.diagnostics,
         });
+        if (this.commandLog.length > this.maxCommandLogEntries) {
+            this.commandLog.splice(0, this.commandLog.length - this.maxCommandLogEntries);
+        }
         return result;
     }
+}
+
+function estimateCommandGroupBinaryBytes(
+    forwardOperations: readonly EditorCommandOperation[],
+    inverseOperations: readonly EditorCommandOperation[],
+): number {
+    const seen = new Set<object>();
+    let totalBytes = 0;
+    const stack: unknown[] = [...forwardOperations, ...inverseOperations];
+    while (stack.length > 0) {
+        const value = stack.pop();
+        if (!value || typeof value !== "object") continue;
+        if (seen.has(value)) continue;
+        seen.add(value);
+        if (value instanceof Uint8Array) {
+            totalBytes += value.byteLength;
+            continue;
+        }
+        if (ArrayBuffer.isView(value)) {
+            totalBytes += value.byteLength;
+            continue;
+        }
+        if (value instanceof ArrayBuffer) {
+            totalBytes += value.byteLength;
+            continue;
+        }
+        if (Array.isArray(value)) {
+            for (let index = 0; index < value.length; index += 1) {
+                stack.push(value[index]);
+            }
+            continue;
+        }
+        for (const entry of Object.values(value as Record<string, unknown>)) {
+            if (entry && typeof entry === "object") stack.push(entry);
+        }
+    }
+    return totalBytes;
 }

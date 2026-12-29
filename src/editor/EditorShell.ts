@@ -2228,7 +2228,7 @@ export class EditorShell {
             event.preventDefault();
             return;
         }
-        if (fgui.GRoot.inst.focus instanceof fgui.GTextInput) return;
+        if (this.isTextInputFocused()) return;
         if (fgui.GRoot.inst.hasModalWindow) return;
         if (this.objectPickSession) {
             if (this.handleEscapeKey(event) || this.handleCanvasPanKey(event)) return;
@@ -2274,6 +2274,24 @@ export class EditorShell {
         }
         if (this.handleTimelineKey(event)) return;
         this.handleCanvasKey(event);
+    }
+
+    private isTextInputFocused(): boolean {
+        if (fgui.GRoot.inst.focus instanceof fgui.GTextInput) return true;
+        if (
+            typeof Laya !== "undefined"
+            && Boolean((Laya.Input as unknown as { isInputting?: boolean } | undefined)?.isInputting)
+        ) {
+            return true;
+        }
+        if (typeof document !== "undefined") {
+            const active = document.activeElement as HTMLElement | null;
+            if (active) {
+                const tag = active.tagName?.toUpperCase();
+                if (tag === "INPUT" || tag === "TEXTAREA" || active.isContentEditable) return true;
+            }
+        }
+        return false;
     }
 
     private handleLibraryKey(event: Laya.Event): boolean {
