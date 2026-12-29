@@ -338,16 +338,19 @@ export class ResourceAuthoringController {
         let cancelled = false;
         const dialog = new fgui.Window();
         dialog.modal = true;
-        const content = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom;
-        content.getChild("title").asTextField.text = title;
+        const content = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom as fgui.GComponent & {
+            refreshWaitingLayout?: () => void;
+        };
+        content.text = title;
         const cancel = content.getChild("cancel").asButton;
         cancel.visible = true;
         cancel.onClick(this, () => {
             cancelled = true;
             cancel.grayed = true;
             cancel.touchable = false;
-            content.getChild("title").asTextField.text = "正在取消...";
+            content.text = "正在取消…";
         });
+        content.refreshWaitingLayout?.();
         dialog.contentPane = content;
         dialog.show();
         dialog.centerOn(fgui.GRoot.inst, true);
@@ -355,7 +358,7 @@ export class ResourceAuthoringController {
             const result = await task(
                 () => cancelled,
                 (completed, total, label = "") => {
-                    content.getChild("title").asTextField.text = `${title}\n${completed}/${total}${label ? ` · ${label}` : ""}`;
+                    content.text = `${title} (${completed}/${total}${label ? ` · ${label}` : ""})`;
                 },
             );
             return cancelled ? null : result;

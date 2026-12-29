@@ -180,6 +180,8 @@ export interface BrowserSaveStepResult {
     revision?: number;
     dirty?: boolean;
     lastSavedRevision?: number;
+    writtenPaths?: string[];
+    deletedPaths?: string[];
     errorCode?: string;
     message?: string;
     fidelityReport?: UamFidelityReport;

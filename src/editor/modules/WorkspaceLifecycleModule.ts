@@ -1016,6 +1016,14 @@ export class EditorWorkspaceLifecycle {
 
     private recordSaveResult(result: BrowserSaveResult): void {
         this.chrome.setDebugAttribute("data-fairy-editor-workspace-save-ok", result.ok ? "true" : "false");
+        this.chrome.setDebugAttribute(
+            "data-fairy-editor-workspace-save-written",
+            result.results.save.writtenPaths === undefined ? "" : String(result.results.save.writtenPaths.length),
+        );
+        this.chrome.setDebugAttribute(
+            "data-fairy-editor-workspace-save-deleted",
+            result.results.save.deletedPaths === undefined ? "" : String(result.results.save.deletedPaths.length),
+        );
         this.chrome.setDebugAttribute("data-fairy-editor-workspace-writeback", result.writeback?.status || "");
         this.chrome.setDebugAttribute(
             "data-fairy-editor-workspace-writeback-conflicts",

@@ -90,7 +90,23 @@ export type UamCraftRule =
     | "css-stretch-trap"
     | "relation-cycle"
     | "button-scale-pivot-zero"
-    | "scaled-node-pivot-zero";
+    | "scaled-node-pivot-zero"
+    | "gear-text-icon-missing-default";
+
+export type BrowserPublishProgressPhase =
+    | "prepare"
+    | "decode"
+    | "pack"
+    | "encode"
+    | "binary"
+    | "codegen";
+
+export interface BrowserPublishProgressEvent {
+    phase: BrowserPublishProgressPhase;
+    packageName?: string;
+    completed: number;
+    total: number;
+}
 
 export interface UamCraftDiagnostic {
     severity: "info" | "warning" | "error";

@@ -45,7 +45,7 @@ const VERSIONED_INDEX_HTML_SCRIPTS = [
 ];
 
 const MAX_CHUNK_BYTES = 500 * 1024;
-// OpenFairyGUI 0.16.0 bundles browser-safe codegen emitters, 52 UAM ops, and scoped save/revert.
+// OpenFairyGUI 0.17.0 bundles browser-safe codegen emitters, 52 UAM ops, scoped save/revert, incremental saveSession, and fast browser atlas publishing.
 const MAX_BACKEND_BUNDLE_BYTES = 1_200_000;
 const MAX_WORKER_BUNDLE_BYTES = 150_000;
 

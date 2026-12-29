@@ -646,13 +646,37 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                     const waitingDialog = new fgui.Window();
                     waitingDialog.modal = true;
                     waitingDialog.name = "publishWaitingDialog";
-                    const waitingContent = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom;
-                    addDialogBackground(waitingContent, "#2b2b2b");
+                    const waitingContent = fgui.UIPackage.createObject("Builder", "WaitingDialog").asCom as fgui.GComponent & {
+                        refreshWaitingLayout?: () => void;
+                    };
                     waitingDialog.contentPane = waitingContent;
-                    waitingContent.getChild("title").asTextField.text = projectType === "layabox"
-                        ? "正在发布运行时包…"
-                        : `正在发布 ${projectType} 目标包…`;
-                    waitingContent.getChild("cancel").visible = false;
+                    const cancelButton = waitingContent.getChild("cancel");
+                    const singlePackageName = packageIds.length === 1
+                        ? (snapshot.packages.find((pkg) => pkg.id === packageIds[0])?.name || packageIds[0])
+                        : "";
+                    const targetSuffix = projectType === "layabox" ? "" : ` (${projectType})`;
+                    waitingContent.text = singlePackageName
+                        ? `正在发布 '${singlePackageName}'${targetSuffix}…`
+                        : `正在发布 ${packageIds.length} 个包${targetSuffix}…`;
+                    const abortController = typeof AbortController === "function" ? new AbortController() : null;
+                    const cancelListenerOwner = {};
+                    const onCancelPublish = (): void => {
+                        if (!abortController || abortController.signal.aborted) return;
+                        abortController.abort();
+                        if (cancelButton) {
+                            cancelButton.enabled = false;
+                            cancelButton.grayed = true;
+                        }
+                        waitingContent.text = "正在取消发布…";
+                    };
+                    if (cancelButton) {
+                        cancelButton.visible = Boolean(abortController);
+                        cancelButton.enabled = Boolean(abortController);
+                        cancelButton.grayed = false;
+                        cancelButton.tooltips = "取消发布";
+                        if (abortController) cancelButton.onClick(cancelListenerOwner, onCancelPublish);
+                    }
+                    waitingContent.refreshWaitingLayout?.();
                     waitingDialog.show();
                     waitingDialog.centerOn(fgui.GRoot.inst, true);
                     chrome.setStatus(
@@ -660,12 +684,40 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                             ? "正在发布浏览器工作区运行时包…"
                             : `正在发布浏览器 ${projectType} 目标包…`,
                     );
+                    const formatProgressPhase = (phase: string): string => {
+                        switch (phase) {
+                            case "prepare": return "准备资源";
+                            case "decode": return "解码图像";
+                            case "pack": return "排布图集";
+                            case "encode": return "编码图集";
+                            case "binary": return "生成二进制包";
+                            case "codegen": return "生成绑定代码";
+                            default: return phase;
+                        }
+                    };
                     try {
                         const result = await session.liveSessionBridge.publishRuntimeBundle(snapshot, {
                             packageIds,
                             branch: chrome.toolbar.getChild("branches").asComboBox.value,
                             projectType,
+                            concurrency: 4,
+                            signal: abortController?.signal,
+                            onProgress: (event) => {
+                                if (abortController?.signal.aborted) return;
+                                const pkgLabel = event.packageName ? ` '${event.packageName}'` : "";
+                                const counter = event.total > 0 ? ` ${event.completed}/${event.total}` : "";
+                                waitingContent.text = `正在发布${pkgLabel}（${formatProgressPhase(event.phase)}${counter}）…`;
+                            },
                         });
+                        if (result.aborted) {
+                            chrome.setStatus(
+                                projectType === "layabox" && result.fileCount > 0
+                                    ? "已取消发布（部分已完成包文件可能已写入 .fairygui-runtime，建议重新发布以确保一致）。"
+                                    : "已取消发布。",
+                                "warning",
+                            );
+                            return;
+                        }
                         if (!result.success) {
                             const firstError = result.diagnostics.find((item) => item.level === "error")?.message;
                             chrome.setStatus(
@@ -696,6 +748,7 @@ export function createRuntimePublishModule(): EditorModule<FairyGuiEditorWorkben
                         chrome.setStatus(`发布失败：${message}`, "error");
                         console.error("[Publish] browser runtime publish failed", error);
                     } finally {
+                        cancelButton?.offClick?.(cancelListenerOwner, onCancelPublish);
                         waitingDialog.dispose();
                     }
                 }));

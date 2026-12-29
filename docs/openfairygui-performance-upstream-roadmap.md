@@ -2,19 +2,21 @@
 
 本文档汇总 **FairyGUI-Editor-Online** 在浏览器真实工程（以默认示例工程 `507` 个源文件、`33` 个目录、`292` 张图片、`176` 个 XML、约 `3.4 MB` 为基准）下实测定位到的 **OpenFairyGUI `0.16.0` 上游保存与发布性能瓶颈**，按优先级整理为可直接提交至 OpenFairyGUI 仓库的 Issue / PR 提案。
 
-> 本仓库遵循“不绕过 UAM、不在应用层做私有 XML hack”原则：应用层已先行完成 `BrowserProjectStorage` 扫描缓存、同内容写入跳过、`exportRuntimeBundleZip` 定点遍历以及唯一脏组件优先走 `saveComponents` 路由优化；下方缺口属于 OpenFairyGUI 核心读写与浏览器发布管线本身，需要上游演进彻底解决。
+> **状态更新（2026-12-29）**：本清单中的全部 6 项上游性能 Issue（`#231`–`#236`）以及工艺规则 `#230` 已在 **OpenFairyGUI `v0.17.0`** 完整交付并关闭，本仓库已同步升级锁定 `@openfairygui/*@0.17.0` 并完成编辑器接入（保留本文档作为性能设计背景与验收基准记录）。
+
+> 本仓库遵循“不绕过 UAM、不在应用层做私有 XML hack”原则：应用层已先行完成 `BrowserProjectStorage` 扫描缓存、同内容写入跳过、`exportRuntimeBundleZip` 定点遍历以及唯一脏组件优先走 `saveComponents` 路由优化；下方缺口现已通过 OpenFairyGUI `0.17.0` 在上游彻底闭环。
 
 ---
 
 ## 总览与推荐推进顺序
 
-| 优先级 | 提案编号 | 上游 Issue | 目标包 | 核心问题 | 预期收益 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | `PERF-1` | [#232](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/232) | `@openfairygui/backend` + `@openfairygui/core` | `saveSession` 无增量 diff，每次保存串行重写全工程所有 XML 与未改动二进制资产 | 全量保存 I/O 次数降低 **95%+**（507 文件 → 2–5 文件），消除保存后目录写回与 OPFS 放大 |
-| **P0** | `PERF-2` | [#233](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/233) | `@openfairygui/functions` | `publishBrowser` 用 Canvas 模拟 `sharp` 导致每张图在 trim / rotate / duplicatePadding / composite 间反复 PNG 编解码 | 浏览器发布图集生成耗时降低 **5–10×**，消除主线程大量无效 `convertToBlob("image/png")` 与 `createImageBitmap` 往返 |
-| **P1** | `PERF-3` | [#231](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/231)、[#234](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/234) | `@openfairygui/core` | `ProjectReader` / `ProjectWriter` 全程严格串行 `for ... await`，且 `ProjectReader.read` 缺少关闭图片尺寸探测与按包水合选项 | 单包发布与保存后校验无需重读全部未改动/未发布包图片，读取耗时降低 **3–5×** |
-| **P1** | `PERF-4` | [#235](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/235) | `@openfairygui/functions` | `publishBrowser` 图像预处理完全串行且绑定主线程；缺少有界并发、取消/进度与 Worker 友好入口 | 发布过程不冻结编辑器交互 UI，多核/异步解码并行度显著提升 |
-| **P2** | `PERF-5` | [#236](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/236) | `@openfairygui/backend` | `saveSession` 返回缺少精确 `writtenPaths` / `deletedPaths` 变更集 | 浏览器本地目录写回与增量同步可直接按变更集做针对性校验与写入，减少全盘扫描 |
+| 优先级 | 提案编号 | 上游 Issue | 状态 | 目标包 | 核心问题 | 预期收益 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **P0** | `PERF-1` | [#232](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/232) | 已在 `0.17.0` 交付并接入 | `@openfairygui/backend` + `@openfairygui/core` | `saveSession` 无增量 diff，每次保存串行重写全工程所有 XML 与未改动二进制资产 | 全量保存 I/O 次数降低 **95%+**（507 文件 → 2–5 文件），消除保存后目录写回与 OPFS 放大 |
+| **P0** | `PERF-2` | [#233](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/233) | 已在 `0.17.0` 交付并接入 | `@openfairygui/functions` | `publishBrowser` 用 Canvas 模拟 `sharp` 导致每张图在 trim / rotate / duplicatePadding / composite 间反复 PNG 编解码 | 浏览器发布图集生成耗时降低 **5–10×**，消除主线程大量无效 `convertToBlob("image/png")` 与 `createImageBitmap` 往返 |
+| **P1** | `PERF-3` | [#231](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/231)、[#234](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/234) | 已在 `0.17.0` 交付并接入 | `@openfairygui/core` | `ProjectReader` / `ProjectWriter` 全程严格串行 `for ... await`，且 `ProjectReader.read` 缺少关闭图片尺寸探测与按包水合选项 | 单包发布与保存后校验无需重读全部未改动/未发布包图片，读取耗时降低 **3–5×** |
+| **P1** | `PERF-4` | [#235](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/235) | 已在 `0.17.0` 交付并接入（主线程并发/进度/取消；Worker 化按需后续演进） | `@openfairygui/functions` | `publishBrowser` 图像预处理完全串行且绑定主线程；缺少有界并发、取消/进度与 Worker 友好入口 | 发布过程可实时反馈进度与取消，多核/异步解码并行度显著提升 |
+| **P2** | `PERF-5` | [#236](https://github.com/OpenFairyGUI/OpenFairyGUI/issues/236) | 已在 `0.17.0` 交付并接入 | `@openfairygui/backend` | `saveSession` 返回缺少精确 `writtenPaths` / `deletedPaths` 变更集 | 浏览器本地目录写回与增量同步可直接按变更集做针对性校验与写入，减少全盘扫描 |
 
 ---
 

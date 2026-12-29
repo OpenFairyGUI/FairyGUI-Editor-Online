@@ -596,6 +596,7 @@ export class EditorPopupMenuItem extends fgui.GButton {
 
 const WAITING_DIALOG_COMPACT_WIDTH = 400;
 const WAITING_DIALOG_COMPACT_HEIGHT = 80;
+const WAITING_DIALOG_CARD_HEIGHT = 56;
 const WAITING_DIALOG_DEFAULT_TEXT = "正在加载，请稍候…";
 
 /**
@@ -702,6 +703,10 @@ export class EditorWaitingDialog extends fgui.GComponent {
         this.titleField.tooltips = value;
     }
 
+    refreshWaitingLayout(): void {
+        this.syncWaitingLayout();
+    }
+
     private syncWaitingLayout(): void {
         const w = Math.max(1, Math.round(this.width || WAITING_DIALOG_COMPACT_WIDTH));
         const h = Math.max(1, Math.round(this.height || WAITING_DIALOG_COMPACT_HEIGHT));
@@ -718,33 +723,37 @@ export class EditorWaitingDialog extends fgui.GComponent {
             }
         }
 
-        const cardWidth = isOverlay ? Math.min(420, Math.max(260, w - 40)) : WAITING_DIALOG_COMPACT_WIDTH;
-        const cardHeight = isOverlay ? 58 : WAITING_DIALOG_COMPACT_HEIGHT;
+        const cardWidth = isOverlay ? Math.min(420, Math.max(260, w - 40)) : w;
+        const cardHeight = isOverlay ? 58 : Math.min(WAITING_DIALOG_CARD_HEIGHT, h);
         const cardX = isOverlay ? Math.round((w - cardWidth) / 2) : 0;
-        const cardY = isOverlay ? Math.round((h - cardHeight) / 2) : 0;
+        const cardY = Math.round((h - cardHeight) / 2);
 
         if (this.cardBackground) {
+            this.cardBackground.setXY(cardX, cardY);
+            this.cardBackground.setSize(cardWidth, cardHeight);
+            this.cardBackground.drawRect(1, "#666666", "#2b2b2b", [4, 4, 4, 4]);
+        }
+
+        // Hide the stock white-filled XML rect `n1` so light text/spinner never clash against #ffffff.
+        if (this.borderGraph) {
+            this.borderGraph.visible = false;
+        }
+
+        if (this.cancelButton) {
             if (isOverlay) {
-                this.cardBackground.setXY(cardX, cardY);
-                this.cardBackground.setSize(cardWidth, cardHeight);
-                this.cardBackground.drawRect(1, "#666666", "#2b2b2b", [4, 4, 4, 4]);
+                this.cancelButton.visible = false;
             } else {
-                this.cardBackground.setXY(0, 0);
-                this.cardBackground.setSize(cardWidth, cardHeight);
-                this.cardBackground.drawRect(0, "#2b2b2b", "#2b2b2b");
+                const cancelSize = 30;
+                this.cancelButton.setSize(cancelSize, cancelSize);
+                this.cancelButton.setXY(
+                    cardX + cardWidth - cancelSize - 8,
+                    cardY + Math.round((cardHeight - cancelSize) / 2),
+                );
             }
         }
 
-        if (this.borderGraph) {
-            this.borderGraph.visible = !isOverlay;
-        }
-
-        if (this.cancelButton && isOverlay) {
-            this.cancelButton.visible = false;
-        }
-
         const spinnerX = cardX + (isOverlay ? 28 : 26);
-        const spinnerY = cardY + (isOverlay ? Math.round(cardHeight / 2) : 34);
+        const spinnerY = cardY + Math.round(cardHeight / 2);
         if (this.spinner) {
             this.spinner.object.setXY(spinnerX, spinnerY);
         }
@@ -752,9 +761,9 @@ export class EditorWaitingDialog extends fgui.GComponent {
         if (this.titleField) {
             const showCancel = Boolean(this.cancelButton && this.cancelButton.visible && !isOverlay);
             const textX = cardX + (isOverlay ? 50 : 46);
-            const rightReserve = showCancel ? 44 : 16;
+            const rightReserve = showCancel ? 46 : 16;
             const textWidth = Math.max(80, cardWidth - (textX - cardX) - rightReserve);
-            const textY = cardY + (isOverlay ? Math.round((cardHeight - 24) / 2) : 23);
+            const textY = cardY + Math.round((cardHeight - 24) / 2);
             this.titleField.setXY(textX, textY);
             this.titleField.setSize(textWidth, 24);
             this.titleField.valign = "middle";

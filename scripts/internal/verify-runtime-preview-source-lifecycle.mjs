@@ -368,7 +368,11 @@ assert(controllerSource.includes("this.disableAuthoringRuntimeBehaviors(root);")
 assert(controllerSource.includes("root.relations?.clearAll?.();"), "Authoring preview must clear container-level relations on previewRoot.");
 assert(controllerSource.includes("object.relations?.clearAll?.();"), "Authoring preview must clear direct-child relations on previewRoot children.");
 assert(controllerSource.includes("x: activeObject.x,"), "Pivot handle must track live dragged/resized/rotated object coordinates rather than stale snapshot coordinates.");
-assert(controllerSource.includes("if (!this.hasActivePointerInteraction()) this.setResizeCursor(cursor);"), "Resize handle hover must not hijack cursor during active drag interactions.");
+assert(
+    controllerSource.includes("private onHandleMouseOver(")
+        && controllerSource.includes("if (!this.hasActivePointerInteraction()) {\n            this.syncCanvasCursor();\n        }"),
+    "Resize handle hover must not hijack cursor during active drag interactions.",
+);
 
 console.log(JSON.stringify({
     ok: true,

@@ -53,6 +53,12 @@ export const CRAFT_RULE_OPTIONS: readonly CraftRuleOption[] = [
         badge: "动效原点",
         description: "启发式规则：由缩放/旋转动效（Transition）或 GearSize 驱动的元件使用 (0, 0) 轴心，缩放或旋转会围绕左上角进行。",
     },
+    {
+        rule: "gear-text-icon-missing-default",
+        label: "文本/图标齿轮缺省值 (gear-text-icon-missing-default)",
+        badge: "齿轮缺省",
+        description: "元件绑定了 GearText 或 GearIcon 且缺少 defaultValue 并存在未覆盖控制器页面，运行时切到未覆盖页会清空初始文本或图标。",
+    },
 ] as const;
 
 export const CRAFT_CODE_TO_RULE: Readonly<Record<string, UamCraftRule>> = {
@@ -60,6 +66,7 @@ export const CRAFT_CODE_TO_RULE: Readonly<Record<string, UamCraftRule>> = {
     craft_relation_cycle: "relation-cycle",
     craft_button_scale_pivot_zero: "button-scale-pivot-zero",
     craft_scaled_node_pivot_zero: "scaled-node-pivot-zero",
+    craft_gear_text_icon_missing_default: "gear-text-icon-missing-default",
 };
 
 const CRAFT_RULE_OPTION_MAP = new Map<string, CraftRuleOption>(

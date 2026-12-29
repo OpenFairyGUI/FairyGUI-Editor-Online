@@ -150,7 +150,12 @@ const fullReloadedNode = fullReloadedProject.packages
 	.find((candidate) => candidate.id === baseline.target.displayNodeId);
 assert.equal(fullReloadedNode?.position.x, fullExpectedX);
 await fullRuntime.closeSession({ sessionId: fullOpened.data.sessionId });
-const vite = await createServer({ root, appType: 'custom', server: { middlewareMode: true } });
+const vite = await createServer({
+	root,
+	appType: 'custom',
+	server: { middlewareMode: true },
+	optimizeDeps: { noDiscovery: true },
+});
 try {
 	const { BrowserLiveSessionBridge } = await vite.ssrLoadModule('/src/editor/services/BrowserLiveSessionBridge.ts');
 	const { classifyWorkspaceIssue } = await vite.ssrLoadModule('/src/editor/services/BrowserWorkspaceDiagnostics.ts');

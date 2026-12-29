@@ -23,6 +23,7 @@ import type {
     BrowserLiveSessionRuntime,
     BrowserLiveSessionState,
     BrowserLiveTransactionResult,
+    BrowserPublishProgressEvent,
     BrowserPublishProjectType,
     BrowserResourceBytesBatchSnapshot,
     BrowserResourceDigestsSnapshot,
@@ -66,7 +67,18 @@ interface BrowserBackendModule {
         componentExtensions?: readonly BrowserPluginComponentExtensionDefinition[];
     }) => BrowserBackendRuntime;
     createBackendStorageFileSystem?: (storage: BrowserProjectStorageAdapter) => unknown;
-    ProjectReader?: new (fileSystem: unknown) => { read(projectPath: string, options?: { includeBinaryData?: boolean; hydrateResourceBytes?: boolean }): Promise<unknown> };
+    ProjectReader?: new (fileSystem: unknown) => {
+        read(
+            projectPath: string,
+            options?: {
+                hydrateResourceBytes?: boolean;
+                hydrateImageSizes?: boolean;
+                hydratePackages?: readonly string[];
+                concurrency?: number;
+                signal?: AbortSignal;
+            },
+        ): Promise<unknown>;
+    };
     liftDocumentToUamProject?: (doc: unknown) => unknown;
     applyUamTransaction?: (
         project: unknown,
@@ -162,6 +174,9 @@ interface BrowserBackendModule {
                 outputFileSystem?: unknown;
                 overrides?: Record<string, unknown>;
             };
+        concurrency?: number;
+        signal?: AbortSignal;
+        onProgress?: (event: BrowserPublishProgressEvent) => void;
     }) => Promise<{
         success: boolean;
         files: Array<{ path: string; size: number }>;
@@ -170,7 +185,7 @@ interface BrowserBackendModule {
             fileCount?: number;
             files?: Array<{ path: string; bytes?: number }>;
         };
-        diagnostics: Array<{ level: string; message: string }>;
+        diagnostics: Array<{ level: string; code?: string; message: string }>;
     }>;
     BROWSER_PUBLISH_PROJECT_TYPES?: readonly BrowserPublishProjectType[];
     encodeJta?: OpenFairyGuiCoreUtilities["encodeJta"];
@@ -401,6 +416,7 @@ interface BrowserBackendSaveSessionResult {
         materializeRevision?: number;
         saveRevision?: number;
         writtenPaths?: string[];
+        deletedPaths?: string[];
         skippedPaths?: string[];
     };
     error?: BrowserBackendError & {
@@ -738,8 +754,8 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         if (backendModule?.ProjectReader && backendModule.liftDocumentToUamProject) {
             const reader = new backendModule.ProjectReader(this.fileSystem);
             const document = await reader.read(this.projectStorage.getFairyPath(), {
-                includeBinaryData: true,
                 hydrateResourceBytes: true,
+                concurrency: 8,
             });
             this.assertLifecycleCurrent(token, true);
             reloadedProject = backendModule.liftDocumentToUamProject(document);
@@ -800,7 +816,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             return {
                 ok: false,
                 code: "live_session_not_connected",
-                message: "还原单个组件需要支持 OpenFairyGUI 0.16.0 的已连接会话。",
+                message: "还原单个组件需要支持 OpenFairyGUI 0.16.0+ 的已连接会话。",
             };
         }
         const reverted = await this.hostController.revertComponent({
@@ -886,7 +902,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             return {
                 ok: false,
                 code: "live_session_not_connected",
-                message: "保存单个组件需要支持 OpenFairyGUI 0.16.0 的已连接会话。",
+                message: "保存单个组件需要支持 OpenFairyGUI 0.16.0+ 的已连接会话。",
             };
         }
         if (this.projectSource !== "browser_workspace" || !this.fileSystem || !this.projectStorage) {
@@ -1400,15 +1416,19 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             branch?: string;
             projectType?: BrowserPublishProjectType;
             codeGeneration?: "reject" | "skip" | false | { enabled: boolean; output?: string };
+            concurrency?: number;
+            signal?: AbortSignal;
+            onProgress?: (event: BrowserPublishProgressEvent) => void;
         } = {},
     ): Promise<{
         success: boolean;
+        aborted?: boolean;
         fileCount: number;
         codeFileCount: number;
         packageCount: number;
         projectType: BrowserPublishProjectType;
         updatedRuntimePreview: boolean;
-        diagnostics: Array<{ level: string; message: string }>;
+        diagnostics: Array<{ level: string; code?: string; message: string }>;
         archive?: BrowserWorkspaceExport;
     }> {
         const projectStorage = this.projectStorage;
@@ -1430,15 +1450,19 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             branch?: string;
             projectType?: BrowserPublishProjectType;
             codeGeneration?: "reject" | "skip" | false | { enabled: boolean; output?: string };
+            concurrency?: number;
+            signal?: AbortSignal;
+            onProgress?: (event: BrowserPublishProgressEvent) => void;
         },
     ): Promise<{
         success: boolean;
+        aborted?: boolean;
         fileCount: number;
         codeFileCount: number;
         packageCount: number;
         projectType: BrowserPublishProjectType;
         updatedRuntimePreview: boolean;
-        diagnostics: Array<{ level: string; message: string }>;
+        diagnostics: Array<{ level: string; code?: string; message: string }>;
         archive?: BrowserWorkspaceExport;
     }> {
         this.assertLifecycleCurrent(token, true);
@@ -1454,12 +1478,42 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             ? options.projectType
             : "layabox";
         const isLayaPreviewTarget = targetProjectType === "layabox";
+        const selectedPackageNames = options.packageIds?.flatMap((id) => {
+            const name = snapshot.packages.find((pkg) => pkg.id === id)?.name;
+            return name ? [name] : [];
+        });
 
         const reader = new backendModule.ProjectReader(this.fileSystem);
-        const document = await reader.read(this.projectStorage.getFairyPath(), {
-            includeBinaryData: true,
-            hydrateResourceBytes: true,
-        });
+        let document: unknown;
+        try {
+            document = await reader.read(this.projectStorage.getFairyPath(), {
+                hydrateResourceBytes: true,
+                hydrateImageSizes: false,
+                ...(selectedPackageNames && selectedPackageNames.length > 0
+                    ? { hydratePackages: selectedPackageNames }
+                    : {}),
+                concurrency: 8,
+                signal: options.signal,
+            });
+        } catch (error) {
+            if (options.signal?.aborted) {
+                return {
+                    success: false,
+                    aborted: true,
+                    fileCount: 0,
+                    codeFileCount: 0,
+                    packageCount: 0,
+                    projectType: targetProjectType,
+                    updatedRuntimePreview: false,
+                    diagnostics: [{
+                        level: "info",
+                        code: "publish_aborted",
+                        message: "浏览器发布已取消。",
+                    }],
+                };
+            }
+            throw error;
+        }
         this.assertLifecycleCurrent(token, true);
         const output = isLayaPreviewTarget ? ".fairygui-runtime" : targetProjectType;
         const memoryOutput = isLayaPreviewTarget ? null : createInMemoryPublishOutputAdapter();
@@ -1498,18 +1552,23 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             outputFileSystem: memoryOutput ? memoryOutput.adapter : adapter,
             projectType: targetProjectType,
             output,
-            packages: options.packageIds?.flatMap((id) => {
-                const name = snapshot.packages.find((pkg) => pkg.id === id)?.name;
-                return name ? [name] : [];
-            }),
+            packages: selectedPackageNames,
             branch: options.branch || undefined,
             codeGeneration: codeGenerationOption,
+            concurrency: options.concurrency ?? 4,
+            signal: options.signal,
+            onProgress: options.onProgress,
             ...this.getComponentExtensionsOption(),
         });
         this.assertLifecycleCurrent(token, true);
         if (!result.success) {
+            const aborted = Boolean(
+                options.signal?.aborted
+                || result.diagnostics.some((diagnostic) => diagnostic.code === "publish_aborted"),
+            );
             return {
                 success: false,
+                ...(aborted ? { aborted: true } : {}),
                 fileCount: result.files.length,
                 codeFileCount: 0,
                 packageCount: 0,
@@ -2556,7 +2615,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
 
         try {
             const reader = new backendModule.ProjectReader(storageInput.fileSystem);
-            const doc = await reader.read(fairyPath, { includeBinaryData: true, hydrateResourceBytes: true });
+            const doc = await reader.read(fairyPath, { hydrateResourceBytes: true, concurrency: 8 });
             this.assertLifecycleCurrent(token);
             const restoredProject = backendModule.liftDocumentToUamProject(doc);
             this.projectSource = "browser_workspace";
@@ -2602,12 +2661,10 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                 && !saveTargetRequiresBinaryReload(target);
 
             let mode: "lightweight" | "full" = useLightweightReload ? "lightweight" : "full";
-            const reader = new this.backendModule.ProjectReader(
-                useLightweightReload ? createLightweightReloadFileSystem(this.fileSystem) : this.fileSystem,
-            );
+            const reader = new this.backendModule.ProjectReader(this.fileSystem);
             const doc = await reader.read(this.projectStorage.getFairyPath(), useLightweightReload
-                ? { includeBinaryData: false, hydrateResourceBytes: false }
-                : { includeBinaryData: true, hydrateResourceBytes: true });
+                ? { hydrateResourceBytes: false, hydrateImageSizes: false, concurrency: 8 }
+                : { hydrateResourceBytes: true, concurrency: 8 });
             if (token) this.assertLifecycleCurrent(token, requireIdentity);
             let project = this.backendModule.liftDocumentToUamProject(doc);
             let verification = verifySaveTarget(project, target);
@@ -2615,10 +2672,9 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
             if (useLightweightReload) {
                 const merged = mergePreservedResourceBinaries(project, previousWorkingProject);
                 if (!merged.complete) {
-                    const fullReader = new this.backendModule.ProjectReader(this.fileSystem);
-                    const fullDoc = await fullReader.read(this.projectStorage.getFairyPath(), {
-                        includeBinaryData: true,
+                    const fullDoc = await reader.read(this.projectStorage.getFairyPath(), {
                         hydrateResourceBytes: true,
+                        concurrency: 8,
                     });
                     if (token) this.assertLifecycleCurrent(token, requireIdentity);
                     project = this.backendModule.liftDocumentToUamProject(fullDoc);
@@ -2716,18 +2772,6 @@ function cloneProjectSharingBytes<T>(value: T): T {
         return cloned as T;
     }
     return value;
-}
-
-const EMPTY_UINT8_ARRAY = new Uint8Array(0);
-
-function createLightweightReloadFileSystem(fileSystem: unknown): unknown {
-    if (!fileSystem || typeof fileSystem !== "object") return fileSystem;
-    return Object.create(fileSystem as object, {
-        readFileRaw: {
-            value: async () => EMPTY_UINT8_ARRAY,
-            enumerable: true,
-        },
-    });
 }
 
 function indexProjectResourceBytes(project: unknown): Map<string, Uint8Array> {
@@ -3014,6 +3058,8 @@ function summarizeSaveResult(result: BrowserBackendSaveSessionResult): BrowserSa
             revision: result.data.revision,
             dirty: result.data.dirty,
             lastSavedRevision: result.data.lastSavedRevision,
+            ...(Array.isArray(result.data.writtenPaths) ? { writtenPaths: [...result.data.writtenPaths] } : {}),
+            ...(Array.isArray(result.data.deletedPaths) ? { deletedPaths: [...result.data.deletedPaths] } : {}),
         };
     }
 

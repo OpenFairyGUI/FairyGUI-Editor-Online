@@ -237,7 +237,7 @@ for (const snippet of [
     'prepareSetResourceExported(',
     'prepareAddResourceFolder(',
     '移动所选 ${selectedResources.length} 项…',
-    'for (const [index, resource] of visibleResources.entries())',
+    'for (const resource of visibleResources)',
     'const node = this.createTreeNode(true, folder.path);',
     'appendFolderContents(node, folder);',
     'const snapshot = this.liveSessionBridge.getProjectSnapshot();',

@@ -367,6 +367,9 @@ export default defineConfig(({ command }) => ({
     // UI packages and the frozen Laya/FairyGUI runtime are static inputs.
     publicDir: "assets",
     base: "./",
+    optimizeDeps: {
+        entries: ["index.html"],
+    },
     define: {
         __FAIRYGUI_RUNTIME_ASSET_VERSIONS__: JSON.stringify(runtimeAssetVersions),
         __FAIRYGUI_PWA_ENABLED__: JSON.stringify(command === "build"),

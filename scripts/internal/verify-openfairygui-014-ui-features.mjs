@@ -483,7 +483,7 @@ const { AUTHORING_PREVIEW_PROJECTION_MATRIX } = await importTypeScriptModule("sr
 // 3. Opt-in UI Craft Lint (lintUamProject + CraftLintDialog pure helpers)
 // ---------------------------------------------------------------------------
 {
-    assert.equal(CRAFT_RULE_OPTIONS.length, 5);
+    assert.equal(CRAFT_RULE_OPTIONS.length, 6);
     assert.equal(CRAFT_CODE_TO_RULE.craft_relation_cycle, "relation-cycle");
 
     const allDiagnostics = browserBackend.lintUamProject(baselineProject);

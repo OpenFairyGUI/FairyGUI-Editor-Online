@@ -9,4 +9,4 @@
 - [浏览器插件](./browser-plugins.md)：安装来源、清单 Schema、权限、ESM 入口契约、沙箱与第一版写入边界。
 - [部署、配置、Spine 边界与验证指南](./deployment-and-configuration.md)：静态资产版本哈希缓存策略、环境变量总表、Spine 按需运行时边界与 CI/验证分层。
 
-回归脚本位于 `scripts/internal/`，日常快速检查运行 `npm run verify:fast`（37 步），完整验证运行 `npm run verify`（60 步）并在本地生成 `verification/reports/`。
+回归脚本位于 `scripts/internal/`，日常快速检查运行 `npm run verify:fast`（41 步），完整验证运行 `npm run verify`（64 步）并在本地生成 `verification/reports/`。
