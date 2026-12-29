@@ -541,7 +541,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
     }
 
     getWorkingProject(): unknown | null {
-        return this.workingProject ? cloneJson(this.workingProject) : null;
+        return this.workingProject ? cloneProjectSharingBytes(this.workingProject) : null;
     }
 
     getPackageGroupsProjectSettings(): unknown | null {
@@ -1131,7 +1131,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         if (!read.ok || !read.data?.project) {
             return fallbackProject ? cloneProjectSharingBytes(fallbackProject) : null;
         }
-        const project = cloneJson(read.data.project) as {
+        const project = cloneProjectSharingBytes(read.data.project) as {
             packages?: Array<{
                 id?: string;
                 resources?: Array<{
@@ -2196,7 +2196,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         let projectedProject: unknown | null = null;
         if (canProject && this.workingProject) {
             try {
-                const workingProject = cloneJson(this.workingProject);
+                const workingProject = cloneProjectSharingBytes(this.workingProject);
                 const projectedOperations = cloneJson(runtimeOperations);
                 const baseTxOptions = this.getComponentExtensionsOption();
                 const txOptions: {
@@ -2240,13 +2240,13 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
                     }
                     if (inverseNeedsAsyncProjection) {
                         await applyInverseAsync?.(
-                            cloneJson(projectedProject),
+                            cloneProjectSharingBytes(projectedProject),
                             projectedInverseOperations,
                             hasTxOptions ? txOptions : undefined,
                         );
                     } else {
                         applyInverse?.(
-                            cloneJson(projectedProject),
+                            cloneProjectSharingBytes(projectedProject),
                             projectedInverseOperations,
                             hasTxOptions ? txOptions : undefined,
                         );

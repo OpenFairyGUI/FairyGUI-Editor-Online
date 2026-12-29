@@ -110,6 +110,7 @@ import {
     type EditorPwaManager,
 } from "./runtime/PwaManager";
 import {
+    installAdaptiveIdleRenderThrottle,
     installLayaTranslationRepaintGuard,
     observeDevicePixelRatioChanges,
     repaintStageDisplayTree,
@@ -434,6 +435,11 @@ export class EditorShell {
             getSelectedComponent: () => this.getSelectedComponent(),
             getSelectedComponentSelector: () => this.getSelectedComponentSelector(),
             getWorkingProject: () => this.liveSessionBridge.getWorkingProject(),
+            getPreviewControllerIndex: (controllerName) => this.controllerTimeline.getPreviewControllerIndex(controllerName),
+            ensureRuntimePackageLoaded: (packageName) => {
+                const projectId = this.projectSnapshot?.project.id || "";
+                return this.runtimePreview.ensurePublishedPackageLoaded(projectId, packageName);
+            },
             isDirty: () => this.commandAdapter.getSessionState().dirty,
             requiresRuntimePublish: () => this.runtimePreview.requiresRuntimePublish(),
             setToolbarActive: (active) => {
@@ -683,6 +689,18 @@ export class EditorShell {
             this.actionUnbinders.push(observeDevicePixelRatioChanges(this.onBrowserWindowResize));
         }
         this.actionUnbinders.push(installLayaTranslationRepaintGuard());
+        this.actionUnbinders.push(installAdaptiveIdleRenderThrottle({
+            isAnimationActive: () => {
+                if (this.publishedTest.isActive()) return true;
+                if (this.controllerTimeline.isPlaying()) return true;
+                if (this.resourcePreview.hasActiveAnimation()) return true;
+                if (this.runtimePreview.hasActiveAnimation()) return true;
+                const modalWaitPane = typeof fgui !== "undefined"
+                    ? (fgui.GRoot?.inst as unknown as { _modalWaitPane?: { parent?: unknown } } | undefined)?._modalWaitPane
+                    : undefined;
+                return Boolean(modalWaitPane?.parent);
+            },
+        }));
         this.pwaManager = createEditorPwaManager({
             onUpdateAvailable: () => {
                 this.setStatus("检测到新版编辑器已就绪，保存当前工作后可在“帮助 → 应用新版本并重新加载”中更新。");
@@ -2346,7 +2364,10 @@ export class EditorShell {
 
     private handleEscapeKey(event: Laya.Event): boolean {
         if (event.key !== "Escape") return false;
-        if (this.publishedTest.isActive()) this.publishedTest.stop();
+        if (this.publishedTest.isActive()) {
+            if (this.publishedTest.hasAnyPopup()) this.publishedTest.hidePopup();
+            else this.publishedTest.stop();
+        }
         else if (this.cancelObjectPick(true)) {
             event.preventDefault();
             return true;

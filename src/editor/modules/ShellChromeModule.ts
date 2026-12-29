@@ -1,6 +1,7 @@
 import { EditorTextInput } from "../ui/EditorUiExtensions";
 import type { EditorActionId } from "../EditorShellConfig";
 import type { DesktopConsoleLevel } from "../runtime/DesktopConsoleLog";
+import { setDisplayObjectDrawCallOptimize } from "../runtime/DisplayQuality";
 import type { DesktopLayoutPanels } from "../ui/DesktopLayoutController";
 import type { EditorModule } from "../workbench/EditorWorkbench";
 import type {
@@ -90,6 +91,17 @@ export class EditorShellChrome {
         const bottomDock = this.createBottomDock();
         this.bottomDock = bottomDock.dock;
         this.bottomDockCloseButton = bottomDock.closeButton;
+
+        for (const chromePanel of [
+            this.menuBar,
+            this.toolbar,
+            this.libraryDock,
+            this.hierarchyDock,
+            this.inspectorDock,
+            this.bottomDock,
+        ]) {
+            setDisplayObjectDrawCallOptimize(chromePanel, true);
+        }
 
         this.testView = this.createPanel("TestView", "desktopTestView");
         this.testView.visible = false;

@@ -428,7 +428,7 @@ assert(
 const bridgeSource = readFileSync("src/editor/services/BrowserLiveSessionBridge.ts", "utf8");
 assert(
     bridgeSource.includes("projectedInverseOperations")
-        && bridgeSource.includes("cloneJson(projectedProject)"),
+        && bridgeSource.includes("cloneProjectSharingBytes(projectedProject)"),
     "The live bridge must project byte replacement inverse before backend apply.",
 );
 

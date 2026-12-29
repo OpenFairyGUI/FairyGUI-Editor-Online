@@ -38,6 +38,7 @@ const controllerEditorsSource = readSource("src/editor/dialogs/ControllerEditors
 const controllerTimelineSource = readSource("src/editor/ui/ControllerTimelineAuthoringController.ts");
 const resourceAuthoringControllerSource = readSource("src/editor/ui/ResourceAuthoringController.ts");
 const publishedTestControllerSource = readSource("src/editor/runtime/PublishedTestController.ts");
+const publishedTestRootSource = readSource("src/editor/runtime/PublishedTestRoot.ts");
 const projectTreeInteractionSource = readSource("src/editor/ui/ProjectTreeInteractionController.ts");
 const resourcePreviewSource = readSource("src/editor/ui/ResourcePreviewController.ts");
 const resourceEditorsSource = [
@@ -106,6 +107,7 @@ const editorShell = [
     resourceAuthoringControllerSource,
     readSource("src/editor/ui/TimelinePanelController.ts"),
     publishedTestControllerSource,
+    publishedTestRootSource,
     readSource("src/editor/runtime/WorkspaceLifecycleController.ts"),
 ].join("\n");
 const mainSource = readSource("src/Main.ts");
@@ -710,6 +712,231 @@ assert.deepEqual(
         contentHeight: 180,
     },
 );
+assert.deepEqual(
+    publishedTestViewport.readPublishedTestCommonSettings({
+        settings: { common: { tipsRes: " ui://9leh0eyftips1 " } },
+    }),
+    { tipsRes: "ui://9leh0eyftips1" },
+);
+assert.deepEqual(
+    publishedTestViewport.readPublishedTestCommonSettings({}),
+    { tipsRes: "" },
+);
+assert.equal(
+    publishedTestViewport.resolveFairyResourceUrlPackageName(
+        { packages: [{ id: "9leh0eyf", name: "Basics" }] },
+        "ui://9leh0eyftips1",
+    ),
+    "Basics",
+);
+assert.equal(
+    publishedTestViewport.resolveFairyResourceUrlPackageName(
+        { packages: [{ id: "9leh0eyf", name: "Basics" }] },
+        "ui://Basics/TooltipsWin",
+    ),
+    "Basics",
+);
+assert.equal(
+    publishedTestViewport.resolveFairyResourceUrlPackageName(
+        { packages: [{ id: "9leh0eyf", name: "Basics" }] },
+        "",
+    ),
+    null,
+);
+
+{
+    const publishedTestRootModule = await importTypeScriptModule("src/editor/runtime/PublishedTestRoot.ts");
+    const prevFgui = globalThis.fgui;
+    const prevLaya = globalThis.Laya;
+    try {
+        const stageListeners = new Map();
+        const createdTipsUrls = [];
+        let createdTipsWin = null;
+        let displayOffAllCalled = false;
+
+        class MockGObject {
+            constructor() {
+                this.name = "";
+                this.text = "";
+                this.x = 0;
+                this.y = 0;
+                this.width = 0;
+                this.height = 0;
+                this.sortingOrder = 0;
+                this.touchable = true;
+                this.opaque = false;
+                this.parent = null;
+                this.disposed = false;
+                this.children = [];
+                this.displayObject = {
+                    stage: null,
+                    $owner: this,
+                    parent: null,
+                    offAll: (eventName) => {
+                        if (eventName === "display") displayOffAllCalled = true;
+                    },
+                };
+            }
+            setXY(x, y) { this.x = x; this.y = y; }
+            setSize(w, h) { this.width = w; this.height = h; }
+            ensureSizeCorrect() {}
+            addChild(child) {
+                if (child.parent && child.parent !== this) child.parent.removeChild(child);
+                if (!this.children.includes(child)) this.children.push(child);
+                child.parent = this;
+                child.displayObject.parent = this.displayObject;
+                return child;
+            }
+            removeChild(child) {
+                const idx = this.children.indexOf(child);
+                if (idx !== -1) this.children.splice(idx, 1);
+                if (child.parent === this) child.parent = null;
+                if (child.displayObject.parent === this.displayObject) child.displayObject.parent = null;
+                return child;
+            }
+            localToGlobalRect(ax, ay, aw, ah) {
+                return { x: this.x + ax, y: this.y + ay, width: aw, height: ah };
+            }
+            globalToLocal(ax, ay) {
+                return { x: ax, y: ay };
+            }
+            globalToLocalRect(ax, ay, aw, ah) {
+                return { x: ax, y: ay, width: aw, height: ah };
+            }
+            dispose() { this.disposed = true; }
+        }
+        class MockGRoot extends MockGObject {}
+        class MockGGraph extends MockGObject {
+            drawRect() {}
+        }
+        class MockWindow extends MockGObject {
+            hide() { this.parent?.removeChild(this); }
+        }
+
+        const mockStage = {
+            mouseX: 120,
+            mouseY: 80,
+            on(eventName, owner, fn) {
+                const list = stageListeners.get(eventName) || [];
+                list.push({ owner, fn });
+                stageListeners.set(eventName, list);
+            },
+            off(eventName, owner, fn) {
+                const list = stageListeners.get(eventName) || [];
+                stageListeners.set(eventName, list.filter((entry) => entry.owner !== owner || entry.fn !== fn));
+            },
+            emit(eventName, payload) {
+                for (const entry of [...(stageListeners.get(eventName) || [])]) {
+                    entry.fn.call(entry.owner, payload);
+                }
+            },
+        };
+
+        globalThis.Laya = {
+            Event: { DISPLAY: "display", MOUSE_DOWN: "mousedown", MOUSE_UP: "mouseup" },
+            stage: mockStage,
+        };
+        globalThis.fgui = {
+            GRoot: MockGRoot,
+            GGraph: MockGGraph,
+            Window: MockWindow,
+            UIConfig: { modalLayerColor: "rgba(0,0,0,0.2)", tooltipsWin: "ui://Basic/TooltipsWin" },
+            PopupDirection: { Auto: 0, Up: 1, Down: 2 },
+            UIPackage: {
+                createObjectFromURL(url) {
+                    createdTipsUrls.push(url);
+                    if (url !== "ui://9leh0eyftips1") return null;
+                    const tip = new MockGObject();
+                    tip.setSize(100, 24);
+                    createdTipsWin = tip;
+                    return tip;
+                },
+            },
+        };
+
+        const popupStates = [];
+        const tooltipStates = [];
+        const unresolvedUrls = [];
+        const testRoot = publishedTestRootModule.createPublishedTestRoot({
+            getOverlayBounds: () => ({ minX: 0, minY: 0, maxX: 400, maxY: 300 }),
+            isAdaptationEnabled: () => true,
+            getPreviewRoot: () => null,
+            onPopupStateChanged: (open) => popupStates.push(open),
+            onTooltipsStateChanged: (visible, text) => tooltipStates.push({ visible, text }),
+            onUnresolvedTipsRes: (url) => unresolvedUrls.push(url),
+        });
+        assert.equal(displayOffAllCalled, true, "PublishedTestRoot must detach base GRoot DISPLAY auto-resize listener.");
+        testRoot.bindStage();
+        assert.equal((stageListeners.get("mousedown") || []).length, 1);
+
+        // 1. Empty tipsRes must NOT fall back to Basic/TooltipsWin
+        testRoot.setTipsRes("");
+        testRoot.showTooltips("ignored without tipsRes");
+        assert.deepEqual(createdTipsUrls, []);
+        assert.deepEqual(tooltipStates, []);
+
+        // 2. Unresolved tipsRes reports once without throwing
+        testRoot.setTipsRes("ui://Missing/Tip");
+        testRoot.showTooltips("missing tip");
+        testRoot.showTooltips("missing tip again");
+        assert.deepEqual(unresolvedUrls, ["ui://Missing/Tip"]);
+
+        // 3. Valid project tipsRes creates, reuses, positions, and hides cleanly
+        testRoot.setTipsRes("ui://9leh0eyftips1");
+        testRoot.showTooltips("真实提示");
+        assert.ok(createdTipsWin, "Expected tipsRes component to be instantiated.");
+        assert.equal(createdTipsWin.touchable, false);
+        assert.equal(createdTipsWin.text, "真实提示");
+        assert.equal(createdTipsWin.parent, testRoot);
+        assert.deepEqual(tooltipStates.at(-1), { visible: true, text: "真实提示" });
+
+        // Reuse cached tipsWin on subsequent hover and clamp near right/bottom edge
+        mockStage.mouseX = 380;
+        mockStage.mouseY = 285;
+        testRoot.showTooltips("边缘翻转提示");
+        assert.equal(createdTipsUrls.filter((u) => u === "ui://9leh0eyftips1").length, 1);
+        assert.equal(createdTipsWin.text, "边缘翻转提示");
+        assert.ok(createdTipsWin.x + createdTipsWin.width <= 400, "Tooltip must flip left within viewport bounds.");
+        assert.ok(createdTipsWin.y + createdTipsWin.height <= 300, "Tooltip must flip up within viewport bounds.");
+
+        testRoot.hideTooltips();
+        assert.equal(createdTipsWin.parent, null);
+        assert.equal(createdTipsWin.disposed, false);
+        assert.deepEqual(tooltipStates.at(-1), { visible: false, text: "" });
+
+        // 4. Isolated popup open, outside click closes popup, dispose cleans listeners & cached tip
+        const anchor = new MockGObject();
+        anchor.setXY(50, 260);
+        anchor.setSize(80, 24);
+        const popup = new MockGObject();
+        popup.setSize(90, 60);
+        testRoot.togglePopup(popup, anchor);
+        assert.equal(testRoot.hasAnyPopup, true);
+        assert.equal(popup.parent, testRoot);
+        assert.equal(popup.y, 199, "Popup overflowing bottom should flip above anchor.");
+        assert.equal(popupStates.at(-1), true);
+
+        const outsideTarget = new MockGObject().displayObject;
+        mockStage.emit("mousedown", { target: outsideTarget });
+        assert.equal(testRoot.hasAnyPopup, false);
+        assert.equal(popup.parent, null);
+        assert.equal(popupStates.at(-1), false);
+        // Immediate re-toggle within same mousedown cycle is suppressed via justClosed
+        testRoot.togglePopup(popup, anchor);
+        assert.equal(testRoot.hasAnyPopup, false);
+        mockStage.emit("mouseup", {});
+
+        testRoot.dispose();
+        assert.equal((stageListeners.get("mousedown") || []).length, 0);
+        assert.equal((stageListeners.get("mouseup") || []).length, 0);
+        assert.equal(createdTipsWin.disposed, true);
+    } finally {
+        if (prevFgui === undefined) delete globalThis.fgui;
+        else globalThis.fgui = prevFgui;
+        if (prevLaya === undefined) delete globalThis.Laya;
+        else globalThis.Laya = prevLaya;
+    }
+}
 
 for (const relativePath of [
     "src/editor/commands/EditorCommandAdapter.ts",
@@ -1029,12 +1256,14 @@ const shellChecks = [
     "data-fairy-editor-timeline-action",
     "playRuntimePreviewTransition(): void",
     "export class PublishedTestController",
-    "start(): void",
+    "export function createPublishedTestRoot(",
+    "class RuntimePublishedTestRoot extends fgui.GRoot",
+    "start(preserveControllerIndices = false): void",
     "reload(): void",
-    "stop(updateStatus = true): void",
+    "stop(updateStatus = true, preserveControllerIndices = false): void",
     "private onViewportControlChanged(): void",
-    "private showPopup(anchor: fgui.GObject): void",
-    "private toggleTooltips(anchor: fgui.GObject): void",
+    "override showPopup(",
+    "override showTooltips(msg: string): void",
     "resolvePublishedTestViewport(",
     "showResourceHealthDialog(dialogContext)",
     "repairResourceHealthIssue(",
@@ -1071,15 +1300,41 @@ for (const snippet of shellChecks) {
 }
 for (const snippet of [
     "controllerList.columnGap = 2;",
-    "controllerList.layout = fgui.ListLayoutType.SingleRow;",
-    "private setControllerItemTitle(",
-    "fitSingleRowButtons(controllerList);",
-    "this.setControllerItemTitle(itemObject.asButton, `${data.name}: 第 ${controller.selectedIndex + 1} 页`);",
-    'this.setControllerItemTitle(anchor.asButton, this.tooltipsVisible ? "隐藏提示框" : "提示框");',
+    "controllerList.lineGap = 2;",
+    "controllerList.layout = fgui.ListLayoutType.FlowHorizontal;",
+    'fgui.UIPackage.getItemURL("Builder", "ControllerNameItem")',
+    'fgui.UIPackage.getItemURL("Builder", "ControllerItem")',
+    "controller.on(fgui.Events.STATE_CHANGED, this, this.onPreviewControllerChanged);",
+    "controller.off(fgui.Events.STATE_CHANGED, this, this.onPreviewControllerChanged);",
+    "list.resizeToFit(100000, list.initHeight || 25);",
+    "this.testRoot.setTipsRes(commonSettings.tipsRes);",
     "device.tooltips = device.text;",
     "screenMatch.tooltips = screenMatch.text;",
 ]) {
-    assert(publishedTestControllerSource.includes(snippet), `Missing TestView controller item sizing: ${snippet}`);
+    assert(publishedTestControllerSource.includes(snippet), `Missing TestView AIR parity behavior: ${snippet}`);
+}
+for (const forbidden of [
+    '"弹出菜单"',
+    '"提示框"',
+    '"隐藏提示框"',
+    "播放 ${transition.name}",
+]) {
+    assert(
+        !publishedTestControllerSource.includes(forbidden),
+        `TestView controllerList must not inject synthetic debug/non-controller item: ${forbidden}`,
+    );
+}
+for (const snippet of [
+    "this.displayObject.offAll(Laya.Event.DISPLAY);",
+    "override showPopup(",
+    "override togglePopup(",
+    "override hidePopup(",
+    "override showTooltips(msg: string): void",
+    "override showTooltipsWin(",
+    "override hideTooltips(): void",
+    "fgui.UIPackage.createObjectFromURL(url)",
+]) {
+    assert(publishedTestRootSource.includes(snippet), `Missing PublishedTestRoot isolated overlay behavior: ${snippet}`);
 }
 for (const snippet of [
     "textField.displayObject.overflow = Laya.Text.ELLIPSIS;",

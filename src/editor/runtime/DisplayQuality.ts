@@ -120,6 +120,30 @@ export function setDisplayObjectPixelSnap(
     }
 }
 
+interface DrawCallOptimizableSprite {
+    drawCallOptimize?: boolean;
+    displayObject?: DrawCallOptimizableSprite | null;
+}
+
+/**
+ * Enables or disables LayaAir 3.4+ `Sprite.drawCallOptimize` on a FairyGUI object's `displayObject`
+ * (or raw `Laya.Sprite`). Enabling this on static/scrollable editor shell chrome containers lets
+ * Laya's 2D batcher group non-overlapping elements sharing textures/atlases across interleaved rows
+ * (such as text titles and icon loaders), cutting WebGL draw calls without altering the authoring canvas.
+ */
+export function setDisplayObjectDrawCallOptimize(
+    target: fgui.GObject | Laya.Sprite | null | undefined,
+    enabled: boolean,
+): void {
+    if (!target || typeof Laya === "undefined") return;
+    const candidate = target as unknown as DrawCallOptimizableSprite;
+    const sprite = candidate.displayObject ?? candidate;
+    if (!sprite || typeof sprite !== "object") return;
+    if ("drawCallOptimize" in sprite) {
+        sprite.drawCallOptimize = enabled;
+    }
+}
+
 /**
  * Watches `window.devicePixelRatio` transitions (e.g. moving a browser window between 1x and 2x displays)
  * using recursive `matchMedia('(resolution: ...dppx)')` subscriptions. Returns a symmetric disposer.
@@ -302,6 +326,178 @@ export function installLayaTranslationRepaintGuard(): () => void {
             const teardown = translationRepaintGuardTeardown;
             translationRepaintGuardTeardown = null;
             teardown();
+        }
+    };
+}
+
+export interface AdaptiveIdleRenderThrottleOptions {
+    /** Keep full frame rate for this many ms after the latest user interaction. Defaults to 2000ms. */
+    readonly activeWindowMs?: number;
+    /** Keep full frame rate for this many ms after a dirty/repaint frame so multi-frame async updates stay smooth. Defaults to 250ms. */
+    readonly dirtyTailMs?: number;
+    /** Minimum ms between renders while visible and completely idle. Defaults to 150ms (~6.6 FPS). */
+    readonly idleIntervalMs?: number;
+    /** Minimum ms between renders while the document tab is hidden. Defaults to 1000ms (1 FPS). */
+    readonly hiddenIntervalMs?: number;
+    /** Return true while continuous playback/animation requires full frame rate even without user input. */
+    readonly isAnimationActive?: () => boolean;
+}
+
+interface LayaAdaptiveRenderRuntime {
+    Render?: {
+        predicate?: ((timestamp: number) => boolean) | null;
+    };
+    InputManager?: {
+        lastMouseTime?: number;
+    };
+    stage?: {
+        _struct?: {
+            pass?: {
+                repaint?: boolean;
+            } | null;
+        } | null;
+        _graphicUpdateList?: { size?: number } | null;
+        _tranMatrixUpdateList?: { size?: number } | null;
+        _subpassUpdateList?: { size?: number } | null;
+    } | null;
+    Timer?: {
+        callLaters?: {
+            _handlers?: Array<{ method?: unknown } | null> | null;
+        } | null;
+    } | null;
+}
+
+const IDLE_WAKE_WINDOW_EVENTS = [
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "pointercancel",
+    "mousedown",
+    "mousemove",
+    "mouseup",
+    "wheel",
+    "keydown",
+    "keyup",
+    "touchstart",
+    "touchmove",
+    "touchend",
+    "input",
+    "resize",
+    "focus",
+    "blur",
+] as const;
+
+/**
+ * Installs an adaptive frame-rate predicate on `Laya.Render.predicate` so the editor runs at full
+ * 60 FPS during user input, pending stage repaints/callLaters, or active playback/animations,
+ * drops to low idle FPS when completely untouched, and drops to 1 FPS while the tab is hidden.
+ * Returns a symmetric disposer restoring the previous predicate and detaching all DOM listeners.
+ */
+export function installAdaptiveIdleRenderThrottle(
+    options: AdaptiveIdleRenderThrottleOptions = {},
+): () => void {
+    if (typeof Laya === "undefined") return () => {};
+    const runtime = Laya as unknown as LayaAdaptiveRenderRuntime;
+    const renderCtor = runtime.Render;
+    if (!renderCtor) return () => {};
+
+    const activeWindowMs = Math.max(200, options.activeWindowMs ?? 2000);
+    const dirtyTailMs = Math.max(0, options.dirtyTailMs ?? 250);
+    const idleIntervalMs = Math.max(33, options.idleIntervalMs ?? 150);
+    const hiddenIntervalMs = Math.max(250, options.hiddenIntervalMs ?? 1000);
+
+    const nowMs = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+    let lastActivityAt = nowMs();
+    let dirtyTailUntil = 0;
+    let lastAllowedTimestamp = -Infinity;
+    let disposed = false;
+
+    const markActive = (): void => {
+        lastActivityAt = nowMs();
+    };
+
+    const hasStageDirtyWork = (): boolean => {
+        const stage = runtime.stage;
+        if (!stage) return false;
+        if (stage._struct?.pass?.repaint) return true;
+        if ((stage._graphicUpdateList?.size ?? 0) > 0) return true;
+        if ((stage._tranMatrixUpdateList?.size ?? 0) > 0) return true;
+        if ((stage._subpassUpdateList?.size ?? 0) > 0) return true;
+        const callLaterHandlers = runtime.Timer?.callLaters?._handlers;
+        if (Array.isArray(callLaterHandlers)) {
+            for (let index = 0; index < callLaterHandlers.length; index += 1) {
+                if (callLaterHandlers[index]?.method != null) return true;
+            }
+        }
+        return false;
+    };
+
+    const prevPredicate = renderCtor.predicate ?? null;
+    const adaptivePredicate = (timestamp: number): boolean => {
+        if (prevPredicate && !prevPredicate(timestamp)) return false;
+
+        const isHidden = typeof document !== "undefined" && document.hidden === true;
+        if (isHidden) {
+            if (timestamp < lastAllowedTimestamp || timestamp - lastAllowedTimestamp >= hiddenIntervalMs) {
+                lastAllowedTimestamp = timestamp;
+                return true;
+            }
+            return false;
+        }
+
+        const lastInputAt = Math.max(
+            lastActivityAt,
+            Number(runtime.InputManager?.lastMouseTime || 0),
+        );
+        if (timestamp - lastInputAt < activeWindowMs) {
+            lastAllowedTimestamp = timestamp;
+            return true;
+        }
+
+        if (hasStageDirtyWork()) {
+            dirtyTailUntil = Math.max(dirtyTailUntil, timestamp + dirtyTailMs);
+            lastAllowedTimestamp = timestamp;
+            return true;
+        }
+
+        if (timestamp < dirtyTailUntil || options.isAnimationActive?.()) {
+            lastAllowedTimestamp = timestamp;
+            return true;
+        }
+
+        if (timestamp < lastAllowedTimestamp || timestamp - lastAllowedTimestamp >= idleIntervalMs) {
+            lastAllowedTimestamp = timestamp;
+            return true;
+        }
+
+        return false;
+    };
+
+    renderCtor.predicate = adaptivePredicate;
+
+    const listenerOptions: AddEventListenerOptions = { capture: true, passive: true };
+    if (typeof window !== "undefined") {
+        for (const eventName of IDLE_WAKE_WINDOW_EVENTS) {
+            window.addEventListener(eventName, markActive, listenerOptions);
+        }
+    }
+    if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", markActive, { passive: true });
+    }
+
+    return () => {
+        if (disposed) return;
+        disposed = true;
+        if (renderCtor.predicate === adaptivePredicate) {
+            renderCtor.predicate = prevPredicate;
+        }
+        if (typeof window !== "undefined") {
+            for (const eventName of IDLE_WAKE_WINDOW_EVENTS) {
+                window.removeEventListener(eventName, markActive, listenerOptions);
+            }
+        }
+        if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", markActive);
         }
     };
 }

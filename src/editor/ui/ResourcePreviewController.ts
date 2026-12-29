@@ -193,6 +193,10 @@ export class ResourcePreviewController {
         });
     }
 
+    hasActiveAnimation(): boolean {
+        return Boolean(this.movieClip || (this.spineSkeleton && this.spinePlaying));
+    }
+
     play(): boolean {
         if (this.spineSkeleton && this.spineHandle) {
             if (this.spineHandle.animations.length === 0) return true;

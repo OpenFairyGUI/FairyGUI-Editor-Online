@@ -12,6 +12,10 @@ export interface PublishedTestAdaptationSettings {
     devices: PublishedTestDevice[];
 }
 
+export interface PublishedTestCommonSettings {
+    tipsRes: string;
+}
+
 export interface PublishedTestViewportState {
     adaptation: boolean;
     deviceName: string;
@@ -73,6 +77,42 @@ export function readPublishedTestAdaptationSettings(project: unknown): Published
             : "MatchWidthOrHeight",
         devices: [...customDevices, ...DEFAULT_DEVICES.filter((device) => !names.has(device.name))],
     };
+}
+
+export function readPublishedTestCommonSettings(project: unknown): PublishedTestCommonSettings {
+    const common = record(record(record(project).settings).common);
+    return {
+        tipsRes: typeof common.tipsRes === "string" ? common.tipsRes.trim() : "",
+    };
+}
+
+export function resolveFairyResourceUrlPackageName(project: unknown, url: string): string | null {
+    const trimmed = url.trim();
+    if (!trimmed.startsWith("ui://")) return null;
+    const body = trimmed.slice(5);
+    if (!body) return null;
+    const rawPackages = Array.isArray(record(project).packages)
+        ? record(project).packages as unknown[]
+        : [];
+    const packages = rawPackages.map((item) => {
+        const entry = record(item);
+        return {
+            id: typeof entry.id === "string" ? entry.id : "",
+            name: typeof entry.name === "string" ? entry.name : "",
+        };
+    }).filter((entry) => Boolean(entry.name));
+
+    const slashIndex = body.indexOf("/");
+    if (slashIndex !== -1) {
+        const packageName = body.slice(0, slashIndex).trim();
+        if (!packageName) return null;
+        return packages.find((entry) => entry.name === packageName)?.name ?? packageName;
+    }
+    if (body.length > 8) {
+        const packageId = body.slice(0, 8);
+        return packages.find((entry) => entry.id === packageId)?.name ?? null;
+    }
+    return null;
 }
 
 export function resolvePublishedTestViewport(

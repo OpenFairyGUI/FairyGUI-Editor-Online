@@ -163,6 +163,13 @@ export class ControllerTimelineAuthoringController {
     getSelectedTimelineItemIndex(): number { return this.timelinePanel.getSelectedItemIndex(); }
     setSelectedTimelineItemIndex(index: number): void { this.timelinePanel.setSelectedItemIndex(index); }
     setKeyboardActive(active: boolean): void { this.timelinePanel.setKeyboardActive(active); }
+    getPreviewControllerIndex(controllerName: string): number | undefined {
+        const selector = this.getSelectedComponentSelector();
+        const previewKey = selector
+            ? `${selector.packageId}/${selector.componentResourceId}:${controllerName}`
+            : controllerName;
+        return this.previewControllerPages.get(previewKey);
+    }
     toggleTimelinePlayback(): boolean {
         return this.timelinePanel.togglePlay();
     }
@@ -222,6 +229,9 @@ export class ControllerTimelineAuthoringController {
             this.setStatus(`已在帧 ${frame} 录制关键帧。`);
         }
         return ok;
+    }
+    isPlaying(): boolean {
+        return this.timelinePanel.isPlaying();
     }
     stopPlaybackAndClearOverrides(): void {
         this.timelinePanel.setRecording(false);

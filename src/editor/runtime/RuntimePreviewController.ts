@@ -698,6 +698,12 @@ export class RuntimePreviewController {
         this.runtimePackageLoader.reset();
     }
 
+    async ensurePublishedPackageLoaded(projectId: string, packageName: string): Promise<boolean> {
+        if (this.disposed || !projectId || !packageName) return false;
+        const result = await this.runtimePackageLoader.ensureLoaded(projectId, packageName);
+        return result.ok && !this.disposed;
+    }
+
     async createLibraryComponentPreview(
         projectId: string,
         packageName: string,
@@ -1120,6 +1126,34 @@ export class RuntimePreviewController {
         this.cancelCanvasInteraction(true);
         this.updateSelectionFrame();
         return true;
+    }
+
+    hasActiveAnimation(): boolean {
+        if (this.hasActivePointerInteraction()) return true;
+        const root = this.previewRoot;
+        if (!root) return false;
+        const transitions = (root as unknown as {
+            _transitions?: Array<{ playing?: boolean }>;
+        })._transitions;
+        if (Array.isArray(transitions)) {
+            for (let index = 0; index < transitions.length; index += 1) {
+                if (transitions[index]?.playing) return true;
+            }
+        }
+        for (const object of this.previewObjects.values()) {
+            if (!object.visible || object.isDisposed) continue;
+            if (object instanceof fgui.GMovieClip && object.playing) return true;
+            if (typeof fgui.GLoader3D === "function" && object instanceof fgui.GLoader3D && object.playing && Boolean(object.url)) {
+                return true;
+            }
+            if (object instanceof fgui.GLoader && object.playing) {
+                const content = (object as unknown as {
+                    content?: { frameCount?: number } | null;
+                }).content;
+                if ((content?.frameCount ?? 0) > 0) return true;
+            }
+        }
+        return false;
     }
 
     playFirstTransition(): { ok: boolean; transitionName?: string } {
