@@ -24,6 +24,12 @@ import {
 } from "./dialogs/BrowserWorkspaceDialog";
 import { readBrowserWorkspaceQuarantine } from "./runtime/BrowserWorkspaceRegistry";
 import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+} from "./runtime/EditorCursorManager";
+import {
     readWindowUrlLaunchAssetRequest,
     resolveDeepLinkTarget,
 } from "./runtime/UrlLaunchParams";
@@ -194,6 +200,7 @@ export class EditorShell {
         savedPrimaryNodeId: string;
         pickedNodeId: string;
     } | null = null;
+    private pointerInsideHierarchy = false;
     private readonly libraryDock: fgui.GComponent;
     private readonly hierarchyDock: fgui.GComponent;
     private readonly favoritesView: fgui.GComponent;
@@ -748,6 +755,7 @@ export class EditorShell {
         this.unbindTimeline();
         this.unbindAuthoringDialogs();
         this.unbindActions();
+        clearEditorCursorOwner("object-pick-hierarchy");
         setEditorResourceUrlResolver(null);
         disposePopupMenu(this.actionMenu);
         this.actionMenu = null;
@@ -1414,6 +1422,7 @@ export class EditorShell {
         };
         this.runtimePreview.setObjectPickMode(true);
         this.projectExplorer.setObjectPickActive(true);
+        this.syncObjectPickHierarchyCursor();
         this.runtimePreview.selectNodes(pickedNodeId ? [pickedNodeId] : [], pickedNodeId);
         if (!this.desktopLayout.inspectorDockVisible) {
             this.desktopLayout.inspectorDockVisible = true;
@@ -1476,6 +1485,7 @@ export class EditorShell {
         this.objectPickSession = null;
         this.runtimePreview.setObjectPickMode(false);
         this.projectExplorer.setObjectPickActive(false);
+        this.syncObjectPickHierarchyCursor();
         this.setDebugAttribute("data-fairy-editor-object-picker", `confirmed:${pickedNodeId}`);
         if (!this.disposed && this.selectedPackageId === session.packageId && this.selectedComponentId === session.componentId) {
             this.setDisplayNodeSelection(session.savedNodeIds, session.savedPrimaryNodeId);
@@ -1490,6 +1500,7 @@ export class EditorShell {
         this.objectPickSession = null;
         this.runtimePreview.setObjectPickMode(false);
         this.projectExplorer.setObjectPickActive(false);
+        this.syncObjectPickHierarchyCursor();
         this.setDebugAttribute("data-fairy-editor-object-picker", "idle");
         if (
             restoreViews
@@ -2116,6 +2127,8 @@ export class EditorShell {
         this.listenEvent(this.panels.library.getChild("treeView"), Laya.Event.RIGHT_MOUSE_DOWN, this.onLibraryBackgroundRightClick);
         this.listenClick(this.testView.getChild("contentScaler"), this.openProjectSettingsDialog, ["adaptation"]);
         this.listenEvent(this.panels.hierarchy.getChild("list"), fgui.Events.CLICK_ITEM, this.onHierarchyItemClick);
+        this.listenEvent(this.panels.hierarchy, Laya.Event.ROLL_OVER, this.onHierarchyRollOver);
+        this.listenEvent(this.panels.hierarchy, Laya.Event.ROLL_OUT, this.onHierarchyRollOut);
         this.bindStartSceneLinks();
     }
 
@@ -2170,10 +2183,29 @@ export class EditorShell {
     private readonly onBrowserWindowBlur = (): void => {
         if (this.disposed) return;
         this.spacePanShortcutHeld = false;
-        this.runtimePreview.setPanShortcutActive(this.desktopPanToolEnabled);
+        this.runtimePreview.setPanShortcutActive(false);
+        this.runtimePreview.setPanToolActive(this.desktopPanToolEnabled);
         this.publishedTest.setPanShortcutActive(false);
         this.panels.document.getController("editType").selectedIndex = this.desktopPanToolEnabled ? 1 : 0;
     };
+
+    private onHierarchyRollOver(): void {
+        this.pointerInsideHierarchy = true;
+        this.syncObjectPickHierarchyCursor();
+    }
+
+    private onHierarchyRollOut(): void {
+        this.pointerInsideHierarchy = false;
+        this.syncObjectPickHierarchyCursor();
+    }
+
+    private syncObjectPickHierarchyCursor(): void {
+        if (this.objectPickSession && this.pointerInsideHierarchy) {
+            setEditorCursor("tool", "object-pick-hierarchy", EDITOR_CURSORS.crosshair);
+        } else {
+            clearEditorCursor("tool", "object-pick-hierarchy");
+        }
+    }
 
     private onStageResize(): void {
         if (typeof fgui.GRoot?.inst?.setSize === "function" && Laya.stage.width > 0 && Laya.stage.height > 0) {
@@ -2538,7 +2570,8 @@ export class EditorShell {
     private onStageKeyUp(event: Laya.Event): void {
         if (event.key === " " || event.key === "Space") {
             this.spacePanShortcutHeld = false;
-            this.runtimePreview.setPanShortcutActive(this.desktopPanToolEnabled);
+            this.runtimePreview.setPanShortcutActive(false);
+            this.runtimePreview.setPanToolActive(this.desktopPanToolEnabled);
             this.publishedTest.setPanShortcutActive(false);
             this.panels.document.getController("editType").selectedIndex = this.desktopPanToolEnabled ? 1 : 0;
         }
@@ -2550,7 +2583,8 @@ export class EditorShell {
         this.runtimePreview.setCreationMode(false);
         this.desktopPanToolEnabled = enabled;
         this.spacePanShortcutHeld = false;
-        this.runtimePreview.setPanShortcutActive(enabled);
+        this.runtimePreview.setPanShortcutActive(false);
+        this.runtimePreview.setPanToolActive(enabled);
         this.setDebugAttribute("data-fairy-editor-canvas-tool", enabled ? "pan" : "select");
         this.setTransientStatus(enabled ? "已切换到画布平移工具。" : "已切换到画布选择工具。");
     }
@@ -2561,6 +2595,7 @@ export class EditorShell {
         this.desktopPanToolEnabled = false;
         this.spacePanShortcutHeld = false;
         this.runtimePreview.setPanShortcutActive(false);
+        this.runtimePreview.setPanToolActive(false);
         this.runtimePreview.setCreationMode(!!kind);
         this.panels.document.getController("editType").selectedIndex = 0;
         this.setDebugAttribute("data-fairy-editor-canvas-tool", kind ? `create-${kind}` : "select");

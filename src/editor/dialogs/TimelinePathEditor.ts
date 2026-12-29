@@ -9,6 +9,14 @@ import {
     bindModalDialogLifecycle,
     prepareFixedConfirmDialog,
 } from "../ui/EditorFormControls";
+import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+} from "../runtime/EditorCursorManager";
+
+const PATH_EDITOR_CURSOR_OWNER = "timeline-path-editor";
 
 interface TimelinePathEditorOptions {
     mode: "path" | "ease";
@@ -347,6 +355,7 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
 
     const stopDrag = (): void => {
         dragHandle = null;
+        clearEditorCursor("drag", PATH_EDITOR_CURSOR_OWNER);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, dialog, onStageMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, dialog, stopDrag);
     };
@@ -415,8 +424,21 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
         refreshPointCombo();
         loadSelectedPoint();
         dragHandle = match;
+        setEditorCursor("drag", PATH_EDITOR_CURSOR_OWNER, EDITOR_CURSORS.grabbing);
         Laya.stage.on(Laya.Event.MOUSE_MOVE, dialog, onStageMouseMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, dialog, stopDrag);
+    };
+    const onPlotMouseMove = (): void => {
+        if (dragHandle) return;
+        const local = plotHost.globalToLocal(Laya.stage.mouseX, Laya.stage.mouseY);
+        if (findHandle(local)) {
+            setEditorCursor("hover", PATH_EDITOR_CURSOR_OWNER, EDITOR_CURSORS.grab);
+        } else {
+            clearEditorCursor("hover", PATH_EDITOR_CURSOR_OWNER);
+        }
+    };
+    const onPlotRollOut = (): void => {
+        clearEditorCursor("hover", PATH_EDITOR_CURSOR_OWNER);
     };
 
     pointCombo.on(fgui.Events.STATE_CHANGED, dialog, () => {
@@ -432,6 +454,8 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
         });
     }
     plotHost.on(Laya.Event.MOUSE_DOWN, dialog, onPlotMouseDown);
+    plotHost.on(Laya.Event.MOUSE_MOVE, dialog, onPlotMouseMove);
+    plotHost.on(Laya.Event.ROLL_OUT, dialog, onPlotRollOut);
     addPointButton.onClick(dialog, () => {
         const insertIndex = options.mode === "ease"
             ? Math.min(points.length - 1, selectedIndex + 1)
@@ -495,6 +519,7 @@ export function showTimelinePathEditor(options: TimelinePathEditorOptions): fgui
         eventOwner: dialog,
         onDispose: () => {
             stopDrag();
+            clearEditorCursorOwner(PATH_EDITOR_CURSOR_OWNER);
             options.onDispose?.();
         },
     });

@@ -37,6 +37,14 @@ import {
 } from "./FairyGuiColor";
 import { setDisplayObjectPixelSnap } from "./DisplayQuality";
 import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    resolveResizeHandleCursor,
+    setEditorCursor,
+    type EditorCursorSpec,
+} from "./EditorCursorManager";
+import {
     collectGroupDescendantIds,
     getTopLevelSelectedNodeIds,
     isGroupSolverNode,
@@ -299,6 +307,10 @@ const RESIZE_HANDLE_SPECS: Array<{
 const PREVIEW_PADDING = 24;
 const WORKSPACE_BACKGROUND_COLOR: string = "#666666";
 const WORKSPACE_CANVAS_COLOR: string = "#999999";
+const CANVAS_DRAG_CURSOR_OWNER = "canvas-drag";
+const CANVAS_PAN_SHORTCUT_CURSOR_OWNER = "canvas-pan-shortcut";
+const CANVAS_HANDLE_CURSOR_OWNER = "canvas-handle";
+const CANVAS_TOOL_CURSOR_OWNER = "canvas-tool";
 
 export interface RuntimePreviewCanvasSettings {
     backgroundColor: string;
@@ -341,6 +353,8 @@ export class RuntimePreviewController {
     private readonly graphPointHandles: fgui.GGraph[] = [];
     private inlineTextSession: RuntimePreviewInlineTextSession | null = null;
     private activeResizeCursor = "";
+    private hoveredHandleKey = "";
+    private hoveredHandleCursor: EditorCursorSpec | null = null;
     private lastEmptyClickAt = 0;
     private lastEmptyClickStagePointer: DesktopCanvasPoint | null = null;
     private previewRoot: fgui.GComponent | null = null;
@@ -387,6 +401,8 @@ export class RuntimePreviewController {
         gridBrightness: 30,
     };
     private panShortcutActive = false;
+    private panToolActive = false;
+    private pointerInsideViewport = false;
     private zoom = 1;
     private panX = 0;
     private panY = 0;
@@ -493,8 +509,8 @@ export class RuntimePreviewController {
             handle.setSize(8, 8);
             handle.drawRect(1, "#d8efff", "#3f9ee8");
             handle.on(Laya.Event.MOUSE_DOWN, this, this.onResizeHandleMouseDown, [spec.handle]);
-            handle.on(Laya.Event.MOUSE_OVER, this, this.onResizeHandleMouseOver, [spec.cursor]);
-            handle.on(Laya.Event.MOUSE_OUT, this, this.onResizeHandleMouseOut);
+            handle.on(Laya.Event.MOUSE_OVER, this, this.onResizeHandleMouseOver, [spec.handle, spec.cursor]);
+            handle.on(Laya.Event.MOUSE_OUT, this, this.onResizeHandleMouseOut, [spec.handle]);
             this.owner.addChild(handle);
             this.resizeHandles.set(spec.handle, handle);
         }
@@ -507,6 +523,8 @@ export class RuntimePreviewController {
         this.rotateHandle.setSize(10, 10);
         this.rotateHandle.drawRect(1, "#d8efff", "#ef9f3f");
         this.rotateHandle.on(Laya.Event.MOUSE_DOWN, this, this.onRotateHandleMouseDown);
+        this.rotateHandle.on(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver, ["rotate", EDITOR_CURSORS.rotateReady]);
+        this.rotateHandle.on(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut, ["rotate"]);
         this.owner.addChild(this.rotateHandle);
 
         this.pivotHandle = new fgui.GGraph();
@@ -516,6 +534,8 @@ export class RuntimePreviewController {
         this.pivotHandle.setSize(10, 10);
         this.pivotHandle.drawRect(1, "#ffffff", "#d45cff");
         this.pivotHandle.on(Laya.Event.MOUSE_DOWN, this, this.onPivotHandleMouseDown);
+        this.pivotHandle.on(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver, ["pivot", EDITOR_CURSORS.move]);
+        this.pivotHandle.on(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut, ["pivot"]);
         this.owner.addChild(this.pivotHandle);
 
         this.snapVerticalGuide = new fgui.GGraph();
@@ -539,9 +559,13 @@ export class RuntimePreviewController {
             this.editingVerticesBar.name = EDITING_VERTICES_BAR_NAME;
             this.editingVerticesBar.visible = false;
             this.editingVerticesBar.onClick(this, this.onEditingVerticesBarClick);
+            this.editingVerticesBar.on(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver, ["verticesBar", EDITOR_CURSORS.pointer]);
+            this.editingVerticesBar.on(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut, ["verticesBar"]);
             this.owner.addChild(this.editingVerticesBar);
         }
 
+        this.owner.on(Laya.Event.ROLL_OVER, this, this.onViewportRollOver);
+        this.owner.on(Laya.Event.ROLL_OUT, this, this.onViewportRollOut);
         Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
         Laya.stage.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onStageRightMouseDown);
         Laya.stage.on(Laya.Event.MOUSE_WHEEL, this, this.onStageMouseWheel);
@@ -554,9 +578,14 @@ export class RuntimePreviewController {
         this.alignmentGuideCache = null;
         this.refreshRevision += 1;
         this.panShortcutActive = false;
+        this.panToolActive = false;
+        this.pointerInsideViewport = false;
+        this.hoveredHandleKey = "";
+        this.hoveredHandleCursor = null;
         this.setResizeCursor("");
         this.cancelInlineTextEdit();
         this.clearPreview();
+        this.clearAllCanvasCursors();
         this.restoreOwnerScrollPaneContentSize?.();
         this.restoreOwnerScrollPaneContentSize = null;
         this.previewGearOverrides = null;
@@ -565,6 +594,8 @@ export class RuntimePreviewController {
         this.previewTransitionOverrides = null;
         this.previewTransitionOverridesComponentId = "";
         this.runtimePackageLoader.reset();
+        this.owner.off(Laya.Event.ROLL_OVER, this, this.onViewportRollOver);
+        this.owner.off(Laya.Event.ROLL_OUT, this, this.onViewportRollOut);
         Laya.stage.off(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
         Laya.stage.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onStageRightMouseDown);
         Laya.stage.off(Laya.Event.MOUSE_WHEEL, this, this.onStageMouseWheel);
@@ -584,21 +615,29 @@ export class RuntimePreviewController {
         }
         this.resizeHandles.clear();
         this.rotateHandle.off(Laya.Event.MOUSE_DOWN, this, this.onRotateHandleMouseDown);
+        this.rotateHandle.off(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver);
+        this.rotateHandle.off(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut);
         if (this.rotateHandle.parent) {
             this.owner.removeChild(this.rotateHandle, true);
         }
         this.pivotHandle.off(Laya.Event.MOUSE_DOWN, this, this.onPivotHandleMouseDown);
+        this.pivotHandle.off(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver);
+        this.pivotHandle.off(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut);
         if (this.pivotHandle.parent) {
             this.owner.removeChild(this.pivotHandle, true);
         }
         for (const handle of this.graphPointHandles) {
             handle.off(Laya.Event.MOUSE_DOWN, this, this.onGraphPointHandleMouseDown);
             handle.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onGraphPointHandleRightMouseDown);
+            handle.off(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver);
+            handle.off(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut);
             if (handle.parent) this.owner.removeChild(handle, true);
         }
         this.graphPointHandles.length = 0;
         if (this.editingVerticesBar) {
             this.editingVerticesBar.offClick(this, this.onEditingVerticesBarClick);
+            this.editingVerticesBar.off(Laya.Event.ROLL_OVER, this, this.onHandleMouseOver);
+            this.editingVerticesBar.off(Laya.Event.ROLL_OUT, this, this.onHandleMouseOut);
             if (this.editingVerticesBar.parent) {
                 this.owner.removeChild(this.editingVerticesBar, true);
             }
@@ -627,7 +666,9 @@ export class RuntimePreviewController {
             this.cancelInlineTextEdit();
             this.setGraphPointEditing(false);
         }
+        this.pointerInsideViewport = this.isPointerInsideViewport();
         this.updateSelectionFrame();
+        this.syncCanvasCursor();
     }
 
     isObjectPickMode(): boolean {
@@ -1038,8 +1079,16 @@ export class RuntimePreviewController {
         this.syncCanvasCursor();
     }
 
+    setPanToolActive(active: boolean): void {
+        this.panToolActive = active;
+        this.pointerInsideViewport = this.isPointerInsideViewport();
+        this.syncCanvasCursor();
+    }
+
     setCreationMode(active: boolean): void {
         this.creationMode = active;
+        this.pointerInsideViewport = this.isPointerInsideViewport();
+        this.syncCanvasCursor();
     }
 
     adjustZoom(factor: number): number {
@@ -1894,6 +1943,8 @@ export class RuntimePreviewController {
     }
 
     private clearPreview(): void {
+        this.hoveredHandleKey = "";
+        this.hoveredHandleCursor = null;
         this.setResizeCursor("");
         this.cancelInlineTextEdit();
         this.cancelCanvasInteraction(false);
@@ -1976,7 +2027,7 @@ export class RuntimePreviewController {
     private onPreviewObjectMouseDown(event: Laya.Event): void {
         const root = this.previewRoot;
         const component = this.projectedComponent;
-        if (!root || !component || event.button !== 0 || this.panShortcutActive) return;
+        if (!root || !component || event.button !== 0 || this.isPanModeActive()) return;
 
         const node = this.findPreviewNodeAt(component, event.stageX, event.stageY);
         root.requestFocus();
@@ -2142,7 +2193,7 @@ export class RuntimePreviewController {
             && point.y >= 0
             && point.x <= this.viewport.width
             && point.y <= this.viewport.height;
-        const panTrigger = (event.button === 0 && this.panShortcutActive) || event.button === 1;
+        const panTrigger = (event.button === 0 && this.isPanModeActive()) || event.button === 1;
         if (panTrigger && this.canvasFocused && this.previewRoot) {
             this.beginCanvasPan(event);
             return;
@@ -2243,6 +2294,7 @@ export class RuntimePreviewController {
     }
 
     private onResizeHandleMouseDown(handle: DesktopCanvasResizeHandle, event: Laya.Event): void {
+        if (this.isPanModeActive()) return;
         const root = this.previewRoot;
         const component = this.projectedComponent;
         const selectedIds = [...this.selectedNodeIds];
@@ -2336,9 +2388,11 @@ export class RuntimePreviewController {
             moved: false,
         };
         this.bindCanvasInteractionEvents();
+        this.syncCanvasCursor();
     }
 
     private onRotateHandleMouseDown(event: Laya.Event): void {
+        if (this.isPanModeActive()) return;
         const root = this.previewRoot;
         const component = this.projectedComponent;
         const selectedIds = [...this.selectedNodeIds];
@@ -2433,9 +2487,11 @@ export class RuntimePreviewController {
             moved: false,
         };
         this.bindCanvasInteractionEvents();
+        this.syncCanvasCursor();
     }
 
     private onPivotHandleMouseDown(event: Laya.Event): void {
+        if (this.isPanModeActive()) return;
         const root = this.previewRoot;
         const component = this.projectedComponent;
         const nodeId = this.selectedNodeId;
@@ -2483,9 +2539,11 @@ export class RuntimePreviewController {
             moved: false,
         };
         this.bindCanvasInteractionEvents();
+        this.syncCanvasCursor();
     }
 
     private onGraphPointHandleMouseDown(pointIndex: number, event: Laya.Event): void {
+        if (this.isPanModeActive()) return;
         const root = this.previewRoot;
         const nodeId = this.selectedNodeId;
         const node = this.projectedComponent?.children.find((child) => child.id === nodeId);
@@ -2531,6 +2589,7 @@ export class RuntimePreviewController {
             moved: false,
         };
         this.bindCanvasInteractionEvents();
+        this.syncCanvasCursor();
     }
 
     private onPreviewObjectMouseMove(event: Laya.Event): void {
@@ -2853,6 +2912,7 @@ export class RuntimePreviewController {
                 this.lastClickNodeId = "";
                 this.lastClickAt = 0;
                 this.lastClickStagePointer = null;
+                this.syncCanvasCursor();
             }
 
             const localPointer = root.globalToLocal(event.stageX, event.stageY);
@@ -2917,6 +2977,7 @@ export class RuntimePreviewController {
                 marquee.currentStagePointer,
             );
             if (!marquee.moved) return;
+            this.syncCanvasCursor();
         }
         this.updateMarqueeFrame(marquee);
     }
@@ -2938,6 +2999,7 @@ export class RuntimePreviewController {
         if (graphPoint && event.touchId === graphPoint.touchId) {
             this.graphPointState = null;
             this.unbindCanvasInteractionEvents();
+            this.syncCanvasCursor();
             if (!graphPoint.moved) return;
 
             void this.commitGraphPoints(graphPoint);
@@ -2948,6 +3010,7 @@ export class RuntimePreviewController {
         if (pivot && event.touchId === pivot.touchId) {
             this.pivotState = null;
             this.unbindCanvasInteractionEvents();
+            this.syncCanvasCursor();
             if (!pivot.moved) return;
 
             void this.commitNodePivot(pivot);
@@ -2958,6 +3021,7 @@ export class RuntimePreviewController {
         if (rotate && event.touchId === rotate.touchId) {
             this.rotateState = null;
             this.unbindCanvasInteractionEvents();
+            this.syncCanvasCursor();
             if (!rotate.moved) return;
 
             void this.commitNodeRotation(rotate);
@@ -2971,6 +3035,7 @@ export class RuntimePreviewController {
             this.setResizeCursor("");
             this.unbindCanvasInteractionEvents();
             this.hideSnapGuides();
+            this.syncCanvasCursor();
             if (!resize.moved) return;
 
             void this.commitNodeResize(resize);
@@ -2983,6 +3048,7 @@ export class RuntimePreviewController {
             this.alignmentGuideCache = null;
             this.unbindCanvasInteractionEvents();
             this.hideSnapGuides();
+            this.syncCanvasCursor();
             if (!state.moved) return;
 
             void this.commitNodeDrag(state);
@@ -2995,6 +3061,7 @@ export class RuntimePreviewController {
         this.unbindCanvasInteractionEvents();
         this.marqueeFrame.visible = false;
         this.hideSnapGuides();
+        this.syncCanvasCursor();
         this.commitMarqueeSelection(marquee);
     }
 
@@ -3118,6 +3185,7 @@ export class RuntimePreviewController {
         this.cancelPendingInteractionFrame();
         this.alignmentGuideCache = null;
         this.setResizeCursor("");
+        this.syncCanvasCursor();
         this.marqueeFrame.visible = false;
         this.hideSnapGuides();
         this.unbindCanvasInteractionEvents();
@@ -3438,6 +3506,7 @@ export class RuntimePreviewController {
             this.hideResizeHandles();
             this.rotateHandle.visible = false;
             this.pivotHandle.visible = false;
+            this.clearHoveredHandleIfMatches("rotate", "pivot");
             this.hideGraphPointHandles();
             this.hideSnapGuides();
             return;
@@ -3462,6 +3531,8 @@ export class RuntimePreviewController {
                 Math.round(localRect.x + localRect.width / 2 - this.rotateHandle.width / 2),
                 Math.round(localRect.y - 24),
             );
+        } else {
+            this.clearHoveredHandleIfMatches("rotate");
         }
         const pivotNode = objects.length === 1
             ? this.projectedComponent?.children.find((node) => node.id === this.selectedNodeId)
@@ -3470,6 +3541,9 @@ export class RuntimePreviewController {
             && !lockedSelection
             && !!pivotNode
             && this.supportsPivot(pivotNode);
+        if (!this.pivotHandle.visible) {
+            this.clearHoveredHandleIfMatches("pivot");
+        }
         if (this.pivotHandle.visible && pivotNode) {
             const activeObject = objects[0];
             const target = this.pivotState?.nodeId === pivotNode.id
@@ -3578,6 +3652,18 @@ export class RuntimePreviewController {
                 this.onGraphPointHandleRightMouseDown,
                 [pointIndex],
             );
+            handle.on(
+                Laya.Event.ROLL_OVER,
+                this,
+                this.onHandleMouseOver,
+                [`graphPoint:${pointIndex}`, EDITOR_CURSORS.move],
+            );
+            handle.on(
+                Laya.Event.ROLL_OUT,
+                this,
+                this.onHandleMouseOut,
+                [`graphPoint:${pointIndex}`],
+            );
             this.owner.addChild(handle);
             this.graphPointHandles.push(handle);
         }
@@ -3610,10 +3696,24 @@ export class RuntimePreviewController {
     private hideGraphPointHandles(): void {
         for (const handle of this.graphPointHandles) handle.visible = false;
         if (this.editingVerticesBar) this.editingVerticesBar.visible = false;
+        if (this.hoveredHandleKey.startsWith("graphPoint:") || this.hoveredHandleKey === "verticesBar") {
+            this.hoveredHandleKey = "";
+            this.hoveredHandleCursor = null;
+            this.syncCanvasCursor();
+        }
     }
 
     private hideResizeHandles(): void {
         for (const handle of this.resizeHandles.values()) handle.visible = false;
+        if (this.hoveredHandleKey.startsWith("resize:")) {
+            this.hoveredHandleKey = "";
+            this.hoveredHandleCursor = null;
+            this.syncCanvasCursor();
+        }
+    }
+
+    private isPanModeActive(): boolean {
+        return this.panShortcutActive || this.panToolActive;
     }
 
     private hasActivePointerInteraction(): boolean {
@@ -3628,28 +3728,118 @@ export class RuntimePreviewController {
         );
     }
 
-    private onResizeHandleMouseOver(cursor: string): void {
-        if (!this.hasActivePointerInteraction()) this.setResizeCursor(cursor);
+    private onViewportRollOver(): void {
+        this.pointerInsideViewport = true;
+        this.syncCanvasCursor();
     }
 
-    private onResizeHandleMouseOut(): void {
-        if (!this.hasActivePointerInteraction()) this.setResizeCursor("");
+    private onViewportRollOut(): void {
+        this.pointerInsideViewport = false;
+        this.syncCanvasCursor();
+    }
+
+    private onResizeHandleMouseOver(handle: DesktopCanvasResizeHandle, cursor: string): void {
+        const spec = resolveResizeHandleCursor(cursor);
+        if (!spec) return;
+        this.onHandleMouseOver(`resize:${handle}`, spec);
+    }
+
+    private onResizeHandleMouseOut(handle: DesktopCanvasResizeHandle): void {
+        this.onHandleMouseOut(`resize:${handle}`);
+    }
+
+    private onHandleMouseOver(key: string, spec: EditorCursorSpec): void {
+        this.hoveredHandleKey = key;
+        this.hoveredHandleCursor = spec;
+        if (!this.hasActivePointerInteraction()) {
+            this.syncCanvasCursor();
+        }
+    }
+
+    private onHandleMouseOut(key: string): void {
+        if (this.hoveredHandleKey !== key) return;
+        this.hoveredHandleKey = "";
+        this.hoveredHandleCursor = null;
+        if (!this.hasActivePointerInteraction()) {
+            this.syncCanvasCursor();
+        }
+    }
+
+    private clearHoveredHandleIfMatches(...keys: string[]): void {
+        if (!this.hoveredHandleKey || !keys.includes(this.hoveredHandleKey)) return;
+        this.hoveredHandleKey = "";
+        this.hoveredHandleCursor = null;
+        this.syncCanvasCursor();
     }
 
     private setResizeCursor(cursor: string): void {
-        if (this.activeResizeCursor === cursor && !this.panState && !this.panShortcutActive) return;
         this.activeResizeCursor = cursor;
         this.syncCanvasCursor();
     }
 
+    private clearAllCanvasCursors(): void {
+        clearEditorCursorOwner(CANVAS_DRAG_CURSOR_OWNER);
+        clearEditorCursorOwner(CANVAS_PAN_SHORTCUT_CURSOR_OWNER);
+        clearEditorCursorOwner(CANVAS_HANDLE_CURSOR_OWNER);
+        clearEditorCursorOwner(CANVAS_TOOL_CURSOR_OWNER);
+    }
+
     private syncCanvasCursor(): void {
-        if (typeof document === "undefined" || !document.body) return;
-        const effective = this.panState
-            ? "grabbing"
-            : this.activeResizeCursor
-                || (this.panShortcutActive && this.isViewportVisible() ? "grab" : "");
-        if (document.body.style.cursor !== effective) {
-            document.body.style.cursor = effective;
+        if (this.disposed) {
+            this.clearAllCanvasCursors();
+            return;
+        }
+        const dragCursor = this.panState
+            ? EDITOR_CURSORS.panActive
+            : this.resizeState
+                ? resolveResizeHandleCursor(this.activeResizeCursor)
+                : this.rotateState
+                    ? EDITOR_CURSORS.rotateActive
+                    : this.pivotState
+                        ? EDITOR_CURSORS.move
+                        : this.graphPointState
+                            ? EDITOR_CURSORS.grabbing
+                            : this.dragState?.moved
+                                ? EDITOR_CURSORS.move
+                                : this.marqueeState?.moved
+                                    ? EDITOR_CURSORS.crosshair
+                                    : null;
+        if (dragCursor) {
+            setEditorCursor("drag", CANVAS_DRAG_CURSOR_OWNER, dragCursor);
+        } else {
+            clearEditorCursor("drag", CANVAS_DRAG_CURSOR_OWNER);
+        }
+
+        const viewportVisible = this.isViewportVisible();
+        if (this.panShortcutActive && viewportVisible) {
+            setEditorCursor("shortcut", CANVAS_PAN_SHORTCUT_CURSOR_OWNER, EDITOR_CURSORS.panReady);
+        } else {
+            clearEditorCursor("shortcut", CANVAS_PAN_SHORTCUT_CURSOR_OWNER);
+        }
+
+        if (
+            this.hoveredHandleCursor
+            && viewportVisible
+            && !this.isPanModeActive()
+            && !this.creationMode
+            && !this.objectPickMode
+        ) {
+            setEditorCursor("hover", CANVAS_HANDLE_CURSOR_OWNER, this.hoveredHandleCursor);
+        } else {
+            clearEditorCursor("hover", CANVAS_HANDLE_CURSOR_OWNER);
+        }
+
+        const toolCursor = viewportVisible && this.pointerInsideViewport
+            ? (this.panToolActive
+                ? EDITOR_CURSORS.panReady
+                : (this.objectPickMode || this.creationMode)
+                    ? EDITOR_CURSORS.crosshair
+                    : null)
+            : null;
+        if (toolCursor) {
+            setEditorCursor("tool", CANVAS_TOOL_CURSOR_OWNER, toolCursor);
+        } else {
+            clearEditorCursor("tool", CANVAS_TOOL_CURSOR_OWNER);
         }
     }
 

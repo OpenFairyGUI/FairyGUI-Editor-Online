@@ -6,6 +6,16 @@ import {
     groupTimelineTracks,
     type TimelineTrack,
 } from "../runtime/AuthoringTransitionPreview";
+import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+    type EditorCursorSpec,
+} from "../runtime/EditorCursorManager";
+
+const TIMELINE_DRAG_CURSOR_OWNER = "timeline-drag";
+const TIMELINE_HOVER_CURSOR_OWNER = "timeline-hover";
 
 const TIMELINE_ACTION_ICONS = {
     add: "ui://2pshu6oie4cx7iue7",
@@ -144,6 +154,8 @@ export class TimelinePanelController {
         if (numBar) {
             numBar.touchable = true;
             numBar.on(Laya.Event.MOUSE_DOWN, this, this.onRulerMouseDown);
+            numBar.on(Laya.Event.ROLL_OVER, this, this.onRulerRollOver);
+            numBar.on(Laya.Event.ROLL_OUT, this, this.onRulerRollOut);
         }
         const maxFrameSlider = this.view.getChild("maxFrame")?.asSlider;
         if (maxFrameSlider) {
@@ -199,6 +211,8 @@ export class TimelinePanelController {
         disposePopupMenu(this.trackMenu);
         this.trackMenu = null;
         this.clearDynamicRowOverlays();
+        clearEditorCursorOwner(TIMELINE_DRAG_CURSOR_OWNER);
+        clearEditorCursorOwner(TIMELINE_HOVER_CURSOR_OWNER);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTimelineDragMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTimelineDragMouseUp);
         const nameList = this.view.getChild("nameList").asList;
@@ -208,7 +222,11 @@ export class TimelinePanelController {
         timelineList.off(fgui.Events.SCROLL, this, this.onTimelineListScroll);
         nameList.off(fgui.Events.SCROLL, this, this.onTimelineNameScroll);
         const numBar = this.view.getChild("numBar");
-        if (numBar) numBar.off(Laya.Event.MOUSE_DOWN, this, this.onRulerMouseDown);
+        if (numBar) {
+            numBar.off(Laya.Event.MOUSE_DOWN, this, this.onRulerMouseDown);
+            numBar.off(Laya.Event.ROLL_OVER, this, this.onRulerRollOver);
+            numBar.off(Laya.Event.ROLL_OUT, this, this.onRulerRollOut);
+        }
         const maxFrameSlider = this.view.getChild("maxFrame")?.asSlider;
         if (maxFrameSlider) maxFrameSlider.off(fgui.Events.STATE_CHANGED, this, this.onMaxFrameSliderChanged);
         for (const [name, handler] of [
@@ -307,6 +325,7 @@ export class TimelinePanelController {
         const state = this.dragState;
         if (!state) return false;
         this.dragState = null;
+        this.setTimelineDragCursor(null);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTimelineDragMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTimelineDragMouseUp);
         if (restore) {
@@ -414,6 +433,10 @@ export class TimelinePanelController {
             this.renderTrackMarkers(row, track);
             row.off(Laya.Event.MOUSE_DOWN, this, this.onTimelineRowMouseDown);
             row.on(Laya.Event.MOUSE_DOWN, this, this.onTimelineRowMouseDown, [row]);
+            row.off(Laya.Event.MOUSE_MOVE, this, this.onTimelineRowMouseMove);
+            row.on(Laya.Event.MOUSE_MOVE, this, this.onTimelineRowMouseMove, [row]);
+            row.off(Laya.Event.ROLL_OUT, this, this.onTimelineRowRollOut);
+            row.on(Laya.Event.ROLL_OUT, this, this.onTimelineRowRollOut);
             row.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTrackRightClick);
             row.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onTrackRightClick, [row]);
             row.off(Laya.Event.DOUBLE_CLICK, this, this.onTrackDoubleClick);
@@ -736,6 +759,8 @@ export class TimelinePanelController {
                         event.stopPropagation();
                         this.select(entry);
                     });
+                    bar.on(Laya.Event.ROLL_OVER, this, this.onTimelineMarkerRollOver);
+                    bar.on(Laya.Event.ROLL_OUT, this, this.onTimelineMarkerRollOut);
                     row.addChild(bar);
                     this.dynamicRowOverlays.push(bar);
                 }
@@ -765,16 +790,72 @@ export class TimelinePanelController {
                     this.select(entry);
                 }
             });
+            dot.on(Laya.Event.ROLL_OVER, this, this.onTimelineMarkerRollOver);
+            dot.on(Laya.Event.ROLL_OUT, this, this.onTimelineMarkerRollOut);
             row.addChild(dot);
             this.dynamicRowOverlays.push(dot);
         }
     }
 
     private clearDynamicRowOverlays(): void {
+        this.setTimelineHoverCursor(null);
         for (const overlay of this.dynamicRowOverlays.splice(0)) {
             overlay.removeFromParent();
             overlay.dispose();
         }
+    }
+
+    private setTimelineHoverCursor(spec: EditorCursorSpec | null): void {
+        if (spec) setEditorCursor("hover", TIMELINE_HOVER_CURSOR_OWNER, spec);
+        else clearEditorCursor("hover", TIMELINE_HOVER_CURSOR_OWNER);
+    }
+
+    private setTimelineDragCursor(spec: EditorCursorSpec | null): void {
+        if (spec) setEditorCursor("drag", TIMELINE_DRAG_CURSOR_OWNER, spec);
+        else clearEditorCursor("drag", TIMELINE_DRAG_CURSOR_OWNER);
+    }
+
+    private onRulerRollOver(): void {
+        if (this.activeTransitionName) {
+            this.setTimelineHoverCursor(EDITOR_CURSORS.scrubHorizontal);
+        }
+    }
+
+    private onRulerRollOut(): void {
+        this.setTimelineHoverCursor(null);
+    }
+
+    private onTimelineMarkerRollOver(): void {
+        if (this.liveSession) {
+            this.setTimelineHoverCursor(EDITOR_CURSORS.grab);
+        }
+    }
+
+    private onTimelineMarkerRollOut(): void {
+        this.setTimelineHoverCursor(null);
+    }
+
+    private onTimelineRowMouseMove(row: fgui.GButton, event: Laya.Event): void {
+        if (!this.liveSession || this.dragState || this.scrubState) return;
+        const item = row.data as TimelineItemData | null;
+        const range = row.getChild("range");
+        if (!item || !range) {
+            this.setTimelineHoverCursor(null);
+            return;
+        }
+        const rangeStart = range.localToGlobal(0, 0).x;
+        const rangeEnd = range.localToGlobal(range.width, 0).x;
+        if (item.tween && Math.abs(event.stageX - rangeEnd) <= 10) {
+            this.setTimelineHoverCursor(EDITOR_CURSORS.scrubHorizontal);
+        } else if (event.stageX >= rangeStart - 4 && event.stageX <= rangeEnd + 10) {
+            this.setTimelineHoverCursor(EDITOR_CURSORS.grab);
+        } else {
+            this.setTimelineHoverCursor(null);
+        }
+    }
+
+    private onTimelineRowRollOut(): void {
+        this.setTimelineHoverCursor(null);
     }
 
     private updatePlayheadVisual(): void {
@@ -812,6 +893,7 @@ export class TimelinePanelController {
         event.stopPropagation();
         this.stopPlayback(false);
         this.scrubState = { touchId: event.touchId };
+        this.setTimelineDragCursor(EDITOR_CURSORS.scrubHorizontal);
         this.setCurrentFrame(this.resolveFrameFromStageX(event.stageX), true);
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onRulerMouseMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onRulerMouseUp);
@@ -859,6 +941,7 @@ export class TimelinePanelController {
         this.cancelPendingScrubFrame();
         if (!this.scrubState) return;
         this.scrubState = null;
+        this.setTimelineDragCursor(null);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onRulerMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onRulerMouseUp);
     }
@@ -1013,6 +1096,11 @@ export class TimelinePanelController {
             targetDuration: item.duration,
             moved: false,
         };
+        this.setTimelineDragCursor(
+            this.dragState.mode === "duration"
+                ? EDITOR_CURSORS.scrubHorizontal
+                : EDITOR_CURSORS.grabbing,
+        );
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onTimelineDragMouseMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onTimelineDragMouseUp);
     }
@@ -1045,6 +1133,7 @@ export class TimelinePanelController {
         const state = this.dragState;
         if (!state) return;
         this.dragState = null;
+        this.setTimelineDragCursor(null);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTimelineDragMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTimelineDragMouseUp);
         if (state.moved) this.callbacks.onTimingChange(state);

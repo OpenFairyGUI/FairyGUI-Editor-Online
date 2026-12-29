@@ -1,5 +1,14 @@
 import { DESKTOP_TIMELINE_HEIGHT } from "../EditorShellConfig";
 import { DEFAULT_BROWSER_WORKSPACE_ID } from "../runtime/BrowserWorkspaceRegistry";
+import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+    type EditorCursorSpec,
+} from "../runtime/EditorCursorManager";
+
+const DOCK_SPLITTER_CURSOR_OWNER = "desktop-dock-splitter";
 
 export const DESKTOP_PANEL_GAP = 4;
 
@@ -84,6 +93,7 @@ export class DesktopLayoutController {
 
     private readonly splitters: Record<"left" | "right" | "library" | "preview" | "bottom", fgui.GGraph>;
     private splitterDragState: DockSplitterDragState | null = null;
+    private hoveredSplitter: DockSplitterKind | null = null;
     private splitterRafId: number | null = null;
     private pendingSplitterPointer: { stageX: number; stageY: number } | null = null;
     private preferredLeftWidth: number | null = null;
@@ -105,14 +115,25 @@ export class DesktopLayoutController {
         if (sep) {
             sep.touchable = true;
             sep.on(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown, ["libraryColumn"]);
+            sep.on(Laya.Event.ROLL_OVER, this, this.onSplitterMouseOver, ["libraryColumn"]);
+            sep.on(Laya.Event.ROLL_OUT, this, this.onSplitterMouseOut, ["libraryColumn"]);
         }
     }
 
     dispose(): void {
         this.cancelSplitterDrag(false);
+        this.hoveredSplitter = null;
+        clearEditorCursorOwner(DOCK_SPLITTER_CURSOR_OWNER);
         const sep = this.options.panels.library.getChild("sep");
-        sep?.off(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown);
+        if (sep) {
+            sep.off(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown);
+            sep.off(Laya.Event.ROLL_OVER, this, this.onSplitterMouseOver);
+            sep.off(Laya.Event.ROLL_OUT, this, this.onSplitterMouseOut);
+        }
         for (const splitter of Object.values(this.splitters)) {
+            splitter.off(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown);
+            splitter.off(Laya.Event.ROLL_OVER, this, this.onSplitterMouseOver);
+            splitter.off(Laya.Event.ROLL_OUT, this, this.onSplitterMouseOut);
             splitter.removeFromParent();
             splitter.dispose();
         }
@@ -343,6 +364,7 @@ export class DesktopLayoutController {
             else this.preferredLibraryTreeRatio = state.startValue;
         }
         this.splitterDragState = null;
+        clearEditorCursor("drag", DOCK_SPLITTER_CURSOR_OWNER);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onSplitterMouseUp);
         if (restore) this.layout();
@@ -453,10 +475,30 @@ export class DesktopLayoutController {
     private createSplitter(name: string, kind: DockSplitterKind): fgui.GGraph {
         const splitter = new fgui.GGraph();
         splitter.name = name;
+        splitter.touchable = true;
         splitter.drawRect(0, "#000000", "#505050");
         splitter.on(Laya.Event.MOUSE_DOWN, this, this.onSplitterMouseDown, [kind]);
+        splitter.on(Laya.Event.ROLL_OVER, this, this.onSplitterMouseOver, [kind]);
+        splitter.on(Laya.Event.ROLL_OUT, this, this.onSplitterMouseOut, [kind]);
         this.options.mainView.addChild(splitter);
         return splitter;
+    }
+
+    private getSplitterCursor(kind: DockSplitterKind): EditorCursorSpec {
+        return kind === "left" || kind === "right" || kind === "libraryColumn"
+            ? EDITOR_CURSORS.splitHorizontal
+            : EDITOR_CURSORS.splitVertical;
+    }
+
+    private onSplitterMouseOver(kind: DockSplitterKind): void {
+        this.hoveredSplitter = kind;
+        setEditorCursor("hover", DOCK_SPLITTER_CURSOR_OWNER, this.getSplitterCursor(kind));
+    }
+
+    private onSplitterMouseOut(kind: DockSplitterKind): void {
+        if (this.hoveredSplitter !== kind) return;
+        this.hoveredSplitter = null;
+        clearEditorCursor("hover", DOCK_SPLITTER_CURSOR_OWNER);
     }
 
     private layoutPanelContents(): void {
@@ -475,6 +517,10 @@ export class DesktopLayoutController {
         const slider = library.getChild("iconSize");
         const twoColumn = library.getChild("btnTwoColumn").asButton.selected;
         list.visible = separator.visible = slider.visible = twoColumn;
+        if (!twoColumn && this.hoveredSplitter === "libraryColumn") {
+            this.hoveredSplitter = null;
+            clearEditorCursor("hover", DOCK_SPLITTER_CURSOR_OWNER);
+        }
         const maxTreeWidth = Math.max(96, library.width - 104);
         const treeWidth = twoColumn
             ? this.clamp(Math.round(library.width * this.preferredLibraryTreeRatio), 96, maxTreeWidth)
@@ -630,6 +676,14 @@ export class DesktopLayoutController {
         for (const splitter of Object.values(this.splitters)) {
             mainView.setChildIndex(splitter, mainView.numChildren - 1);
         }
+        if (
+            this.hoveredSplitter
+            && this.hoveredSplitter !== "libraryColumn"
+            && !this.splitters[this.hoveredSplitter].visible
+        ) {
+            this.hoveredSplitter = null;
+            clearEditorCursor("hover", DOCK_SPLITTER_CURSOR_OWNER);
+        }
     }
 
     private onSplitterMouseDown(kind: DockSplitterKind, event: Laya.Event): void {
@@ -653,6 +707,7 @@ export class DesktopLayoutController {
                                 ? bottomDock.height
                                 : this.preferredLibraryTreeRatio,
         };
+        setEditorCursor("drag", DOCK_SPLITTER_CURSOR_OWNER, this.getSplitterCursor(kind));
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onSplitterMouseUp);
         this.options.setDebugAttribute("data-fairy-editor-splitter", `${kind}:active`);
@@ -776,6 +831,7 @@ export class DesktopLayoutController {
         if (!state) return;
         this.flushPendingSplitterUpdate();
         this.splitterDragState = null;
+        clearEditorCursor("drag", DOCK_SPLITTER_CURSOR_OWNER);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onSplitterMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onSplitterMouseUp);
         this.save();

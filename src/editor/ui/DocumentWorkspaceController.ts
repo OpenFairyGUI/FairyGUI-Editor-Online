@@ -17,6 +17,13 @@ import {
     measureButtonTextWidth,
     setOverflowButtonTitle,
 } from "./EditorFormControls";
+import {
+    clearEditorCursor,
+    EDITOR_CURSORS,
+    setEditorCursor,
+} from "../runtime/EditorCursorManager";
+
+const DOCUMENT_TAB_DRAG_CURSOR_OWNER = "document-tab-drag";
 
 export type DocumentNodeSelection = { nodeIds: string[]; primaryNodeId: string };
 export type PersistedDocumentGroupPath = DesktopDocumentTab & { groupIds: string[] };
@@ -339,7 +346,10 @@ export class DocumentWorkspaceController {
     private onTabDragMove(event: Laya.Event): void {
         if (!this.draggingTabId) return;
         if (!this.dragMoved && Math.abs(event.stageX - this.dragStartStageX) < 10) return;
-        this.dragMoved = true;
+        if (!this.dragMoved) {
+            this.dragMoved = true;
+            setEditorCursor("drag", DOCUMENT_TAB_DRAG_CURSOR_OWNER, EDITOR_CURSORS.grabbing);
+        }
         const fromIndex = this.openTabs.findIndex((tab) => getDesktopDocumentTabId(tab) === this.draggingTabId);
         if (fromIndex < 0) return;
         const localPoint = this.tabs.globalToLocal(event.stageX, event.stageY);
@@ -370,6 +380,7 @@ export class DocumentWorkspaceController {
     private cancelTabDrag(): void {
         this.draggingTabId = null;
         this.dragMoved = false;
+        clearEditorCursor("drag", DOCUMENT_TAB_DRAG_CURSOR_OWNER);
         if (typeof Laya !== "undefined" && Laya.stage) {
             Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onTabDragMove);
             Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onTabDragUp);

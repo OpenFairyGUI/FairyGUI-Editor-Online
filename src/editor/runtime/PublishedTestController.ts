@@ -16,8 +16,16 @@ import {
     type PublishedTestViewportState,
 } from "./PublishedTestViewport";
 import { setDisplayObjectPixelSnap } from "./DisplayQuality";
+import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+} from "./EditorCursorManager";
 
 const PUBLISHED_TEST_VIEW_STORAGE_KEY = "fairygui-editor-online.test-view.v1";
+const PUBLISHED_TEST_DRAG_CURSOR_OWNER = "published-test-drag";
+const PUBLISHED_TEST_PAN_CURSOR_OWNER = "published-test-pan-shortcut";
 
 type PublishedTestItemData = {
     kind: "controllerPage";
@@ -271,6 +279,8 @@ export class PublishedTestController {
     dispose(): void {
         this.stop(false);
         this.unbind();
+        clearEditorCursorOwner(PUBLISHED_TEST_DRAG_CURSOR_OWNER);
+        clearEditorCursorOwner(PUBLISHED_TEST_PAN_CURSOR_OWNER);
         this.testRoot.dispose();
         this.restoreContainerScrollPaneContentSize?.();
         this.restoreContainerScrollPaneContentSize = null;
@@ -514,11 +524,15 @@ export class PublishedTestController {
     }
 
     private syncCursor(): void {
-        if (typeof document === "undefined" || !document.body) return;
-        if (this.panState) document.body.style.cursor = "grabbing";
-        else if (this.active && this.panShortcutActive) document.body.style.cursor = "grab";
-        else if (document.body.style.cursor === "grab" || document.body.style.cursor === "grabbing") {
-            document.body.style.cursor = "";
+        if (this.panState) {
+            setEditorCursor("drag", PUBLISHED_TEST_DRAG_CURSOR_OWNER, EDITOR_CURSORS.panActive);
+        } else {
+            clearEditorCursor("drag", PUBLISHED_TEST_DRAG_CURSOR_OWNER);
+        }
+        if (this.active && this.panShortcutActive) {
+            setEditorCursor("shortcut", PUBLISHED_TEST_PAN_CURSOR_OWNER, EDITOR_CURSORS.panReady);
+        } else {
+            clearEditorCursor("shortcut", PUBLISHED_TEST_PAN_CURSOR_OWNER);
         }
     }
 

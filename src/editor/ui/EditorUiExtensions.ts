@@ -18,6 +18,14 @@ import {
     createEditorLoadingSpinner,
     type EditorLoadingSpinnerHandle,
 } from "./EditorFormControls";
+import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+} from "../runtime/EditorCursorManager";
+
+let numericInputCursorOwnerSequence = 0;
 
 export type EditorNumericInputOptions = EditorNumericStepOptions;
 export {
@@ -248,7 +256,7 @@ export class EditorNumericInput extends EditorTextInput {
     private step = 0;
     private prefixLabel: fgui.GObject | null = null;
     private scrubState: NumericScrubState | null = null;
-    private activeCursor = "";
+    private readonly cursorOwner = `numeric-scrub-${++numericInputCursorOwnerSequence}`;
 
     get optionalNumber(): number | undefined {
         if (!this.trimmedText) return undefined;
@@ -284,24 +292,19 @@ export class EditorNumericInput extends EditorTextInput {
         super.constructExtension(buffer);
         this.on(Laya.Event.MOUSE_WHEEL, this, this.onNumericMouseWheel);
         this.on(Laya.Event.MOUSE_DOWN, this, this.onNumericMouseDown);
+        this.on(Laya.Event.MOUSE_MOVE, this, this.onNumericMouseMove);
+        this.on(Laya.Event.ROLL_OUT, this, this.onPrefixOut);
         this.prefixLabel = this.getChild("n5");
-        if (this.prefixLabel) {
-            this.prefixLabel.touchable = true;
-            this.prefixLabel.on(Laya.Event.MOUSE_OVER, this, this.onPrefixOver);
-            this.prefixLabel.on(Laya.Event.MOUSE_OUT, this, this.onPrefixOut);
-        }
     }
 
     override dispose(): void {
         this.cancelScrub(false);
-        this.setScrubCursor("");
+        clearEditorCursorOwner(this.cursorOwner);
         this.off(Laya.Event.MOUSE_WHEEL, this, this.onNumericMouseWheel);
         this.off(Laya.Event.MOUSE_DOWN, this, this.onNumericMouseDown);
-        if (this.prefixLabel) {
-            this.prefixLabel.off(Laya.Event.MOUSE_OVER, this, this.onPrefixOver);
-            this.prefixLabel.off(Laya.Event.MOUSE_OUT, this, this.onPrefixOut);
-            this.prefixLabel = null;
-        }
+        this.off(Laya.Event.MOUSE_MOVE, this, this.onNumericMouseMove);
+        this.off(Laya.Event.ROLL_OUT, this, this.onPrefixOut);
+        this.prefixLabel = null;
         super.dispose();
     }
 
@@ -318,20 +321,25 @@ export class EditorNumericInput extends EditorTextInput {
         };
     }
 
-    private onPrefixOver(): void {
-        if (this.isInteractive() && !this.scrubState) this.setScrubCursor("ew-resize");
+    private isScrubHoverZone(event: Laya.Event): boolean {
+        if (!this.isInteractive()) return false;
+        if (event.altKey) return true;
+        if (!this.prefixLabel) return false;
+        const local = this.globalToLocal(event.stageX, event.stageY);
+        return local.x >= 0 && local.x <= 18 && local.y >= 0 && local.y <= this.height;
+    }
+
+    private onNumericMouseMove(event: Laya.Event): void {
+        if (this.scrubState) return;
+        if (this.isScrubHoverZone(event)) {
+            setEditorCursor("hover", this.cursorOwner, EDITOR_CURSORS.scrubHorizontal);
+        } else {
+            clearEditorCursor("hover", this.cursorOwner);
+        }
     }
 
     private onPrefixOut(): void {
-        if (!this.scrubState) this.setScrubCursor("");
-    }
-
-    private setScrubCursor(cursor: string): void {
-        if (this.activeCursor === cursor) return;
-        this.activeCursor = cursor;
-        if (typeof document !== "undefined" && document.body) {
-            document.body.style.cursor = cursor;
-        }
+        clearEditorCursor("hover", this.cursorOwner);
     }
 
     private onNumericMouseWheel(event: Laya.Event): void {
@@ -366,7 +374,7 @@ export class EditorNumericInput extends EditorTextInput {
             startText: this.text,
             moved: false,
         };
-        this.setScrubCursor("ew-resize");
+        setEditorCursor("drag", this.cursorOwner, EDITOR_CURSORS.scrubHorizontal);
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onScrubMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onScrubUp);
         Laya.stage.on(Laya.Event.KEY_DOWN, this, this.onScrubKeyDown);
@@ -409,7 +417,7 @@ export class EditorNumericInput extends EditorTextInput {
         const state = this.scrubState;
         if (!state) return;
         this.scrubState = null;
-        this.setScrubCursor("");
+        clearEditorCursor("drag", this.cursorOwner);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onScrubMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onScrubUp);
         Laya.stage.off(Laya.Event.KEY_DOWN, this, this.onScrubKeyDown);

@@ -2797,10 +2797,72 @@ assert(inspectorModuleSource.includes("prepareSetComponentRelations("), "EditorI
 assert(runtimePreviewSource.includes("setObjectPickMode("), "RuntimePreviewController must support object pick mode for native SelectObjectPanel canvas picking.");
 assert(editorShellSource.includes("data-fairy-editor-object-picker"), "EditorShell must coordinate objectPickSession and expose data-fairy-editor-object-picker diagnostics.");
 
+// Unified cursor arbiter behavioral & wiring checks
+const editorCursorModule = await importTypeScriptModule("src/editor/runtime/EditorCursorManager.ts");
+{
+    const {
+        EditorCursorArbiter,
+        EDITOR_CURSORS,
+        resolveResizeHandleCursor,
+        setEditorCursor,
+        clearEditorCursorOwner,
+        getActiveEditorCursor,
+    } = editorCursorModule;
+    const applied = [];
+    const arbiter = new EditorCursorArbiter({
+        setCursor(css, name) {
+            applied.push({ css, name });
+        },
+    });
+    assert.equal(arbiter.resolve(), null, "Empty cursor arbiter must resolve to null.");
+    // Tool < Hover < Shortcut < Drag precedence
+    arbiter.set("tool", "canvas-tool", EDITOR_CURSORS.crosshair);
+    assert.equal(arbiter.resolve()?.name, "crosshair");
+    arbiter.set("hover", "splitter", EDITOR_CURSORS.splitHorizontal);
+    assert.equal(arbiter.resolve()?.name, "col-resize", "Hover must beat persistent viewport tool.");
+    arbiter.set("shortcut", "space-pan", EDITOR_CURSORS.panReady);
+    assert.equal(arbiter.resolve()?.name, "grab", "Momentary Space shortcut must beat hover.");
+    arbiter.set("drag", "splitter", EDITOR_CURSORS.splitHorizontal);
+    assert.equal(arbiter.resolve()?.name, "col-resize", "Active drag must beat momentary shortcut.");
+    arbiter.clear("drag", "splitter");
+    assert.equal(arbiter.resolve()?.name, "grab", "Clearing drag must restore active Space shortcut.");
+    arbiter.clear("shortcut", "space-pan");
+    assert.equal(arbiter.resolve()?.name, "col-resize", "Clearing shortcut must restore hover.");
+    // Same-tier recency: moving from hover A to hover B then firing stale A mouseout preserves B
+    arbiter.set("hover", "numeric-2", EDITOR_CURSORS.scrubHorizontal);
+    assert.equal(arbiter.resolve()?.name, "ew-resize");
+    arbiter.clear("hover", "splitter");
+    assert.equal(arbiter.resolve()?.name, "ew-resize", "Clearing stale hover owner must preserve newer hover owner.");
+    arbiter.clearOwner("numeric-2");
+    assert.equal(arbiter.resolve()?.name, "crosshair", "Clearing all hover owners must fall back to tool.");
+    arbiter.reset();
+    assert.equal(arbiter.resolve(), null, "Reset must clear all tiers.");
+    assert.equal(applied[applied.length - 1]?.css, "", "Reset must clear applied CSS cursor.");
+    assert.equal(applied[applied.length - 1]?.name, "default", "Reset must mark applied cursor name as default.");
+    // Custom SVG rotate cursor + resize resolver
+    assert(EDITOR_CURSORS.rotateReady.css.includes("data:image/svg+xml,") && EDITOR_CURSORS.rotateReady.css.endsWith(", grab"));
+    assert(EDITOR_CURSORS.rotateActive.css.includes("data:image/svg+xml,") && EDITOR_CURSORS.rotateActive.css.endsWith(", grabbing"));
+    assert.equal(resolveResizeHandleCursor("nwse-resize")?.name, "nwse-resize");
+    assert.equal(resolveResizeHandleCursor("nesw-resize")?.name, "nesw-resize");
+    // Node-safe default singleton smoke
+    setEditorCursor("shortcut", "verify-smoke", EDITOR_CURSORS.panReady);
+    assert.equal(getActiveEditorCursor()?.name, "grab");
+    clearEditorCursorOwner("verify-smoke");
+    assert.equal(getActiveEditorCursor(), null);
+}
+const timelinePanelControllerSource = readSource("src/editor/ui/TimelinePanelController.ts");
+assert(desktopLayoutControllerSource.includes("EDITOR_CURSORS.splitHorizontal") && desktopLayoutControllerSource.includes("EDITOR_CURSORS.splitVertical"), "DesktopLayoutController must wire col-resize and row-resize cursors for dock and library splitters.");
+assert(runtimePreviewSource.includes("EDITOR_CURSORS.rotateReady") && runtimePreviewSource.includes("EDITOR_CURSORS.panActive") && runtimePreviewSource.includes("setPanToolActive("), "RuntimePreviewController must route pan, resize, rotate, pivot, vertex, drag, marquee, and tool cursors through EditorCursorManager.");
+assert(publishedTestControllerSource.includes("EDITOR_CURSORS.panActive") && !publishedTestControllerSource.includes("document.body.style.cursor"), "PublishedTestController must route pan cursors through EditorCursorManager.");
+assert(!editorUiExtensions.includes("document.body.style.cursor"), "EditorNumericInput must route scrub cursors through EditorCursorManager instead of directly overwriting document.body.style.cursor.");
+assert(timelinePanelControllerSource.includes("TIMELINE_DRAG_CURSOR_OWNER") && timelinePanelControllerSource.includes("EDITOR_CURSORS.scrubHorizontal"), "TimelinePanelController must wire ruler scrub and keyframe/duration drag cursors.");
+assert(documentWorkspaceSource.includes("DOCUMENT_TAB_DRAG_CURSOR_OWNER"), "DocumentWorkspaceController must wire grabbing cursor during tab reorder drags.");
+
 console.log(JSON.stringify({
     ok: true,
     verified: [
         "action menus",
+        "unified priority cursor manager and workbench cursor feedback",
         "package/component lifecycle and component-size controls",
         "Phase 9 lifecycle, component props, resource, display-list, group membership, relation, controller/transition, and gear actions",
         "validated component mask, hit-test, background color, and authoring canvas projection wiring",

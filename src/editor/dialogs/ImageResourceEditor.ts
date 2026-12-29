@@ -33,6 +33,14 @@ import {
     releaseLayaObjectUrl,
     type ResourceEditorContext,
 } from "./ResourceEditorShared";
+import {
+    clearEditorCursor,
+    clearEditorCursorOwner,
+    EDITOR_CURSORS,
+    setEditorCursor,
+} from "../runtime/EditorCursorManager";
+
+const SCALE9_GUIDE_CURSOR_OWNER = "image-scale9-guide";
 
 export function showImageEditor(options: ResourceEditorContext): void {
     const resource = options.resource;
@@ -246,6 +254,7 @@ export function showImageEditor(options: ResourceEditorContext): void {
 
     let currentLayout = computeImagePreviewLayout(previewHost.width, previewHost.height, Math.max(1, width), Math.max(1, height), zoomController ? zoomController.selectedIndex : 0);
     let draggingEdge: Scale9Edge | null = null;
+    let hoveredGuideEdge: Scale9Edge | null = null;
     const readInsetsFromInputs = (): Scale9GridInsets => ({
         top: Math.max(0, Math.round(Number(grid0.title.trim()) || 0)),
         bottom: Math.max(0, Math.round(Number(grid1.title.trim()) || 0)),
@@ -305,6 +314,10 @@ export function showImageEditor(options: ResourceEditorContext): void {
         placeHorizontal("bottom", bottomY);
         placeVertical("left", leftX);
         placeVertical("right", rightX);
+        if (!showGuides && hoveredGuideEdge) {
+            hoveredGuideEdge = null;
+            clearEditorCursor("hover", SCALE9_GUIDE_CURSOR_OWNER);
+        }
         options.setDebugAttribute(
             "data-fairy-editor-image-zoom",
             `${["fit", "100%", "200%", "400%"][zoomIndex] || "fit"}:${currentLayout.drawWidth}x${currentLayout.drawHeight}`,
@@ -326,18 +339,35 @@ export function showImageEditor(options: ResourceEditorContext): void {
         writeInsetsToInputs(next);
         renderPreviewAndGuides();
     };
+    const getGuideCursor = (edge: Scale9Edge) => (
+        edge === "left" || edge === "right"
+            ? EDITOR_CURSORS.splitHorizontal
+            : EDITOR_CURSORS.splitVertical
+    );
     const stopGuideDrag = (): void => {
         if (!draggingEdge) return;
         draggingEdge = null;
+        clearEditorCursor("drag", SCALE9_GUIDE_CURSOR_OWNER);
         Laya.stage.off(Laya.Event.MOUSE_MOVE, options.eventOwner, onGuideStageMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, options.eventOwner, stopGuideDrag);
         renderPreviewAndGuides();
     };
     for (const edge of ["top", "bottom", "left", "right"] as const) {
+        guideHandles[edge].host.on(Laya.Event.ROLL_OVER, options.eventOwner, () => {
+            if (scaleController.selectedIndex !== 1 || width <= 1 || height <= 1) return;
+            hoveredGuideEdge = edge;
+            setEditorCursor("hover", SCALE9_GUIDE_CURSOR_OWNER, getGuideCursor(edge));
+        });
+        guideHandles[edge].host.on(Laya.Event.ROLL_OUT, options.eventOwner, () => {
+            if (hoveredGuideEdge !== edge) return;
+            hoveredGuideEdge = null;
+            clearEditorCursor("hover", SCALE9_GUIDE_CURSOR_OWNER);
+        });
         guideHandles[edge].host.on(Laya.Event.MOUSE_DOWN, options.eventOwner, (event?: Laya.Event) => {
             event?.stopPropagation?.();
             if (scaleController.selectedIndex !== 1 || width <= 1 || height <= 1) return;
             draggingEdge = edge;
+            setEditorCursor("drag", SCALE9_GUIDE_CURSOR_OWNER, getGuideCursor(edge));
             renderPreviewAndGuides();
             Laya.stage.on(Laya.Event.MOUSE_MOVE, options.eventOwner, onGuideStageMove);
             Laya.stage.on(Laya.Event.MOUSE_UP, options.eventOwner, stopGuideDrag);
@@ -626,6 +656,8 @@ export function showImageEditor(options: ResourceEditorContext): void {
         onDispose: () => {
             disposed = true;
             stopGuideDrag();
+            hoveredGuideEdge = null;
+            clearEditorCursorOwner(SCALE9_GUIDE_CURSOR_OWNER);
             if (preview) preview.url = "";
             if (previewUrl) {
                 releaseLayaObjectUrl(previewUrl);
