@@ -44,6 +44,7 @@ import { BrowserProjectStorage, type BrowserProjectStorageAdapter } from "./Brow
 import {
     createDisplayNodeSaveTarget,
     createTransactionSaveTarget,
+    saveTargetRequiresBinaryReload,
     verifySaveTarget,
 } from "./BrowserSaveTargetVerifier";
 import { normalizeLatestTransactionOperations } from "./LatestTransactionNormalizer";
@@ -2029,7 +2030,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
 
             const save = summarizeSaveResult(materialized);
             const reload = save.ok
-                ? await this.reloadSavedTarget(target ?? undefined, token, false)
+                ? await this.reloadSavedTarget(target ?? undefined, token, false, { forceFullBinaryReload: true })
                 : {
                     ok: false,
                     status: "skipped" as const,
@@ -2434,7 +2435,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         project: unknown,
         reader: "BrowserWorkspace" | "UamBaseline",
     ): void {
-        this.workingProject = cloneJson(project);
+        this.workingProject = cloneProjectSharingBytes(project);
         this.currentProjectSnapshot = createProjectSnapshotFromUamProject(this.workingProject, {
             projectPath: this.projectStorage?.getFairyPath() || "memory://browser-live-session",
             openfairyguiVersion: this.backendPackageVersion || "unknown",
@@ -2519,7 +2520,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         } | null,
         token: BrowserLiveSessionLifecycleToken,
     ): Promise<unknown> {
-        const baselineProject = cloneJson(baseline.uamProject);
+        const baselineProject = cloneProjectSharingBytes(baseline.uamProject);
         this.projectSource = "uam_baseline";
         this.workspaceRestoreStatus = storageInput ? "missing" : "unavailable";
         this.workspaceRestoreMessage = storageInput
@@ -2576,6 +2577,7 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         target?: BrowserSaveTarget,
         token?: BrowserLiveSessionLifecycleToken,
         requireIdentity = true,
+        options?: { forceFullBinaryReload?: boolean },
     ): Promise<BrowserReloadStepResult> {
         if (!target) {
             return {
@@ -2594,19 +2596,47 @@ export class BrowserLiveSessionBridge implements BrowserLiveSessionRuntime {
         }
 
         try {
-            const reader = new this.backendModule.ProjectReader(this.fileSystem);
-            const doc = await reader.read(this.projectStorage.getFairyPath(), { includeBinaryData: true, hydrateResourceBytes: true });
+            const previousWorkingProject = this.workingProject;
+            const useLightweightReload = !options?.forceFullBinaryReload
+                && Boolean(previousWorkingProject)
+                && !saveTargetRequiresBinaryReload(target);
+
+            let mode: "lightweight" | "full" = useLightweightReload ? "lightweight" : "full";
+            const reader = new this.backendModule.ProjectReader(
+                useLightweightReload ? createLightweightReloadFileSystem(this.fileSystem) : this.fileSystem,
+            );
+            const doc = await reader.read(this.projectStorage.getFairyPath(), useLightweightReload
+                ? { includeBinaryData: false, hydrateResourceBytes: false }
+                : { includeBinaryData: true, hydrateResourceBytes: true });
             if (token) this.assertLifecycleCurrent(token, requireIdentity);
-            const project = this.backendModule.liftDocumentToUamProject(doc);
-            const verification = verifySaveTarget(project, target);
+            let project = this.backendModule.liftDocumentToUamProject(doc);
+            let verification = verifySaveTarget(project, target);
+
+            if (useLightweightReload) {
+                const merged = mergePreservedResourceBinaries(project, previousWorkingProject);
+                if (!merged.complete) {
+                    const fullReader = new this.backendModule.ProjectReader(this.fileSystem);
+                    const fullDoc = await fullReader.read(this.projectStorage.getFairyPath(), {
+                        includeBinaryData: true,
+                        hydrateResourceBytes: true,
+                    });
+                    if (token) this.assertLifecycleCurrent(token, requireIdentity);
+                    project = this.backendModule.liftDocumentToUamProject(fullDoc);
+                    verification = verifySaveTarget(project, target);
+                    mode = "full";
+                }
+            }
+
             this.projectSource = "browser_workspace";
             this.workspaceRestoreStatus = "restored";
-            this.workspaceRestoreMessage =
-                "Browser workspace save completed and ProjectReader reload is now the active UAM snapshot source.";
+            this.workspaceRestoreMessage = mode === "lightweight"
+                ? "Browser workspace save completed and lightweight ProjectReader reload is now the active UAM snapshot source."
+                : "Browser workspace save completed and ProjectReader reload is now the active UAM snapshot source.";
             this.setWorkingProject(project, "BrowserWorkspace");
             return {
                 ok: verification.ok,
                 status: verification.ok ? "verified" : "failed",
+                mode,
                 reloaded: verification.reloaded,
                 message: verification.message,
             };
@@ -2688,6 +2718,18 @@ function cloneProjectSharingBytes<T>(value: T): T {
     return value;
 }
 
+const EMPTY_UINT8_ARRAY = new Uint8Array(0);
+
+function createLightweightReloadFileSystem(fileSystem: unknown): unknown {
+    if (!fileSystem || typeof fileSystem !== "object") return fileSystem;
+    return Object.create(fileSystem as object, {
+        readFileRaw: {
+            value: async () => EMPTY_UINT8_ARRAY,
+            enumerable: true,
+        },
+    });
+}
+
 function indexProjectResourceBytes(project: unknown): Map<string, Uint8Array> {
     const index = new Map<string, Uint8Array>();
     if (!project || typeof project !== "object") return index;
@@ -2704,6 +2746,90 @@ function indexProjectResourceBytes(project: unknown): Map<string, Uint8Array> {
         }
     }
     return index;
+}
+
+function mergePreservedResourceBinaries(
+    reloadedProject: unknown,
+    previousProject: unknown,
+): { complete: boolean } {
+    if (!reloadedProject || typeof reloadedProject !== "object" || !previousProject || typeof previousProject !== "object") {
+        return { complete: false };
+    }
+    const prevPackages = (previousProject as {
+        packages?: Array<{ id?: string; resources?: Array<Record<string, unknown>> }>;
+    }).packages;
+    const nextPackages = (reloadedProject as {
+        packages?: Array<{ id?: string; resources?: Array<Record<string, unknown>> }>;
+    }).packages;
+    if (!Array.isArray(prevPackages) || !Array.isArray(nextPackages)) {
+        return { complete: false };
+    }
+
+    const prevResourceIndex = new Map<string, Record<string, unknown>>();
+    for (const pkg of prevPackages) {
+        if (!pkg?.id || !Array.isArray(pkg.resources)) continue;
+        for (const resource of pkg.resources) {
+            if (!resource?.id || resource.kind === "component") continue;
+            prevResourceIndex.set(`${pkg.id}\0${String(resource.id)}`, resource);
+        }
+    }
+
+    let complete = true;
+    for (const pkg of nextPackages) {
+        if (!pkg?.id || !Array.isArray(pkg.resources)) continue;
+        for (const resource of pkg.resources) {
+            if (!resource?.id || resource.kind === "component") continue;
+            const prev = prevResourceIndex.get(`${pkg.id}\0${String(resource.id)}`);
+            if (!prev) {
+                complete = false;
+                continue;
+            }
+            if (prev.sourceBytes instanceof Uint8Array) {
+                resource.sourceBytes = prev.sourceBytes;
+            }
+            if (resource.kind === "image" && prev.kind === "image") {
+                const nextDim = resource.dimensions as { width?: number; height?: number } | null | undefined;
+                const prevDim = prev.dimensions as { width?: number; height?: number } | null | undefined;
+                if (
+                    prevDim
+                    && (!nextDim || Number(nextDim.width || 0) <= 0 || Number(nextDim.height || 0) <= 0)
+                ) {
+                    resource.dimensions = { ...prevDim };
+                }
+            } else if (resource.kind === "movieClip" && prev.kind === "movieClip") {
+                const nextDim = resource.dimensions as { width?: number; height?: number } | null | undefined;
+                const prevDim = prev.dimensions as { width?: number; height?: number } | null | undefined;
+                if (
+                    prevDim
+                    && (!nextDim || Number(nextDim.width || 0) <= 0 || Number(nextDim.height || 0) <= 0)
+                ) {
+                    resource.dimensions = { ...prevDim };
+                }
+                const nextMc = resource.movieClip as Record<string, unknown> | undefined;
+                const prevMc = prev.movieClip as Record<string, unknown> | undefined;
+                if (nextMc && prevMc && (!Array.isArray(nextMc.frames) || nextMc.frames.length === 0)) {
+                    if (Array.isArray(prevMc.frames) && prevMc.frames.length > 0) {
+                        nextMc.frames = cloneJson(prevMc.frames);
+                    }
+                    if (prevMc.interval !== undefined) nextMc.interval = prevMc.interval;
+                    if (prevMc.repeatDelay !== undefined) nextMc.repeatDelay = prevMc.repeatDelay;
+                    if (prevMc.swing !== undefined) nextMc.swing = prevMc.swing;
+                }
+            } else if (resource.kind === "font" && prev.kind === "font") {
+                const fileName = String(resource.fileName || "");
+                if (!/\.(?:ttf|ttc|otf)$/i.test(fileName)) {
+                    const nextFont = resource.font as Record<string, unknown> | undefined;
+                    const prevFont = prev.font as Record<string, unknown> | undefined;
+                    if (nextFont && prevFont) {
+                        for (const key of ["ttf", "tint", "autoScale", "hasChannel", "fontSize", "xAdvance", "lineHeight"] as const) {
+                            if (prevFont[key] !== undefined) nextFont[key] = prevFont[key];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return { complete };
 }
 
 function createInMemoryPublishOutputAdapter(): {

@@ -44,6 +44,23 @@ export function createDisplayNodeSaveTarget(
     return node ? { kind: "displayNode", selector, expected: summarizeNode(node) } : null;
 }
 
+const BINARY_RELOAD_OPERATION_KINDS = new Set<EditorCommandOperation["kind"]>([
+    "replaceResourceBytes",
+    "addResource",
+    "addPackage",
+    "renamePackage",
+    "renameResource",
+    "moveResource",
+    "moveResourceToPackage",
+    "retargetResourceReferences",
+]);
+
+export function saveTargetRequiresBinaryReload(target: BrowserSaveTarget): boolean {
+    if (target.kind === "displayNode") return false;
+    if (target.kind === "transaction") return BINARY_RELOAD_OPERATION_KINDS.has(target.operation.kind);
+    return target.operations.some((operation) => BINARY_RELOAD_OPERATION_KINDS.has(operation.kind));
+}
+
 export function verifySaveTarget(
     project: unknown,
     target: BrowserSaveTarget,

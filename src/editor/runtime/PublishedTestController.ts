@@ -30,10 +30,15 @@ export type PublishedTestControllerContext = {
     isDirty(): boolean;
     requiresRuntimePublish(): boolean;
     setToolbarActive(active: boolean): void;
+    onZoomChanged?(zoom: number): void;
     requestLayout(): void;
     setDebugAttribute(name: string, value: string): void;
     setStatus(message: string): void;
 };
+
+const TEST_MIN_ZOOM = 0.25;
+const TEST_MAX_ZOOM = 16;
+const TEST_WHEEL_ZOOM_FACTOR = 1.25;
 
 export class PublishedTestController {
     private readonly container: fgui.GComponent;
@@ -49,6 +54,23 @@ export class PublishedTestController {
     };
     private previewOriginalSize = { width: 1, height: 1 };
     private zoomMultiplier = 1;
+    private panX = 0;
+    private panY = 0;
+    private panRafId: number | null = null;
+    private pendingPanCommit = false;
+    private lastViewportWidth = 1;
+    private lastViewportHeight = 1;
+    private lastScrollRectWidth = -1;
+    private lastScrollRectHeight = -1;
+    private restoreContainerScrollPaneContentSize: (() => void) | null = null;
+    private panShortcutActive = false;
+    private panState: {
+        touchId: number;
+        startStageX: number;
+        startStageY: number;
+        startPanX: number;
+        startPanY: number;
+    } | null = null;
     private debugMenu: fgui.PopupMenu | null = null;
     private tooltipsVisible = false;
     private active = false;
@@ -70,10 +92,38 @@ export class PublishedTestController {
         return this.zoomMultiplier;
     }
 
-    setZoom(zoom: number): void {
-        const next = Math.max(0.25, Math.min(8, Number.isFinite(zoom) && zoom > 0 ? zoom : 1));
+    setZoom(zoom: number, notify = true): void {
+        const next = Math.max(
+            TEST_MIN_ZOOM,
+            Math.min(TEST_MAX_ZOOM, Math.round((Number.isFinite(zoom) && zoom > 0 ? zoom : 1) * 100) / 100),
+        );
         this.zoomMultiplier = next;
+        if (next === 1) {
+            this.panX = 0;
+            this.panY = 0;
+        }
         if (this.active) this.layoutPreview();
+        this.context.setDebugAttribute("data-fairy-editor-test-zoom", String(this.zoomMultiplier));
+        if (notify) this.context.onZoomChanged?.(this.zoomMultiplier);
+    }
+
+    adjustZoom(factor: number): void {
+        if (!Number.isFinite(factor) || factor <= 0) return;
+        this.setZoom(this.zoomMultiplier * factor, true);
+    }
+
+    resetView(): void {
+        this.panX = 0;
+        this.panY = 0;
+        this.setZoom(1, true);
+    }
+
+    setPanShortcutActive(active: boolean): void {
+        this.panShortcutActive = active;
+        if (!active && this.panState) {
+            this.endPan();
+        }
+        this.syncCursor();
     }
 
     playTransition(transitionName: string): boolean {
@@ -120,6 +170,8 @@ export class PublishedTestController {
             width: Math.max(1, this.previewRoot.width),
             height: Math.max(1, this.previewRoot.height),
         };
+        this.panX = 0;
+        this.panY = 0;
         this.runtimeAdaptationSettings = readPublishedTestAdaptationSettings(this.context.getWorkingProject());
         this.syncViewportControls();
         this.viewportHost.addChild(this.previewRoot);
@@ -131,7 +183,8 @@ export class PublishedTestController {
         this.context.setDebugAttribute("data-fairy-editor-test-mode", "running");
         this.context.setDebugAttribute("data-fairy-editor-test-component", `${pkg.id}/${component.id}`);
         this.context.setDebugAttribute("data-fairy-editor-test-runtime", "published");
-        this.context.setStatus(`运行测试已启动：${pkg.name}/${component.name}（F5 重载，Esc 退出）。`);
+        this.context.setDebugAttribute("data-fairy-editor-test-zoom", String(this.zoomMultiplier));
+        this.context.setStatus(`运行测试已启动：${pkg.name}/${component.name}（F5 重载，Ctrl+滚轮缩放，Esc 退出）。`);
     }
 
     reload(): void {
@@ -141,6 +194,9 @@ export class PublishedTestController {
 
     stop(updateStatus = true): void {
         if (!this.active && !this.previewRoot) return;
+        this.endPan();
+        this.panShortcutActive = false;
+        this.syncCursor();
         this.clear();
         this.active = false;
         this.context.setToolbarActive(false);
@@ -149,6 +205,7 @@ export class PublishedTestController {
         this.context.setDebugAttribute("data-fairy-editor-test-component", "");
         this.context.setDebugAttribute("data-fairy-editor-test-runtime", "");
         this.context.setDebugAttribute("data-fairy-editor-test-viewport", "");
+        this.context.setDebugAttribute("data-fairy-editor-test-zoom", "");
         if (updateStatus) this.context.setStatus("已退出运行测试。");
     }
 
@@ -160,6 +217,8 @@ export class PublishedTestController {
     dispose(): void {
         this.stop(false);
         this.unbind();
+        this.restoreContainerScrollPaneContentSize?.();
+        this.restoreContainerScrollPaneContentSize = null;
         this.hideOverlays();
     }
 
@@ -179,6 +238,30 @@ export class PublishedTestController {
         this.viewportHost.addChild(this.viewportFrame);
         this.container.addChild(this.viewportHost);
         this.viewportHost.visible = false;
+        const containerScrollPane = this.container.scrollPane as unknown as {
+            mouseWheelEnabled?: boolean;
+            touchEffect?: boolean;
+            bouncebackEffect?: boolean;
+            setPosX?: (v: number, ani?: boolean) => void;
+            setPosY?: (v: number, ani?: boolean) => void;
+            setContentSize?: (width: number, height: number) => void;
+        } | null;
+        if (containerScrollPane) {
+            containerScrollPane.mouseWheelEnabled = false;
+            containerScrollPane.touchEffect = false;
+            containerScrollPane.bouncebackEffect = false;
+            containerScrollPane.setPosX?.(0, false);
+            containerScrollPane.setPosY?.(0, false);
+            if (typeof containerScrollPane.setContentSize === "function" && !this.restoreContainerScrollPaneContentSize) {
+                const hadOwn = Object.prototype.hasOwnProperty.call(containerScrollPane, "setContentSize");
+                const origSetContentSize = containerScrollPane.setContentSize;
+                containerScrollPane.setContentSize = () => {};
+                this.restoreContainerScrollPaneContentSize = () => {
+                    if (hadOwn) containerScrollPane.setContentSize = origSetContentSize;
+                    else delete containerScrollPane.setContentSize;
+                };
+            }
+        }
         const controllerList = this.view.getChild("controllerList").asList;
         controllerList.selectionMode = fgui.ListSelectionMode.None;
         controllerList.layout = fgui.ListLayoutType.SingleRow;
@@ -196,14 +279,190 @@ export class PublishedTestController {
             this.view.getChild(childName).on(fgui.Events.STATE_CHANGED, this, this.onViewportControlChanged);
         }
         this.view.getController("orientation").on(fgui.Events.STATE_CHANGED, this, this.onViewportControlChanged);
+        if (typeof Laya !== "undefined" && Laya.stage) {
+            Laya.stage.on(Laya.Event.MOUSE_WHEEL, this, this.onStageMouseWheel);
+            Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
+            Laya.stage.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onStageRightMouseDown);
+        }
     }
 
     private unbind(): void {
+        this.endPan();
         this.view.getChild("controllerList").asList.off(fgui.Events.CLICK_ITEM, this, this.onControllerClick);
         for (const childName of ["adaptation", "device", "screenMatch"]) {
             this.view.getChild(childName).off(fgui.Events.STATE_CHANGED, this, this.onViewportControlChanged);
         }
         this.view.getController("orientation").off(fgui.Events.STATE_CHANGED, this, this.onViewportControlChanged);
+        if (typeof Laya !== "undefined" && Laya.stage) {
+            Laya.stage.off(Laya.Event.MOUSE_WHEEL, this, this.onStageMouseWheel);
+            Laya.stage.off(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
+            Laya.stage.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onStageRightMouseDown);
+        }
+    }
+
+    private isPointInsideContainer(stageX: number, stageY: number): boolean {
+        if (!this.active || !this.container.displayObject?.displayedInStage) return false;
+        let current: fgui.GObject | null = this.container;
+        while (current) {
+            if (!current.visible) return false;
+            current = current.parent;
+        }
+        const point = this.container.globalToLocal(stageX, stageY);
+        return point.x >= 0
+            && point.y >= 0
+            && point.x <= this.container.width
+            && point.y <= this.container.height;
+    }
+
+    private onStageMouseWheel(event: Laya.Event): void {
+        if (!this.active || !this.previewRoot || fgui.GRoot.inst.hasModalWindow) return;
+        if (!this.isPointInsideContainer(event.stageX, event.stageY)) return;
+        const delta = Number(event.delta || 0);
+        if (!delta) return;
+        const hasKeyDown = typeof Laya !== "undefined"
+            ? (Laya as unknown as { InputManager?: { hasKeyDown?: (key: number | string) => boolean } }).InputManager?.hasKeyDown
+            : undefined;
+        const zoomModifier = Boolean(
+            event.ctrlKey
+            || event.metaKey
+            || hasKeyDown?.(17)
+            || hasKeyDown?.("Control")
+            || hasKeyDown?.("Meta"),
+        );
+        if (!zoomModifier) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        const nativeEvent = (event as unknown as { nativeEvent?: Event }).nativeEvent;
+        nativeEvent?.preventDefault?.();
+
+        const oldZoom = this.zoomMultiplier;
+        const factor = delta < 0 ? TEST_WHEEL_ZOOM_FACTOR : 1 / TEST_WHEEL_ZOOM_FACTOR;
+        const nextZoom = Math.max(
+            TEST_MIN_ZOOM,
+            Math.min(TEST_MAX_ZOOM, Math.round(oldZoom * factor * 100) / 100),
+        );
+        if (nextZoom === oldZoom) return;
+
+        const cursorLocal = this.container.globalToLocal(event.stageX, event.stageY);
+        const centerX = this.container.width / 2;
+        const centerY = this.container.height / 2;
+        const ratio = nextZoom / oldZoom;
+        this.panX = Math.round((cursorLocal.x - centerX) - ((cursorLocal.x - centerX - this.panX) * ratio));
+        this.panY = Math.round((cursorLocal.y - centerY) - ((cursorLocal.y - centerY - this.panY) * ratio));
+        this.zoomMultiplier = nextZoom;
+        this.layoutPreview();
+        this.context.setDebugAttribute("data-fairy-editor-test-zoom", String(this.zoomMultiplier));
+        this.context.onZoomChanged?.(this.zoomMultiplier);
+    }
+
+    private onStageMouseDown(event: Laya.Event): void {
+        if (!this.active || !this.previewRoot || fgui.GRoot.inst.hasModalWindow) return;
+        if (event.button === 0 && this.panShortcutActive && this.isPointInsideContainer(event.stageX, event.stageY)) {
+            this.beginPan(event);
+        }
+    }
+
+    private onStageRightMouseDown(event: Laya.Event): void {
+        if (!this.active || !this.previewRoot || fgui.GRoot.inst.hasModalWindow) return;
+        if (event.button === 1 && this.isPointInsideContainer(event.stageX, event.stageY)) {
+            this.beginPan(event);
+        }
+    }
+
+    private beginPan(event: Laya.Event): void {
+        event.preventDefault();
+        event.stopPropagation();
+        this.panState = {
+            touchId: event.touchId,
+            startStageX: event.stageX,
+            startStageY: event.stageY,
+            startPanX: this.panX,
+            startPanY: this.panY,
+        };
+        if (typeof Laya !== "undefined" && Laya.stage) {
+            Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onStagePanMove);
+            Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onStagePanUp);
+            Laya.stage.on(Laya.Event.RIGHT_MOUSE_UP, this, this.onStagePanUp);
+        }
+        this.syncCursor();
+    }
+
+    private onStagePanMove(event: Laya.Event): void {
+        const pan = this.panState;
+        if (!pan || event.touchId !== pan.touchId) return;
+        const nextPanX = Math.round(pan.startPanX + (event.stageX - pan.startStageX));
+        const nextPanY = Math.round(pan.startPanY + (event.stageY - pan.startStageY));
+        if (nextPanX === this.panX && nextPanY === this.panY) return;
+        this.panX = nextPanX;
+        this.panY = nextPanY;
+        this.schedulePanPositionUpdate();
+    }
+
+    private onStagePanUp(event: Laya.Event): void {
+        if (!this.panState || event.touchId !== this.panState.touchId) return;
+        this.flushPendingPanPositionUpdate();
+        this.endPan();
+    }
+
+    private endPan(): void {
+        this.cancelPendingPanFrame();
+        if (!this.panState) return;
+        this.panState = null;
+        if (typeof Laya !== "undefined" && Laya.stage) {
+            Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onStagePanMove);
+            Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onStagePanUp);
+            Laya.stage.off(Laya.Event.RIGHT_MOUSE_UP, this, this.onStagePanUp);
+        }
+        this.syncCursor();
+    }
+
+    private schedulePanPositionUpdate(): void {
+        if (typeof requestAnimationFrame === "function") {
+            this.pendingPanCommit = true;
+            if (this.panRafId === null) {
+                this.panRafId = requestAnimationFrame(() => {
+                    this.panRafId = null;
+                    if (this.active && this.pendingPanCommit) {
+                        this.applyPanPosition();
+                    }
+                });
+            }
+            return;
+        }
+        this.applyPanPosition();
+    }
+
+    private flushPendingPanPositionUpdate(): void {
+        if (!this.pendingPanCommit && this.panRafId === null) return;
+        this.cancelPendingPanFrame();
+        if (this.active) this.applyPanPosition();
+    }
+
+    private cancelPendingPanFrame(): void {
+        this.pendingPanCommit = false;
+        if (this.panRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.panRafId);
+        }
+        this.panRafId = null;
+    }
+
+    private applyPanPosition(): void {
+        this.pendingPanCommit = false;
+        if (!this.previewRoot || !this.runtimeAdaptationSettings) return;
+        this.viewportHost.setXY(
+            Math.floor((this.container.width - this.lastViewportWidth) / 2) + this.panX,
+            Math.floor((this.container.height - this.lastViewportHeight) / 2) + this.panY,
+        );
+    }
+
+    private syncCursor(): void {
+        if (typeof document === "undefined" || !document.body) return;
+        if (this.panState) document.body.style.cursor = "grabbing";
+        else if (this.active && this.panShortcutActive) document.body.style.cursor = "grab";
+        else if (document.body.style.cursor === "grab" || document.body.style.cursor === "grabbing") {
+            document.body.style.cursor = "";
+        }
     }
 
     private layoutControls(): void {
@@ -226,6 +485,9 @@ export class PublishedTestController {
     }
 
     private clear(): void {
+        this.cancelPendingPanFrame();
+        this.lastScrollRectWidth = -1;
+        this.lastScrollRectHeight = -1;
         this.hideOverlays();
         if (this.previewRoot?.parent === this.viewportHost) {
             this.viewportHost.removeChild(this.previewRoot, true);
@@ -294,6 +556,7 @@ export class PublishedTestController {
     }
 
     private layoutPreview(): void {
+        this.cancelPendingPanFrame();
         const root = this.previewRoot;
         const settings = this.runtimeAdaptationSettings;
         if (!root || !settings) return;
@@ -303,8 +566,10 @@ export class PublishedTestController {
             this.previewOriginalSize.width,
             this.previewOriginalSize.height,
         );
-        root.setScale(1, 1);
-        root.setSize(viewport.contentWidth, viewport.contentHeight);
+        if (root.width !== viewport.contentWidth || root.height !== viewport.contentHeight) {
+            if (root.scaleX !== 1 || root.scaleY !== 1) root.setScale(1, 1);
+            root.setSize(viewport.contentWidth, viewport.contentHeight);
+        }
         const fitScale = Math.min(
             1,
             Math.max(1, this.container.width - 24) / viewport.viewportWidth,
@@ -313,14 +578,22 @@ export class PublishedTestController {
         const renderScale = Math.max(0.1, fitScale * this.zoomMultiplier);
         const viewportWidth = Math.max(1, Math.floor(viewport.viewportWidth * renderScale));
         const viewportHeight = Math.max(1, Math.floor(viewport.viewportHeight * renderScale));
+        this.lastViewportWidth = viewportWidth;
+        this.lastViewportHeight = viewportHeight;
         this.viewportHost.setSize(viewportWidth, viewportHeight);
         this.viewportHost.setXY(
-            Math.max(0, Math.floor((this.container.width - viewportWidth) / 2)),
-            Math.max(0, Math.floor((this.container.height - viewportHeight) / 2)),
+            Math.floor((this.container.width - viewportWidth) / 2) + this.panX,
+            Math.floor((this.container.height - viewportHeight) / 2) + this.panY,
         );
-        this.viewportHost.displayObject.scrollRect = new Laya.Rectangle(0, 0, viewportWidth, viewportHeight);
+        if (viewportWidth !== this.lastScrollRectWidth || viewportHeight !== this.lastScrollRectHeight) {
+            this.lastScrollRectWidth = viewportWidth;
+            this.lastScrollRectHeight = viewportHeight;
+            this.viewportHost.displayObject.scrollRect = new Laya.Rectangle(0, 0, viewportWidth, viewportHeight);
+        }
         this.viewportFrame.setSize(viewportWidth, viewportHeight);
-        root.setScale(renderScale, renderScale);
+        if (root.scaleX !== renderScale || root.scaleY !== renderScale) {
+            root.setScale(renderScale, renderScale);
+        }
         root.setXY(
             Math.floor(viewport.contentX * renderScale),
             Math.floor(viewport.contentY * renderScale),

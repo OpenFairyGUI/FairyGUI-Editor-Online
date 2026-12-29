@@ -31,6 +31,8 @@ import {
     type DesktopCanvasAlignmentMode,
     type DesktopCanvasCustomArrangeMode,
 } from "../runtime/DesktopCanvasInteraction";
+import { getDesktopGroupDirectMemberIds } from "../runtime/DesktopGroupIsolation";
+import { getTopLevelSelectedNodeIds } from "../runtime/GroupLayoutSolver";
 import type { RuntimePreviewNodeTransform } from "../runtime/RuntimePreviewController";
 import type { BrowserLiveSessionIdentity } from "../services/BrowserLiveSessionBridge";
 import type {
@@ -124,7 +126,10 @@ export class EditorDisplayListAuthoring {
         const component = this.document.getSelectedComponent();
         if (!component) return;
         const lockedIds = new Set(component.children.filter((node) => node.locked).map((node) => node.id));
-        const nodeIds = this.document.getScopedNodeIds(component).filter((id) => !lockedIds.has(id));
+        const nodeIds = getDesktopGroupDirectMemberIds(
+            component.children,
+            this.document.getActiveGroupPath(component),
+        ).filter((id) => !lockedIds.has(id));
         this.document.setSelection(nodeIds, nodeIds[nodeIds.length - 1] || "");
         this.events?.refreshSelectionViews();
         this.chrome.setDebugAttribute("data-fairy-editor-document-selection", `all:${nodeIds.length}`);
@@ -394,6 +399,37 @@ export class EditorDisplayListAuthoring {
         }
     }
 
+    toggleSelectedDisplayNodesLock(): void {
+        if (!this.active) return;
+        const component = this.document.getSelectedComponent();
+        const selectedIds = this.document.nodeIds;
+        if (!component || selectedIds.length === 0) return;
+        const selectedNodes = selectedIds
+            .map((nodeId) => component.children.find((candidate) => candidate.id === nodeId))
+            .filter((node): node is NonNullable<typeof node> => Boolean(node));
+        if (selectedNodes.length === 0) return;
+        const locked = !selectedNodes.every((node) => node.locked);
+        const identity = this.session.liveSessionBridge.captureSessionIdentity();
+        const commands = selectedNodes
+            .filter((node) => node.locked !== locked)
+            .map<SetDisplayNodePropsCommand>((node) => ({
+                kind: "setDisplayNodeProps",
+                selector: {
+                    packageId: this.document.packageId,
+                    componentResourceId: component.id,
+                    displayNodeId: node.id,
+                },
+                props: { locked },
+            }));
+        if (commands.length > 0) {
+            void this.applyDisplayNodeCommands(
+                commands,
+                `${locked ? "Locked" : "Unlocked"} ${commands.length} display node(s)`,
+                identity,
+            );
+        }
+    }
+
     async applyHierarchyDrop(
         state: HierarchyDragState,
         target: HierarchyDropTarget,
@@ -650,8 +686,12 @@ export class EditorDisplayListAuthoring {
         void this.applySelectionTransform(identity, owner, selectedIds, () => {
             const activeComponent = this.document.getSelectedComponent();
             const selectedNodes = this.document.getSelectedNodes();
-            return resolveDesktopCanvasAlignment(
-                selectedNodes.map((node) => ({
+            const topLevelIds = activeComponent
+                ? new Set(getTopLevelSelectedNodeIds(activeComponent.children, selectedNodes.map((node) => node.id)))
+                : new Set(selectedNodes.map((node) => node.id));
+            const topLevelNodes = selectedNodes.filter((node) => topLevelIds.has(node.id));
+            const aligned = resolveDesktopCanvasAlignment(
+                topLevelNodes.map((node) => ({
                     id: node.id,
                     x: node.x,
                     y: node.y,
@@ -662,11 +702,20 @@ export class EditorDisplayListAuthoring {
                     pivotAsAnchor: node.pivotAsAnchor,
                 })),
                 mode,
-                this.document.primaryNodeId,
+                topLevelIds.has(this.document.primaryNodeId)
+                    ? this.document.primaryNodeId
+                    : (topLevelNodes[0]?.id || ""),
                 activeComponent
                     ? { width: activeComponent.width, height: activeComponent.height }
                     : undefined,
-            ).map((node) => ({ ...node, nodeId: node.id }));
+            );
+            const alignedById = new Map(aligned.map((node) => [node.id, node]));
+            return selectedNodes.map((node) => {
+                const target = alignedById.get(node.id);
+                return target
+                    ? { ...target, nodeId: node.id }
+                    : { nodeId: node.id, x: node.x, y: node.y, width: node.width, height: node.height };
+            });
         }, `align ${mode}`, "data-fairy-editor-canvas-align", (transforms) => (
             `${mode}:${transforms.map((node) => (
                 `${node.nodeId}@${node.x},${node.y}/${node.width}x${node.height}`
@@ -728,17 +777,32 @@ export class EditorDisplayListAuthoring {
             context.identity,
             { packageId: context.packageId, componentResourceId: context.componentId },
             context.nodeIds,
-            () => resolveDesktopCanvasCustomArrange(
-                this.document.getSelectedNodes().map((node) => ({
-                    id: node.id,
-                    x: node.x,
-                    y: node.y,
-                    width: node.width,
-                    height: node.height,
-                })),
-                mode,
-                options,
-            ).map((node) => ({ ...node, nodeId: node.id })),
+            () => {
+                const activeComponent = this.document.getSelectedComponent();
+                const selectedNodes = this.document.getSelectedNodes();
+                const topLevelIds = activeComponent
+                    ? new Set(getTopLevelSelectedNodeIds(activeComponent.children, selectedNodes.map((node) => node.id)))
+                    : new Set(selectedNodes.map((node) => node.id));
+                const topLevelNodes = selectedNodes.filter((node) => topLevelIds.has(node.id));
+                const arranged = resolveDesktopCanvasCustomArrange(
+                    topLevelNodes.map((node) => ({
+                        id: node.id,
+                        x: node.x,
+                        y: node.y,
+                        width: node.width,
+                        height: node.height,
+                    })),
+                    mode,
+                    options,
+                );
+                const arrangedById = new Map(arranged.map((node) => [node.id, node]));
+                return selectedNodes.map((node) => {
+                    const target = arrangedById.get(node.id);
+                    return target
+                        ? { ...target, nodeId: node.id }
+                        : { nodeId: node.id, x: node.x, y: node.y, width: node.width, height: node.height };
+                });
+            },
             `arrange ${mode}`,
             "data-fairy-editor-canvas-arrange",
             (transforms) => (

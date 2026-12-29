@@ -274,6 +274,15 @@ export class AuthoringRuntimePackageLoader {
             ) {
                 return await this.ensureLoaded(projectId, packageName, false, livePreviewTarget);
             }
+            if (
+                candidate.source === "static"
+                && livePreviewTarget
+                && this.compileLivePreview
+                && requestRevision === this.lifecycleRevision
+                && result.message !== RUNTIME_PACKAGE_REQUEST_SUPERSEDED
+            ) {
+                return await this.loadLiveCompiledPreview(projectId, packageName, livePreviewTarget, requestRevision);
+            }
         }
         return result;
     }

@@ -1,5 +1,17 @@
 import { EditorCommandAdapter } from "../commands/EditorCommandAdapter";
+import { createOpId } from "../commands/AuthoringTransactionSupport";
+import {
+    createInverseSetDisplayNodePropsOperation,
+    createSetDisplayNodePropsOperation,
+    findSnapshotDisplayNode,
+    snapshotDisplayNode,
+    validateSetDisplayNodeProps,
+} from "../commands/DisplayNodePropsLogic";
 import type { HighRiskTransactionPreparation } from "../commands/HighRiskAuthoringTransactions";
+import {
+    createDefaultPageGearSyncOperations,
+    expandDisplayNodePropsCommandsWithGroups,
+} from "../runtime/GroupLayoutSolver";
 import {
     DEFAULT_BROWSER_WORKSPACE_ID,
 } from "../runtime/BrowserWorkspaceRegistry";
@@ -118,6 +130,23 @@ export class EditorProjectSession {
         if (this.commandAdapter.hasNonComponentDirtyChanges()) return false;
         const dirtyDocs = this.commandAdapter.getDirtyDocumentIds();
         return dirtyDocs.size === 1 && dirtyDocs.has(targetId);
+    }
+
+    isSoleChangedResourceComponent(packageId: string, componentId: string): boolean {
+        if (!this.commandAdapter.getSessionState().dirty) return false;
+        const summary = this.liveSessionBridge.getSessionDirtySummary();
+        if (summary) {
+            if (!summary.dirty || summary.projectSettingsChanged || summary.branchesChanged) return false;
+            if (summary.changedResources.length !== 1) return false;
+            const only = summary.changedResources[0];
+            return (
+                only.kind === "component"
+                && only.change !== "removed"
+                && only.packageId === packageId
+                && only.resourceId === componentId
+            );
+        }
+        return this.isSoleDirtyComponent(packageId, componentId);
     }
 
     canRevertWorkspace(): boolean {
@@ -240,9 +269,101 @@ export class EditorProjectSession {
         summary: string,
         notify = true,
     ) {
-        const result = commands.length === 1
-            ? await this.commandAdapter.applySetDisplayNodePropsWithRuntime(commands[0])
-            : await this.commandAdapter.applySetDisplayNodePropsGroupWithRuntime(commands, summary);
+        const expanded = expandDisplayNodePropsCommandsWithGroups(this.currentSnapshot, commands);
+        if (commands.length > 0 && expanded.length === 0) {
+            const noopResult: EditorCommandResult = {
+                ok: true,
+                noop: true,
+                stage: "apply",
+                revision: this.commandAdapter.getRevision(),
+                dirty: this.commandAdapter.getSessionState().dirty,
+                summary,
+                diagnostics: [{
+                    severity: "info",
+                    code: "GROUP_LAYOUT_NOOP",
+                    message: "Group layout constraints preserved existing display-node geometry.",
+                }],
+            };
+            return this.syncCommandResult(noopResult, notify);
+        }
+
+        const effectiveCommands = expanded.length > 0 ? expanded : commands;
+        const workingProject = this.commandAdapter.isLiveSessionAligned()
+            ? this.liveSessionBridge.getWorkingProject()
+            : null;
+        const gearSync = workingProject
+            ? createDefaultPageGearSyncOperations(workingProject, effectiveCommands, createOpId)
+            : { forwardOperations: [], inverseOperations: [] };
+
+        if (gearSync.forwardOperations.length > 0 && this.currentSnapshot) {
+            const revision = this.commandAdapter.getRevision();
+            const forwardOps: EditorCommandOperation[] = [];
+            const inverseDisplayOps: EditorCommandOperation[] = [];
+            for (let index = 0; index < effectiveCommands.length; index += 1) {
+                const command = effectiveCommands[index];
+                const validation = validateSetDisplayNodeProps(this.currentSnapshot, command);
+                if (validation) {
+                    const failedResult: EditorCommandResult = {
+                        ok: false,
+                        stage: "validate",
+                        revision,
+                        dirty: this.commandAdapter.getSessionState().dirty,
+                        command,
+                        error: validation,
+                        diagnostics: [{
+                            severity: "error",
+                            code: validation.code,
+                            message: validation.message,
+                        }],
+                    };
+                    return this.syncCommandResult(failedResult, notify);
+                }
+                const node = findSnapshotDisplayNode(this.currentSnapshot, command.selector);
+                if (!node) {
+                    const missingResult: EditorCommandResult = {
+                        ok: false,
+                        stage: "validate",
+                        revision,
+                        dirty: this.commandAdapter.getSessionState().dirty,
+                        command,
+                        error: {
+                            code: "selector_not_found",
+                            message: "Display node selector does not exist in the working copy.",
+                        },
+                        diagnostics: [],
+                    };
+                    return this.syncCommandResult(missingResult, notify);
+                }
+                const op = createSetDisplayNodePropsOperation(
+                    command,
+                    `live-set-display-node-group-${revision + 1}-${index}`,
+                );
+                forwardOps.push(op);
+                inverseDisplayOps.push(
+                    createInverseSetDisplayNodePropsOperation(op, snapshotDisplayNode(node), revision),
+                );
+            }
+            const operations: EditorCommandOperation[] = [
+                ...forwardOps,
+                ...gearSync.forwardOperations,
+            ];
+            const inverseOperations: EditorCommandOperation[] = [
+                ...gearSync.inverseOperations.slice().reverse(),
+                ...inverseDisplayOps.reverse(),
+            ];
+            const result = await this.commandAdapter.applyHighRiskTransactionWithRuntime({
+                summary,
+                operation: gearSync.forwardOperations[0],
+                inverseOperation: inverseOperations[0],
+                operations,
+                inverseOperations,
+            });
+            return this.syncCommandResult(result, notify);
+        }
+
+        const result = effectiveCommands.length === 1
+            ? await this.commandAdapter.applySetDisplayNodePropsWithRuntime(effectiveCommands[0])
+            : await this.commandAdapter.applySetDisplayNodePropsGroupWithRuntime(effectiveCommands, summary);
         return this.syncCommandResult(result, notify);
     }
 

@@ -16,7 +16,7 @@
 
 会话同时通过 `createBackendHostController(runtime)` 接入 OpenFairyGUI `0.16.0` 的宿主控制面：
 - `getSessionDirtySummary` 提供相对归一化 `cleanBaselineProject` 的权威脏组件/脏包清单（`0.16.0` 已消除 `openSession()` 下的键漂移误报），驱动文档标签页未保存指示点与“发布已修改”；
-- `revertComponent` 与 `saveComponents`（`#220`）支撑多文档场景下的单组件独立还原、局部保存、文件菜单「保存当前组件 / 还原当前组件…」以及任意未保存组件标签页关闭时的 `SaveConfirmDialog` 确认（绑定本地目录时保持完整保存以维护目录 SHA-256 写回一致性）；
+- `revertComponent` 与 `saveComponents`（`#220`）支撑多文档场景下的单组件独立还原、局部保存、文件菜单「保存当前组件 / 还原当前组件…」以及任意未保存组件标签页关闭时的 `SaveConfirmDialog` 确认（未绑定本地目录时优先尝试 `saveComponents` 增量写入，唯一脏组件遇到元数据/基线限制时自动回退完整保存；绑定本地目录时保持完整保存以维护目录 SHA-256 写回一致性）；
 - `revertSession` 与 `createCheckpoint` / `listCheckpoints` / `restoreCheckpoint` / `discardCheckpoint` 支撑「文件 → 还原到上次保存… / 会话检查点…」；
 - `listResourceDigests` 与 `readResourceBytesBatch` 为资源健康审计提供后端缓存 SHA-256 摘要，并配合检查点恢复补齐二进制资源字节。
 
@@ -30,7 +30,7 @@
 - 提交前依赖与引用校验。
 - 可逆的原子操作组。
 - 应用后的当前快照同步。
-- 保存并重载后的目标后验。
+- 保存并重载后的目标后验（非二进制目标采用不重读未变二进制的轻量 `ProjectReader -> liftDocumentToUamProject` 重载并零拷贝复用当前会话资源字节与衍生元数据；涉及二进制字节/资源路径变更或空工作区初始化的目标保持完整二进制水合重载，缺失资源字节时自动 fail-closed 回退完整重载）。
 
 显示节点（含 `setListTreeView` 原位列表/树切换与跨包 `<image>` 引用）、资源（含 `setImageResourceProps`、`setMovieClipResourceProps`、`setFontResourceProps`、`setSkeletonResourceProps`、`moveResourceToPackage`、`setResourceBranchOverride`、`retargetResourceReferences` 及非空目录重命名/移动/递归删除）、组件（含声明式 `componentExtensions` 注册表校验）、控制器（含原子 `renameController` 级联）、动效（含原子 `renameTransition` 级联）、关联、齿轮与 `setProjectType` 属性都遵循同一历史路径；交互式事务默认传入 `noopPolicy: "ignore"`，未产生实际变更的提交保持 `revision`、`dirty` 与撤销/重做栈不变。`queryResourceReferences` 通过 `expectedRevision` + `cursor` 自动分页遍历全量入向引用；纯文本 `.fnt` 字形 `img=` 引用支持不可变行索引替换，而未知依赖结构、二进制 `.fnt`、未水合位图字体、不兼容扩展名的分支覆写绑定或同包专用引用跨包替换仍在提交前 fail-closed 拒绝。
 
@@ -50,6 +50,7 @@
 - **资源审计与引用替换**：跨分支重复资源、未水合位图字体及二进制 `.fnt` 按上游契约 fail-closed 保持只读拦截；纯文本 `.fnt` 字形 `img=` 引用已在 `0.16.0` 支持同包原位替换与可逆 Undo；位图字体在 `package.xml` 中无独立 `atlas` 属性，其图集归属由绑定图片的纹理集决定。
 - **节点与动效约束**：悬空 transition target 由 preflight 拒绝而非静默修复；`GGroup`/`GLoader3D` 无 pivot，`GMovieClip` 无 anchor，`Loader`/`Loader3D` 拒绝加入 group membership。
 - **二进制资产导入边界**：所有二进制导入必须携带真实 `File.arrayBuffer()` 字节；BMFont 与 Sprite Sheet 多文件导入采用单次原生多选以符合 Chromium 手势策略；多页/二进制 BMFont、嵌入复合 URI 以及含跨包外部依赖的整包 `.fairypackage` 导入保持 preflight 拒绝。
+- **上游性能演进跟踪**：浏览器工作区全量保存的增量落盘与 `publishBrowser` 原生 Canvas 图集管线等上游性能缺口，统一整理在 [OpenFairyGUI 上游性能演进清单](./openfairygui-performance-upstream-roadmap.md)。
 
 ## 升级流程
 

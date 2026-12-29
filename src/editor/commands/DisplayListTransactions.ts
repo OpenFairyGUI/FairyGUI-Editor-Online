@@ -11,6 +11,12 @@ import type {
 } from "./AuthoringTransactionTypes";
 import { readListProperties, readTextInputProperties, readTextProperties } from "./DisplayListReaders";
 import {
+    createGroupSyncUamOperations,
+    getSolverNodeXMin,
+    getSolverNodeYMin,
+    resolveUamNodeEffectiveSize,
+} from "../runtime/GroupLayoutSolver";
+import {
     SUPPORTED_ATTACHABLE_NODE_KINDS,
     createDefaultUamDisplayNodeBase,
     UamResourceLike,
@@ -236,22 +242,31 @@ export function prepareAddPrimitiveDisplayNode(
             clearOnPublish: false,
         };
     }
+    const attachOperation = {
+        opId: createOpId(`attach-${kind}-node`),
+        kind: "attachDisplayNode" as const,
+        selector,
+        atIndex: displayList.length,
+        node,
+    };
+    const detachOperation = {
+        opId: createOpId(`detach-${kind}-node-undo`),
+        kind: "detachDisplayNode" as const,
+        selector: { ...selector, displayNodeId: id },
+    };
+    const groupSync = targetGroupId
+        ? createGroupSyncUamOperations(selector, [...displayList, node], [targetGroupId], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
     return {
         ok: true,
         transaction: {
             summary: `Add ${kind} display node ${node.name}`,
-            operation: {
-                opId: createOpId(`attach-${kind}-node`),
-                kind: "attachDisplayNode",
-                selector,
-                atIndex: displayList.length,
-                node,
-            },
-            inverseOperation: {
-                opId: createOpId(`detach-${kind}-node-undo`),
-                kind: "detachDisplayNode",
-                selector: { ...selector, displayNodeId: id },
-            },
+            operation: attachOperation,
+            inverseOperation: detachOperation,
+            ...(groupSync.forwardOperations.length > 0 ? {
+                operations: [attachOperation, ...groupSync.forwardOperations],
+                inverseOperations: [...groupSync.inverseOperations.slice().reverse(), detachOperation],
+            } : {}),
         },
     };
 }
@@ -384,6 +399,10 @@ export function preparePlaceResourceDisplayNode(
         kind: "removeResource" as const,
         selector: { packageId: selector.packageId, resourceId: String(copiedResource.id || "") },
     }));
+    const groupSync = targetGroupId
+        ? createGroupSyncUamOperations(selector, [...displayList, placedNode], [targetGroupId], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
+    const hasBatch = addResourceOperations.length > 0 || groupSync.forwardOperations.length > 0;
     return {
         ok: true,
         transaction: {
@@ -391,9 +410,13 @@ export function preparePlaceResourceDisplayNode(
                 + `${copiedResources.length > 0 ? ` by copying it into package ${selector.packageId}` : ""}`,
             operation: addResourceOperations[0] || attachOperation,
             inverseOperation: detachOperation,
-            ...(addResourceOperations.length > 0 ? {
-                operations: [...addResourceOperations, attachOperation],
-                inverseOperations: [detachOperation, ...removeResourceOperations],
+            ...(hasBatch ? {
+                operations: [...addResourceOperations, attachOperation, ...groupSync.forwardOperations],
+                inverseOperations: [
+                    ...groupSync.inverseOperations.slice().reverse(),
+                    detachOperation,
+                    ...removeResourceOperations,
+                ],
             } : {}),
         },
     };
@@ -421,22 +444,39 @@ export function prepareDuplicateDisplayNode(
         componentResourceId: selector.componentResourceId,
     };
 
+    const attachOperation = {
+        opId: createOpId("attach-display-node"),
+        kind: "attachDisplayNode" as const,
+        selector: componentSelector,
+        atIndex: component.displayList?.length || 0,
+        node: copy,
+    };
+    const detachOperation = {
+        opId: createOpId("detach-display-node-undo"),
+        kind: "detachDisplayNode" as const,
+        selector: { ...componentSelector, displayNodeId: id },
+    };
+    const targetGroupId = String(copy.group || "");
+    const groupSync = targetGroupId
+        ? createGroupSyncUamOperations(
+            componentSelector,
+            [...(component.displayList || []), copy],
+            [targetGroupId],
+            createOpId,
+            projectValue,
+        )
+        : { forwardOperations: [], inverseOperations: [] };
+
     return {
         ok: true,
         transaction: {
             summary: `Duplicate display node ${node.name || node.id}`,
-            operation: {
-                opId: createOpId("attach-display-node"),
-                kind: "attachDisplayNode",
-                selector: componentSelector,
-                atIndex: component.displayList?.length || 0,
-                node: copy,
-            },
-            inverseOperation: {
-                opId: createOpId("detach-display-node-undo"),
-                kind: "detachDisplayNode",
-                selector: { ...componentSelector, displayNodeId: id },
-            },
+            operation: attachOperation,
+            inverseOperation: detachOperation,
+            ...(groupSync.forwardOperations.length > 0 ? {
+                operations: [attachOperation, ...groupSync.forwardOperations],
+                inverseOperations: [...groupSync.inverseOperations.slice().reverse(), detachOperation],
+            } : {}),
         },
     };
 }
@@ -643,8 +683,24 @@ export function preparePasteDisplayNodes(
         atIndex: startIndex + index,
         node,
     }));
-    const operations = [...dependencyOperations, ...attachOperations];
+    const existingIds = new Set((component.displayList || []).map((item) => String(item.id || "")));
+    const dirtyGroups = new Set<string>();
+    for (const copy of copies) {
+        const groupId = String(copy.group || "");
+        if (groupId && existingIds.has(groupId)) dirtyGroups.add(groupId);
+    }
+    const groupSync = dirtyGroups.size > 0
+        ? createGroupSyncUamOperations(
+            selector,
+            [...(component.displayList || []), ...copies],
+            dirtyGroups,
+            createOpId,
+            projectValue,
+        )
+        : { forwardOperations: [], inverseOperations: [] };
+    const operations = [...dependencyOperations, ...attachOperations, ...groupSync.forwardOperations];
     const inverseOperations = [
+        ...groupSync.inverseOperations.slice().reverse(),
         ...[...copies].reverse().map((node) => ({
             opId: createOpId("detach-display-node-undo"),
             kind: "detachDisplayNode" as const,
@@ -668,7 +724,7 @@ export function preparePasteDisplayNodes(
         ok: true,
         transaction: {
             summary: `Paste ${copies.length} display node${copies.length === 1 ? "" : "s"}`,
-            operation: operations[0],
+            operation: dependencyOperations[0] || attachOperations[0],
             inverseOperation: inverseOperations[0],
             operations,
             inverseOperations,
@@ -829,13 +885,32 @@ export function prepareReplaceDisplayNodes(
             atIndex,
             node: cloneJson(node),
         }));
-    const operations = [...forwardDependencies, ...detachOriginals, ...attachReplacements];
-    const inverseOperations = [...detachReplacements, ...attachOriginals, ...inverseDependencies];
+    const projectedDisplayList = [...(selection.component.displayList || [])];
+    const dirtyGroups = new Set<string>();
+    for (const { atIndex, node } of replacements) {
+        projectedDisplayList[atIndex] = node;
+        if (node.group) dirtyGroups.add(String(node.group));
+    }
+    const groupSync = dirtyGroups.size > 0
+        ? createGroupSyncUamOperations(componentSelector, projectedDisplayList, dirtyGroups, createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
+    const operations = [
+        ...forwardDependencies,
+        ...detachOriginals,
+        ...attachReplacements,
+        ...groupSync.forwardOperations,
+    ];
+    const inverseOperations = [
+        ...groupSync.inverseOperations.slice().reverse(),
+        ...detachReplacements,
+        ...attachOriginals,
+        ...inverseDependencies,
+    ];
     return {
         ok: true,
         transaction: {
             summary: `Replace ${replacements.length} display node${replacements.length === 1 ? "" : "s"} with ${templateNode.kind}`,
-            operation: operations[0],
+            operation: forwardDependencies[0] || detachOriginals[0],
             inverseOperation: inverseOperations[0],
             operations,
             inverseOperations,
@@ -876,22 +951,37 @@ export function prepareGroupDisplayNodes(
 
     const displayList = selection.component.displayList || [];
     const groupId = createCopyId(displayList, "group");
+    const memberRects = selection.entries.map(({ node }) => {
+        const effectiveSize = resolveUamNodeEffectiveSize(projectValue, selection.owner.packageId, node);
+        const width = effectiveSize.width;
+        const height = effectiveSize.height;
+        const xMin = getSolverNodeXMin({
+            x: Number(node?.position?.x || 0),
+            width,
+            pivotX: Number(node?.pivot?.x || 0),
+            pivotAsAnchor: Boolean(node?.pivotAsAnchor),
+        });
+        const yMin = getSolverNodeYMin({
+            y: Number(node?.position?.y || 0),
+            height,
+            pivotY: Number(node?.pivot?.y || 0),
+            pivotAsAnchor: Boolean(node?.pivotAsAnchor),
+        });
+        return { xMin, yMin, right: xMin + width, bottom: yMin + height };
+    });
+    const minX = Math.round(Math.min(...memberRects.map((rect) => rect.xMin)));
+    const minY = Math.round(Math.min(...memberRects.map((rect) => rect.yMin)));
+    const maxRight = Math.round(Math.max(...memberRects.map((rect) => rect.right)));
+    const maxBottom = Math.round(Math.max(...memberRects.map((rect) => rect.bottom)));
     const groupNode = {
         ...createDefaultUamDisplayNodeBase(),
         kind: "group",
         id: groupId,
         name: createCopyName(displayList, "Group"),
-        position: {
-            x: Math.min(...selection.entries.map(({ node }) => Number(node?.position?.x || 0))),
-            y: Math.min(...selection.entries.map(({ node }) => Number(node?.position?.y || 0))),
-        },
+        position: { x: minX, y: minY },
         size: {
-            width: Math.max(...selection.entries.map(({ node }) => (
-                Number(node?.position?.x || 0) + Number(node?.size?.width || 0)
-            ))) - Math.min(...selection.entries.map(({ node }) => Number(node?.position?.x || 0))),
-            height: Math.max(...selection.entries.map(({ node }) => (
-                Number(node?.position?.y || 0) + Number(node?.size?.height || 0)
-            ))) - Math.min(...selection.entries.map(({ node }) => Number(node?.position?.y || 0))),
+            width: Math.max(1, maxRight - minX),
+            height: Math.max(1, maxBottom - minY),
         },
         group: [...parentGroups][0],
         layout: 0,
@@ -906,11 +996,12 @@ export function prepareGroupDisplayNodes(
         packageId: selection.owner.packageId,
         componentResourceId: selection.owner.componentResourceId,
     };
+    const attachIndex = Math.max(...selection.entries.map(({ atIndex }) => atIndex)) + 1;
     const attach = {
         opId: createOpId("attach-group-node"),
         kind: "attachDisplayNode" as const,
         selector: componentSelector,
-        atIndex: Math.max(...selection.entries.map(({ atIndex }) => atIndex)) + 1,
+        atIndex: attachIndex,
         node: groupNode,
     };
     const detach = {
@@ -930,14 +1021,26 @@ export function prepareGroupDisplayNodes(
         selector,
         props: { group: groupNode.group },
     }));
+    const memberIdSet = new Set(selection.entries.map(({ selector }) => selector.displayNodeId));
+    const projectedList = displayList.map((item) => (
+        memberIdSet.has(String(item.id || "")) ? { ...item, group: groupId } : item
+    ));
+    projectedList.splice(attachIndex, 0, groupNode);
+    const groupSync = groupNode.group
+        ? createGroupSyncUamOperations(componentSelector, projectedList, [groupNode.group], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
     return {
         ok: true,
         transaction: {
             summary: `Group ${selection.entries.length} display nodes as ${groupNode.name}`,
             operation: attach,
             inverseOperation: detach,
-            operations: [attach, ...memberOperations],
-            inverseOperations: [...inverseMemberOperations, detach],
+            operations: [attach, ...memberOperations, ...groupSync.forwardOperations],
+            inverseOperations: [
+                ...groupSync.inverseOperations.slice().reverse(),
+                ...inverseMemberOperations,
+                detach,
+            ],
         },
     };
 }
@@ -1005,14 +1108,34 @@ export function prepareUngroupDisplayNodes(
             atIndex,
             node: cloneJson(node),
         }));
+    const dirtyOuterGroups = new Set<string>();
+    const reparentByGroup = new Map<string, string>();
+    for (const { node } of selection.entries) {
+        const parentGroup = String(node?.group || "");
+        reparentByGroup.set(String(node?.id || ""), parentGroup);
+        if (parentGroup && !selectedIds.has(parentGroup)) dirtyOuterGroups.add(parentGroup);
+    }
+    const projectedList = (selection.component.displayList || [])
+        .filter((candidate) => !selectedIds.has(String(candidate.id || "")))
+        .map((candidate) => {
+            const nextGroup = candidate.group ? reparentByGroup.get(String(candidate.group)) : undefined;
+            return nextGroup !== undefined ? { ...candidate, group: nextGroup } : candidate;
+        });
+    const groupSync = dirtyOuterGroups.size > 0
+        ? createGroupSyncUamOperations(componentSelector, projectedList, dirtyOuterGroups, createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
     return {
         ok: true,
         transaction: {
             summary: `Ungroup ${selection.entries.length} group${selection.entries.length === 1 ? "" : "s"}`,
             operation: detachOperations[0],
             inverseOperation: attachOperations[0],
-            operations: [...memberOperations, ...detachOperations],
-            inverseOperations: [...attachOperations, ...inverseMemberOperations],
+            operations: [...memberOperations, ...detachOperations, ...groupSync.forwardOperations],
+            inverseOperations: [
+                ...attachOperations,
+                ...inverseMemberOperations,
+                ...groupSync.inverseOperations.slice().reverse(),
+            ],
         },
     };
 }
@@ -1037,22 +1160,33 @@ export function prepareDetachDisplayNode(
         packageId: selector.packageId,
         componentResourceId: selector.componentResourceId,
     };
+    const detachOperation = {
+        opId: createOpId("detach-display-node"),
+        kind: "detachDisplayNode" as const,
+        selector,
+    };
+    const attachOperation = {
+        opId: createOpId("attach-display-node-undo"),
+        kind: "attachDisplayNode" as const,
+        selector: componentSelector,
+        atIndex,
+        node: cloneJson(node),
+    };
+    const parentGroupId = String(node.group || "");
+    const projectedList = (component.displayList || []).filter((item) => item.id !== selector.displayNodeId);
+    const groupSync = parentGroupId
+        ? createGroupSyncUamOperations(componentSelector, projectedList, [parentGroupId], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
     return {
         ok: true,
         transaction: {
             summary: `Detach display node ${node.name || node.id}`,
-            operation: {
-                opId: createOpId("detach-display-node"),
-                kind: "detachDisplayNode",
-                selector,
-            },
-            inverseOperation: {
-                opId: createOpId("attach-display-node-undo"),
-                kind: "attachDisplayNode",
-                selector: componentSelector,
-                atIndex,
-                node: cloneJson(node),
-            },
+            operation: detachOperation,
+            inverseOperation: attachOperation,
+            ...(groupSync.forwardOperations.length > 0 ? {
+                operations: [detachOperation, ...groupSync.forwardOperations],
+                inverseOperations: [attachOperation, ...groupSync.inverseOperations.slice().reverse()],
+            } : {}),
         },
     };
 }
@@ -1141,14 +1275,14 @@ export function prepareDetachDisplayNodes(
         packageId: owner.packageId,
         componentResourceId: owner.componentResourceId,
     };
-    const operations = [...entries]
+    const detachOperations = [...entries]
         .sort((left, right) => right.atIndex - left.atIndex)
         .map((entry) => ({
             opId: createOpId("detach-display-node"),
             kind: "detachDisplayNode" as const,
             selector: entry.selector,
         }));
-    const inverseOperations = [...entries]
+    const attachOperations = [...entries]
         .sort((left, right) => left.atIndex - right.atIndex)
         .map((entry) => ({
             opId: createOpId("attach-display-node-undo"),
@@ -1157,11 +1291,24 @@ export function prepareDetachDisplayNodes(
             atIndex: entry.atIndex,
             node: cloneJson(entry.node),
         }));
+    const dirtyGroups = new Set<string>();
+    for (const entry of entries) {
+        const groupId = String(entry.node?.group || "");
+        if (groupId && !selectedIds.has(groupId)) dirtyGroups.add(groupId);
+    }
+    const projectedList = (component.displayList || []).filter(
+        (candidate) => !selectedIds.has(String(candidate.id || "")),
+    );
+    const groupSync = dirtyGroups.size > 0
+        ? createGroupSyncUamOperations(componentSelector, projectedList, dirtyGroups, createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
+    const operations = [...detachOperations, ...groupSync.forwardOperations];
+    const inverseOperations = [...attachOperations, ...groupSync.inverseOperations.slice().reverse()];
     return {
         ok: true,
         transaction: {
             summary: `Delete ${entries.length} display node${entries.length === 1 ? "" : "s"}`,
-            operation: operations[0],
+            operation: detachOperations[0],
             inverseOperation: inverseOperations[0],
             operations,
             inverseOperations,
@@ -1268,45 +1415,79 @@ export function prepareMoveDisplayNode(
     if (targetGroupId !== undefined || !targetIsSource) {
         copiedNode.group = nextGroupId;
     }
+    const detachSource = { opId: createOpId("detach-display-node"), kind: "detachDisplayNode" as const, selector };
+    const attachTarget = {
+        opId: createOpId("attach-display-node"),
+        kind: "attachDisplayNode" as const,
+        selector: targetSelector,
+        atIndex: targetIndex,
+        node: copiedNode,
+    };
+    const detachTargetUndo = {
+        opId: createOpId("detach-display-node-undo"),
+        kind: "detachDisplayNode" as const,
+        selector: targetNodeSelector,
+    };
+    const attachSourceUndo = {
+        opId: createOpId("attach-display-node-undo"),
+        kind: "attachDisplayNode" as const,
+        selector: sourceComponentSelector,
+        atIndex: sourceIndex,
+        node: cloneJson(node),
+    };
+
+    if (targetIsSource) {
+        const dirtyGroups = new Set<string>();
+        if (originalGroupId) dirtyGroups.add(originalGroupId);
+        if (nextGroupId) dirtyGroups.add(nextGroupId);
+        const projectedList = [...(sourceComponent.displayList || [])];
+        projectedList.splice(sourceIndex, 1);
+        projectedList.splice(targetIndex, 0, copiedNode);
+        const groupSync = dirtyGroups.size > 0
+            ? createGroupSyncUamOperations(targetSelector, projectedList, dirtyGroups, createOpId, projectValue)
+            : { forwardOperations: [], inverseOperations: [] };
+        return {
+            ok: true,
+            transaction: {
+                summary: `Reorder display node ${node.name || node.id} to ${targetIndex}`,
+                operation: attachTarget,
+                inverseOperation: attachSourceUndo,
+                operations: [detachSource, attachTarget, ...groupSync.forwardOperations],
+                inverseOperations: [
+                    ...groupSync.inverseOperations.slice().reverse(),
+                    detachTargetUndo,
+                    attachSourceUndo,
+                ],
+            },
+        };
+    }
+
+    const projectedSourceList = (sourceComponent.displayList || []).filter((_, index) => index !== sourceIndex);
+    const sourceSync = originalGroupId
+        ? createGroupSyncUamOperations(sourceComponentSelector, projectedSourceList, [originalGroupId], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
+    const projectedTargetList = [...(targetComponent.displayList || [])];
+    projectedTargetList.splice(targetIndex, 0, copiedNode);
+    const targetSync = nextGroupId
+        ? createGroupSyncUamOperations(targetSelector, projectedTargetList, [nextGroupId], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
     return {
         ok: true,
         transaction: {
-            summary: targetIsSource
-                ? `Reorder display node ${node.name || node.id} to ${targetIndex}`
-                : `Reparent display node ${node.name || node.id} to ${normalizedTargetId}@${targetIndex}`,
-            operation: {
-                opId: createOpId("attach-display-node"),
-                kind: "attachDisplayNode",
-                selector: targetSelector,
-                atIndex: targetIndex,
-                node: copiedNode,
-            },
-            inverseOperation: {
-                opId: createOpId("attach-display-node-undo"),
-                kind: "attachDisplayNode",
-                selector: sourceComponentSelector,
-                atIndex: sourceIndex,
-                node: cloneJson(node),
-            },
+            summary: `Reparent display node ${node.name || node.id} to ${normalizedTargetId}@${targetIndex}`,
+            operation: attachTarget,
+            inverseOperation: attachSourceUndo,
             operations: [
-                { opId: createOpId("detach-display-node"), kind: "detachDisplayNode", selector },
-                {
-                    opId: createOpId("attach-display-node"),
-                    kind: "attachDisplayNode",
-                    selector: targetSelector,
-                    atIndex: targetIndex,
-                    node: copiedNode,
-                },
+                detachSource,
+                attachTarget,
+                ...sourceSync.forwardOperations,
+                ...targetSync.forwardOperations,
             ],
             inverseOperations: [
-                { opId: createOpId("detach-display-node-undo"), kind: "detachDisplayNode", selector: targetNodeSelector },
-                {
-                    opId: createOpId("attach-display-node-undo"),
-                    kind: "attachDisplayNode",
-                    selector: sourceComponentSelector,
-                    atIndex: sourceIndex,
-                    node: cloneJson(node),
-                },
+                ...targetSync.inverseOperations.slice().reverse(),
+                detachTargetUndo,
+                attachSourceUndo,
+                ...sourceSync.inverseOperations.slice().reverse(),
             ],
         },
     };
@@ -1400,13 +1581,18 @@ export function prepareAdjustDisplayNodeDepth(
                 })),
         ];
     };
-    const operations = makeOperations(displayList, reordered, "forward");
-    const inverseOperations = makeOperations(reordered, displayList, "undo");
+    const reorderForward = makeOperations(displayList, reordered, "forward");
+    const reorderInverse = makeOperations(reordered, displayList, "undo");
+    const groupSync = parentGroup
+        ? createGroupSyncUamOperations(componentSelector, reordered, [parentGroup], createOpId, projectValue)
+        : { forwardOperations: [], inverseOperations: [] };
+    const operations = [...reorderForward, ...groupSync.forwardOperations];
+    const inverseOperations = [...groupSync.inverseOperations.slice().reverse(), ...reorderInverse];
     return {
         ok: true,
         transaction: {
             summary: `Move ${selection.entries.length} display node${selection.entries.length === 1 ? "" : "s"} ${direction}`,
-            operation: operations[0],
+            operation: reorderForward[0],
             inverseOperation: inverseOperations[0],
             operations,
             inverseOperations,

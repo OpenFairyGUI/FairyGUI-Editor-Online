@@ -188,6 +188,7 @@ export interface BrowserSaveStepResult {
 export interface BrowserReloadStepResult {
     ok: boolean;
     status: "verified" | "skipped" | "failed";
+    mode?: "lightweight" | "full";
     reloaded?: EditorCommandNodeState | unknown;
     message?: string;
 }

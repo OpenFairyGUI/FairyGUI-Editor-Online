@@ -25,6 +25,7 @@ export type TimelineEvents = {
     showEditorWorkspace(): void;
     layout(): void;
     saveLayout(): void;
+    onGroupPathAutoExited?(): void;
 };
 
 export class EditorTimeline {
@@ -66,6 +67,17 @@ export class EditorTimeline {
             saveLayout: () => this.events?.saveLayout(),
             setStatus: (message) => chrome.setStatus(message),
             setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),
+            onPreviewGearOverridesApplied: (hiddenNodeIds) => {
+                const reconciled = document.reconcileGroupPathVisibility(hiddenNodeIds);
+                if (!reconciled.changed) return;
+                chrome.setDebugAttribute(
+                    "data-fairy-editor-group-isolation",
+                    reconciled.remainingPath.length > 0
+                        ? `open:${reconciled.remainingPath.join("/")}`
+                        : `close:${reconciled.closedGroupId}`,
+                );
+                this.events?.onGroupPathAutoExited?.();
+            },
         });
     }
 

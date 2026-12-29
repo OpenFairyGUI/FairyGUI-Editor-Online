@@ -110,6 +110,7 @@ import {
     type EditorPwaManager,
 } from "./runtime/PwaManager";
 import {
+    installLayaTranslationRepaintGuard,
     observeDevicePixelRatioChanges,
     repaintStageDisplayTree,
     syncLayaBrowserPixelRatio,
@@ -243,6 +244,7 @@ export class EditorShell {
         gridBrightness: 30,
     };
     private desktopPanToolEnabled = false;
+    private spacePanShortcutHeld = false;
     private desktopObjectTool: PrimitiveDisplayNodeKind | null = null;
     private activeBranch = "";
     private activeLanguagePath = "";
@@ -302,6 +304,7 @@ export class EditorShell {
         this.chrome = chrome;
         this.mainView = chrome.mainView;
         this.actionUnbinders.push(chrome.bindStatusReporter((message, level) => this.setStatus(message, level)));
+        this.actionUnbinders.push(chrome.bindTransientStatusReporter((message) => this.setTransientStatus(message)));
         this.actionUnbinders.push(chrome.bindLayoutRequester(() => this.layout()));
         this.projectSession = projectSession;
         this.unbindProjectSnapshot = projectSession.onDidResetSnapshot((snapshot, previous) => {
@@ -316,7 +319,7 @@ export class EditorShell {
             activateDocument: (tab) => this.onDocumentActivated(tab),
             requestCloseDocument: (tab, event) => this.requestDocumentTabClose(tab, event),
             closeDocument: (tab) => this.onDocumentClosed(tab),
-            changeGroupPathDepth: (depth) => this.onGroupPathDepthChanged(depth),
+            changeGroupPathDepth: (depth, closedGroupId) => this.onGroupPathDepthChanged(depth, closedGroupId),
             selectPreviewNodes: (nodeIds, primaryNodeId) => this.onPreviewNodesSelected(nodeIds, primaryNodeId),
             runtimePackageLoaded: (result) => this.onRuntimePreviewPackageLoad(result),
             previewViewChanged: (zoom, panX, panY) => this.onPreviewViewChanged(zoom, panX, panY),
@@ -438,15 +441,15 @@ export class EditorShell {
                 this.controllerTimeline.setTestMode(active);
                 if (active) {
                     this.controllerTimeline.stopPlaybackAndClearOverrides();
-                    const zoom = this.publishedTest.getZoom();
-                    const combo = this.toolbar.getChild("viewScale").asComboBox;
-                    const idx = combo.values.indexOf(String(zoom));
-                    if (idx >= 0) combo.selectedIndex = idx;
-                    else combo.text = `${Math.round(zoom * 100)}%`;
+                    this.syncToolbarViewScale(this.publishedTest.getZoom());
                 } else {
                     const view = this.runtimePreview.getViewState();
                     this.onPreviewViewChanged(view.zoom, view.panX, view.panY);
                 }
+            },
+            onZoomChanged: (zoom) => {
+                this.syncToolbarViewScale(zoom);
+                this.setTransientStatus(`测试视口缩放：${Math.round(zoom * 100)}%。`);
             },
             requestLayout: () => this.layout(),
             setDebugAttribute: (name, value) => this.setDebugAttribute(name, value),
@@ -466,6 +469,7 @@ export class EditorShell {
             showEditorWorkspace: () => this.showEditorWorkspace(),
             layout: () => this.layout(),
             saveLayout: () => this.saveDesktopLayoutState(),
+            onGroupPathAutoExited: () => this.syncDisplayNodeSelectionViews(),
         });
         this.authoringDialogs = authoringDialogs.controller;
         this.unbindAuthoringDialogs = authoringDialogs.bind({
@@ -675,8 +679,10 @@ export class EditorShell {
         Laya.stage.on(Laya.Event.KEY_UP, this, this.onStageKeyUp);
         if (typeof window !== "undefined") {
             window.addEventListener("resize", this.onBrowserWindowResize);
+            window.addEventListener("blur", this.onBrowserWindowBlur);
             this.actionUnbinders.push(observeDevicePixelRatioChanges(this.onBrowserWindowResize));
         }
+        this.actionUnbinders.push(installLayaTranslationRepaintGuard());
         this.pwaManager = createEditorPwaManager({
             onUpdateAvailable: () => {
                 this.setStatus("检测到新版编辑器已就绪，保存当前工作后可在“帮助 → 应用新版本并重新加载”中更新。");
@@ -709,6 +715,7 @@ export class EditorShell {
         Laya.stage.off(Laya.Event.KEY_UP, this, this.onStageKeyUp);
         if (typeof window !== "undefined") {
             window.removeEventListener("resize", this.onBrowserWindowResize);
+            window.removeEventListener("blur", this.onBrowserWindowBlur);
         }
         this.unbindProjectSnapshot();
         this.unbindLiveProjectSnapshot();
@@ -1113,10 +1120,17 @@ export class EditorShell {
         return this.documentAuthoring.getScopedNodeIds(component);
     }
 
-    private onGroupPathDepthChanged(targetDepth: number): void {
+    private onGroupPathDepthChanged(targetDepth: number, closedGroupId = ""): void {
         this.clearResourceSelection();
+        const remainingPath = this.getActiveGroupPath();
+        this.setDebugAttribute(
+            "data-fairy-editor-group-isolation",
+            remainingPath.length > 0
+                ? `open:${remainingPath.join("/")}`
+                : `close:${closedGroupId || "root"}`,
+        );
         this.refreshProjectViews();
-        this.setStatus(targetDepth === 0 ? "已退出组隔离。" : `组隔离层级已切换至第 ${targetDepth} 层。`);
+        this.setTransientStatus(targetDepth === 0 ? "已退出组隔离。" : `组隔离层级已切换至第 ${targetDepth} 层。`);
     }
 
     private openSelectedGroup(nodeId: string = this.selectedDisplayNodeId): boolean {
@@ -1126,7 +1140,7 @@ export class EditorShell {
         this.refreshProjectViews();
         this.setDebugAttribute("data-fairy-editor-group-isolation", `open:${path.join("/")}`);
         const group = this.getSelectedComponent()?.children.find((node) => node.id === nodeId);
-        this.setStatus(`已进入组 ${group?.name || nodeId}，当前选区限定为其直接子元件。`);
+        this.setTransientStatus(`已进入组 ${group?.name || nodeId}，可在画布或显示列表选择子元件。`);
         return true;
     }
 
@@ -1136,7 +1150,7 @@ export class EditorShell {
         this.clearResourceSelection();
         this.refreshProjectViews();
         this.setDebugAttribute("data-fairy-editor-group-isolation", `close:${closedGroupId}`);
-        this.setStatus("已退出当前组隔离层级。");
+        this.setTransientStatus("已退出当前组隔离层级。");
     }
 
     private getActiveDocumentTab(): DesktopDocumentTab | null {
@@ -1160,7 +1174,7 @@ export class EditorShell {
     private onDocumentActivated(documentTab: DesktopDocumentTab): void {
         this.finishDocumentActivation(documentTab);
         const component = this.getSelectedComponent();
-        this.setStatus(`已切换文档：${component?.name || documentTab.componentId}。`);
+        this.setTransientStatus(`已切换文档：${component?.name || documentTab.componentId}。`);
     }
 
     private createEditorDialogContext(): EditorDialogContext {
@@ -1180,8 +1194,8 @@ export class EditorShell {
         this.onDocumentClosed(documentTab);
     }
 
-    private isSoleDirtyComponentTab(documentTab: DesktopDocumentTab): boolean {
-        return this.projectSession.isSoleDirtyComponent(documentTab.packageId, documentTab.componentId);
+    private canFallbackSoleComponentTabToFullSave(documentTab: DesktopDocumentTab): boolean {
+        return this.projectSession.isSoleChangedResourceComponent(documentTab.packageId, documentTab.componentId);
     }
 
     private formatDocumentTabLabel(documentTab: DesktopDocumentTab): string {
@@ -1213,15 +1227,23 @@ export class EditorShell {
         void requestSaveConfirmDialog(this.createEditorDialogContext(), [label], "保存修改").then(async (choice) => {
             if (this.disposed || choice === "cancel") return;
             if (choice === "yes") {
-                const useFullSave = this.isSoleDirtyComponentTab(documentTab)
-                    || this.projectSession.workspaceLifecycle.hasDirectoryBinding()
+                const requireFullSave = this.projectSession.workspaceLifecycle.hasDirectoryBinding()
                     || !this.projectSession.canSaveComponents();
-                if (useFullSave) {
+                if (requireFullSave) {
                     await this.workspaceLifecycle.save();
                     if (this.disposed || this.projectSession.getAuthoritativeDirtyDocumentIds().has(tabId)) return;
                 } else {
-                    const saved = await this.saveComponentChanges(selector, label);
-                    if (this.disposed || !saved) return;
+                    const allowFullSaveFallback = this.canFallbackSoleComponentTabToFullSave(documentTab);
+                    const outcome = await this.saveComponentChanges(selector, label, {
+                        allowFullSaveFallback,
+                    });
+                    if (this.disposed) return;
+                    if (outcome === "fallback_full_save") {
+                        await this.workspaceLifecycle.save();
+                        if (this.disposed || this.projectSession.getAuthoritativeDirtyDocumentIds().has(tabId)) return;
+                    } else if (outcome !== "saved") {
+                        return;
+                    }
                 }
                 this.documentAuthoring.close(documentTab);
                 this.onDocumentClosed(documentTab, `已保存并关闭组件：${label}。`);
@@ -1862,16 +1884,24 @@ export class EditorShell {
         this.showActionMenu(menu, anchor, "graph-point", `顶点 #${pointIndex + 1} 菜单已打开。`);
     }
 
-    private onPreviewViewChanged(zoom: number, panX: number, panY: number): void {
+    private syncToolbarViewScale(zoom: number): void {
         const combo = this.toolbar.getChild("viewScale").asComboBox;
         const index = combo.values.indexOf(String(zoom));
-        if (index >= 0) {
-            combo.selectedIndex = index;
-            combo.text = combo.items[index] || `${Math.round(zoom * 100)}%`;
-        } else {
-            combo.selectedIndex = -1;
-            combo.text = `${Math.round(zoom * 100)}%`;
+        const targetIndex = index >= 0 ? index : -1;
+        const targetText = index >= 0
+            ? (combo.items[index] || `${Math.round(zoom * 100)}%`)
+            : `${Math.round(zoom * 100)}%`;
+        if (combo.selectedIndex !== targetIndex) {
+            combo.selectedIndex = targetIndex;
         }
+        if (combo.text !== targetText) {
+            combo.text = targetText;
+        }
+    }
+
+    private onPreviewViewChanged(zoom: number, _panX: number, _panY: number): void {
+        if (this.publishedTest.isActive()) return;
+        this.syncToolbarViewScale(zoom);
     }
 
     private enqueueAuthoringOperation(task: () => Promise<boolean>): Promise<boolean>;
@@ -2119,6 +2149,14 @@ export class EditorShell {
         this.layout();
     };
 
+    private readonly onBrowserWindowBlur = (): void => {
+        if (this.disposed) return;
+        this.spacePanShortcutHeld = false;
+        this.runtimePreview.setPanShortcutActive(this.desktopPanToolEnabled);
+        this.publishedTest.setPanShortcutActive(false);
+        this.panels.document.getController("editType").selectedIndex = this.desktopPanToolEnabled ? 1 : 0;
+    };
+
     private onStageResize(): void {
         if (typeof fgui.GRoot?.inst?.setSize === "function" && Laya.stage.width > 0 && Laya.stage.height > 0) {
             fgui.GRoot.inst.setSize(Laya.stage.width, Laya.stage.height);
@@ -2153,6 +2191,13 @@ export class EditorShell {
     }
 
     private onStageKeyDown(event: Laya.Event): void {
+        if ((event.key === " " || event.key === "Space") && this.spacePanShortcutHeld) {
+            const nativeRepeat = Boolean((event as unknown as { nativeEvent?: { repeat?: boolean } }).nativeEvent?.repeat);
+            if (nativeRepeat) {
+                event.preventDefault();
+                return;
+            }
+        }
         this.setDebugAttribute("data-fairy-editor-last-key", event.key);
         this.setDebugAttribute(
             "data-fairy-editor-canvas-focus",
@@ -2180,6 +2225,19 @@ export class EditorShell {
         if (event.key === "F9" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
             event.preventDefault();
             this.runEditorAction("publish");
+            return;
+        }
+        if (
+            event.key === "F8"
+            && !event.ctrlKey
+            && !event.metaKey
+            && !event.altKey
+            && !event.shiftKey
+            && !this.publishedTest.isActive()
+            && this.selectedDisplayNodeIds.length > 0
+        ) {
+            event.preventDefault();
+            this.displayListAuthoring.toggleSelectedDisplayNodesLock();
             return;
         }
         if (this.handleTransitionListKey(event)) return;
@@ -2300,10 +2358,16 @@ export class EditorShell {
         } else if (this.controllerTimeline.cancelTimelineDrag(true)) {
             this.setStatus("已取消时间轴拖拽。");
         } else if (this.runtimePreview.cancelActiveInteraction()) {
-            this.setStatus("已取消画布拖拽。");
+            this.setTransientStatus("已取消画布拖拽。");
         } else if (this.runtimePreview.cancelGraphPointEditing()) {
             this.setDebugAttribute("data-fairy-editor-graph-point-editing", "inactive");
-            this.setStatus("已退出多边形路径编辑。");
+            this.setTransientStatus("已退出多边形路径编辑。");
+        } else if (this.selectedDisplayNodeIds.length > 0 && this.runtimePreview.hasCanvasFocus()) {
+            this.clearDisplayNodeSelection();
+            this.syncDisplayNodeSelectionViews();
+            this.setTransientStatus("已清空画布选区。");
+        } else if (this.getActiveGroupPath().length > 0) {
+            this.closeSelectedGroup();
         } else {
             return false;
         }
@@ -2312,26 +2376,36 @@ export class EditorShell {
     }
 
     private handleCanvasPanKey(event: Laya.Event): boolean {
-        if ((event.key !== " " && event.key !== "Space") || !this.runtimePreview.hasCanvasFocus()) return false;
+        if (event.key !== " " && event.key !== "Space") return false;
+        if (this.controllerTimeline.isTimelineFocused()) return false;
+        if (this.publishedTest.isActive()) {
+            event.preventDefault();
+            const nativeRepeat = Boolean((event as unknown as { nativeEvent?: { repeat?: boolean } }).nativeEvent?.repeat);
+            if (this.spacePanShortcutHeld || nativeRepeat) return true;
+            this.spacePanShortcutHeld = true;
+            this.publishedTest.setPanShortcutActive(true);
+            this.setTransientStatus("按住空格拖拽可平移测试视口。");
+            return true;
+        }
+        if (!this.runtimePreview.hasCanvasFocus() && !this.runtimePreview.isPointerInsideViewport()) return false;
         event.preventDefault();
+        const nativeRepeat = Boolean((event as unknown as { nativeEvent?: { repeat?: boolean } }).nativeEvent?.repeat);
+        if (this.spacePanShortcutHeld || nativeRepeat) return true;
+        this.spacePanShortcutHeld = true;
         this.runtimePreview.setPanShortcutActive(true);
         this.panels.document.getController("editType").selectedIndex = 1;
-        this.setStatus("按住空格拖拽可平移画布。");
+        this.setTransientStatus("按住空格拖拽可平移画布。");
         return true;
     }
 
     private handleModifiedEditorKey(event: Laya.Event): void {
         const key = event.key.toLowerCase();
-        const canvasFocused = this.runtimePreview.hasCanvasFocus();
+        const nativeEvent = (event as unknown as { nativeEvent?: Event }).nativeEvent;
         if (this.publishedTest.isActive() && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
             event.preventDefault();
-            const nextZoom = key === "0" || key === "1"
-                ? 1
-                : this.publishedTest.getZoom() * (key === "-" ? 0.8 : 1.25);
-            this.publishedTest.setZoom(nextZoom);
-            const combo = this.toolbar.getChild("viewScale").asComboBox;
-            combo.text = `${Math.round(this.publishedTest.getZoom() * 100)}%`;
-            this.setStatus(`测试视口缩放：${Math.round(this.publishedTest.getZoom() * 100)}%。`);
+            nativeEvent?.preventDefault?.();
+            if (key === "0" || key === "1") this.publishedTest.resetView();
+            else this.publishedTest.adjustZoom(key === "-" ? 1 / 1.25 : 1.25);
             return;
         }
         if (this.controllerTimeline.isTimelineFocused() && !event.altKey && !event.shiftKey) {
@@ -2346,13 +2420,38 @@ export class EditorShell {
                 return;
             }
         }
-        if (canvasFocused && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
+        if (
+            !event.altKey
+            && !event.shiftKey
+            && !this.publishedTest.isActive()
+            && !this.controllerTimeline.isTimelineFocused()
+            && this.selectedDisplayNodeIds.length > 0
+            && (this.runtimePreview.hasCanvasFocus() || this.hierarchyKeyboardActive)
+        ) {
+            const depthDirection = event.key === "ArrowUp"
+                ? "forward"
+                : event.key === "ArrowDown"
+                    ? "backward"
+                    : event.key === "ArrowRight"
+                        ? "top"
+                        : event.key === "ArrowLeft"
+                            ? "bottom"
+                            : null;
+            if (depthDirection) {
+                event.preventDefault();
+                nativeEvent?.preventDefault?.();
+                void this.displayListAuthoring.adjustSelectedDisplayNodeDepth(depthDirection);
+                return;
+            }
+        }
+        if (this.runtimePreview.isViewportVisible() && (key === "=" || key === "+" || key === "-" || key === "0" || key === "1")) {
             event.preventDefault();
+            nativeEvent?.preventDefault?.();
             if (key === "0") this.runtimePreview.fitToViewport();
             else if (key === "1") this.runtimePreview.resetView();
-            else this.runtimePreview.adjustZoom(key === "-" ? 0.8 : 1.25);
+            else this.runtimePreview.adjustZoom(key === "-" ? 1 / 1.25 : 1.25);
             const view = this.runtimePreview.getViewState();
-            this.setStatus(`画布缩放 ${Math.round(view.zoom * 100)}%（平移 ${view.panX},${view.panY}）。`);
+            this.setTransientStatus(`画布缩放 ${Math.round(view.zoom * 100)}%（平移 ${view.panX},${view.panY}）。`);
         } else if (key === "z" && event.shiftKey && this.commandAdapter.canRedo()) {
             event.preventDefault();
             void this.redoCommand();
@@ -2388,7 +2487,7 @@ export class EditorShell {
             "data-fairy-editor-canvas-snap",
             this.desktopSnapEnabled ? `${this.canvasSettings.gridSize}px` : "off",
         );
-        this.setStatus(`网格吸附已${this.desktopSnapEnabled ? `开启（${this.canvasSettings.gridSize}px）` : "关闭"}。`);
+        this.setTransientStatus(`网格吸附已${this.desktopSnapEnabled ? `开启（${this.canvasSettings.gridSize}px）` : "关闭"}。`);
     }
 
     private handleEditorShortcut(id: EditorShortcutId, event: Laya.Event): void {
@@ -2399,7 +2498,9 @@ export class EditorShell {
 
     private onStageKeyUp(event: Laya.Event): void {
         if (event.key === " " || event.key === "Space") {
+            this.spacePanShortcutHeld = false;
             this.runtimePreview.setPanShortcutActive(this.desktopPanToolEnabled);
+            this.publishedTest.setPanShortcutActive(false);
             this.panels.document.getController("editType").selectedIndex = this.desktopPanToolEnabled ? 1 : 0;
         }
     }
@@ -2409,20 +2510,22 @@ export class EditorShell {
         this.desktopObjectTool = null;
         this.runtimePreview.setCreationMode(false);
         this.desktopPanToolEnabled = enabled;
+        this.spacePanShortcutHeld = false;
         this.runtimePreview.setPanShortcutActive(enabled);
         this.setDebugAttribute("data-fairy-editor-canvas-tool", enabled ? "pan" : "select");
-        this.setStatus(enabled ? "已切换到画布平移工具。" : "已切换到画布选择工具。");
+        this.setTransientStatus(enabled ? "已切换到画布平移工具。" : "已切换到画布选择工具。");
     }
 
     private setDesktopObjectTool(kind: PrimitiveDisplayNodeKind | null): void {
         this.controllerTimeline.setKeyboardActive(false);
         this.desktopObjectTool = kind;
         this.desktopPanToolEnabled = false;
+        this.spacePanShortcutHeld = false;
         this.runtimePreview.setPanShortcutActive(false);
         this.runtimePreview.setCreationMode(!!kind);
         this.panels.document.getController("editType").selectedIndex = 0;
         this.setDebugAttribute("data-fairy-editor-canvas-tool", kind ? `create-${kind}` : "select");
-        if (kind) this.setStatus(`已选择创建工具，请在画布中点击放置对象。`);
+        if (kind) this.setTransientStatus(`已选择创建工具，请在画布中点击放置对象。`);
     }
 
     private async placeDesktopPrimitive(point: { x: number; y: number }): Promise<boolean> {
@@ -2719,10 +2822,11 @@ export class EditorShell {
             this.setStatus("当前工作区已绑定本地目录，请使用完整保存（Ctrl+S）以保持目录写回一致性。");
             return false;
         }
-        return this.saveComponentChanges(
+        const outcome = await this.saveComponentChanges(
             { packageId: activeTab.packageId, componentResourceId: activeTab.componentId },
             label,
         );
+        return outcome === "saved";
     }
 
     private revertComponentChanges(
@@ -2748,30 +2852,40 @@ export class EditorShell {
         });
     }
 
-    private saveComponentChanges(
+    private async saveComponentChanges(
         selector: { packageId: string; componentResourceId: string },
         label: string,
-    ): Promise<boolean> {
-        return this.enqueueAuthoringOperation(async () => {
+        options?: { allowFullSaveFallback?: boolean },
+    ): Promise<"saved" | "fallback_full_save" | "failed"> {
+        let outcome: "saved" | "fallback_full_save" | "failed" = "failed";
+        await this.enqueueAuthoringOperation(async () => {
             const result = await this.projectSession.saveComponentsNow([selector]);
             if (!result.ok) {
-                const detail = result.reason ? `${result.code}/${result.reason}` : result.code;
-                this.setDebugAttribute("data-fairy-editor-component-save", `failed:${detail}`);
-                const hint = result.reason === "component_manifest_changed"
+                const requiresFullSave = result.code === "scoped_save_unavailable_for_memory_session"
+                    || result.reason === "component_manifest_changed"
                     || result.reason === "unsaved_dependency"
                     || result.reason === "component_not_in_baseline"
                     || result.reason === "package_manifest_changed"
-                    ? "请使用完整保存（Ctrl+S）。"
-                    : "";
+                    || result.reason === "no_baseline_on_storage"
+                    || result.reason === "storage_out_of_sync";
+                if (options?.allowFullSaveFallback && requiresFullSave) {
+                    outcome = "fallback_full_save";
+                    return;
+                }
+                const detail = result.reason ? `${result.code}/${result.reason}` : result.code;
+                this.setDebugAttribute("data-fairy-editor-component-save", `failed:${detail}`);
+                const hint = requiresFullSave ? "请使用完整保存（Ctrl+S）。" : "";
                 this.setStatus(`保存组件“${label}”失败：${result.message}${hint ? ` ${hint}` : ""}`, "error");
-                return false;
+                outcome = "failed";
+                return;
             }
             this.setDebugAttribute("data-fairy-editor-component-save", `ok:r${result.revision}`);
             this.setStatus(
                 `已保存组件“${label}”（写入 ${result.writtenPaths.length} 个文件${result.dirty ? "，仍有其他未保存修改" : "，工作区已全部保存"}）。`,
             );
-            return true;
+            outcome = "saved";
         });
+        return outcome;
     }
 
     private showSessionCheckpoints(): void {
@@ -3476,8 +3590,9 @@ export class EditorShell {
         const zoom = Number(this.toolbar.getChild("viewScale").asComboBox.value);
         if (!Number.isFinite(zoom) || zoom <= 0) return;
         if (this.publishedTest.isActive()) {
-            this.publishedTest.setZoom(zoom);
-            this.setStatus(`测试视口缩放：${Math.round(zoom * 100)}%。`);
+            this.publishedTest.setZoom(zoom, false);
+            this.syncToolbarViewScale(this.publishedTest.getZoom());
+            this.setTransientStatus(`测试视口缩放：${Math.round(this.publishedTest.getZoom() * 100)}%。`);
             return;
         }
         const view = this.runtimePreview.getViewState();
@@ -3628,14 +3743,59 @@ export class EditorShell {
         }
 
         const tree = this.panels.hierarchy.getChild("list").asTree;
-        const selectedNodeIds = [...new Set(tree.getSelection().flatMap((index) => {
+        const component = this.getSelectedComponent();
+        const nodeById = new Map((component?.children || []).map((node) => [node.id, node]));
+        const selectedTreeItems = tree.getSelection().flatMap((index) => {
             const item = tree.getChildAt(index);
             const itemData = item?.treeNode?.data as HierarchyItemData | null;
-            return itemData && itemData.componentId === data.componentId ? [itemData.nodeId] : [];
-        }))];
-        const primaryNodeId = selectedNodeIds.includes(data.nodeId)
-            ? data.nodeId
-            : selectedNodeIds[selectedNodeIds.length - 1] || "";
+            return item && item.treeNode && itemData && itemData.componentId === data.componentId
+                ? [{ treeNode: item.treeNode, nodeId: itemData.nodeId }]
+                : [];
+        });
+        let selectedNodeIds: string[];
+        let primaryNodeId: string;
+        if (selectedTreeItems.length <= 1) {
+            const groupChanged = this.documentAuthoring.syncGroupPathForNode(data.nodeId);
+            if (groupChanged) {
+                const nextPath = this.getActiveGroupPath(component);
+                this.projectExplorer.expandHierarchyGroupPathInPlace(nextPath);
+                this.setDebugAttribute(
+                    "data-fairy-editor-group-isolation",
+                    nextPath.length > 0 ? `open:${nextPath.join("/")}` : "close:root",
+                );
+            }
+            selectedNodeIds = [data.nodeId];
+            primaryNodeId = data.nodeId;
+        } else {
+            const activeGroupId = this.getActiveGroupPath(component).slice(-1)[0] || "";
+            const inScopeIds: string[] = [];
+            for (const entry of selectedTreeItems) {
+                const node = nodeById.get(entry.nodeId);
+                if (node && (node.group || "") === activeGroupId) {
+                    inScopeIds.push(entry.nodeId);
+                } else {
+                    tree.unselectNode(entry.treeNode);
+                }
+            }
+            if (inScopeIds.length > 0) {
+                selectedNodeIds = [...new Set(inScopeIds)];
+                primaryNodeId = selectedNodeIds.includes(data.nodeId)
+                    ? data.nodeId
+                    : selectedNodeIds[selectedNodeIds.length - 1] || "";
+            } else {
+                const groupChanged = this.documentAuthoring.syncGroupPathForNode(data.nodeId);
+                if (groupChanged) {
+                    const nextPath = this.getActiveGroupPath(component);
+                    this.projectExplorer.expandHierarchyGroupPathInPlace(nextPath);
+                    this.setDebugAttribute(
+                        "data-fairy-editor-group-isolation",
+                        nextPath.length > 0 ? `open:${nextPath.join("/")}` : "close:root",
+                    );
+                }
+                selectedNodeIds = [data.nodeId];
+                primaryNodeId = data.nodeId;
+            }
+        }
         this.documentAuthoring.setActiveSelection(
             this.selectedPackageId,
             data.componentId,

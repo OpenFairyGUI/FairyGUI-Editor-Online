@@ -40,8 +40,10 @@ export class EditorShellChrome {
     private readonly toolMenuContributions = new Map<string, EditorToolMenuContribution>();
     private readonly toolMenuProviders = new Set<EditorToolMenuProvider>();
     private statusReporter: ((message: string, level: DesktopConsoleLevel) => void) | null = null;
+    private transientStatusReporter: ((message: string) => void) | null = null;
     private layoutRequester: (() => void) | null = null;
     private readonly layoutParticipants = new Set<() => void>();
+    private readonly debugAttributeValues = new Map<string, string>();
     private savingState = false;
     private disposed = false;
 
@@ -113,6 +115,7 @@ export class EditorShellChrome {
         this.statusReporter = null;
         this.layoutRequester = null;
         this.layoutParticipants.clear();
+        this.debugAttributeValues.clear();
         for (const panel of this.roots) {
             panel.removeFromParent();
             panel.dispose();
@@ -124,6 +127,14 @@ export class EditorShellChrome {
         this.statusReporter = reporter;
         return () => {
             if (this.statusReporter === reporter) this.statusReporter = null;
+        };
+    }
+
+    bindTransientStatusReporter(reporter: (message: string) => void): () => void {
+        if (this.transientStatusReporter) throw new Error("Shell transient status reporter is already bound.");
+        this.transientStatusReporter = reporter;
+        return () => {
+            if (this.transientStatusReporter === reporter) this.transientStatusReporter = null;
         };
     }
 
@@ -157,8 +168,19 @@ export class EditorShellChrome {
         this.setDebugAttribute("data-fairy-editor-status", message);
     }
 
+    setTransientStatus(message: string): void {
+        if (this.transientStatusReporter) {
+            this.transientStatusReporter(message);
+            return;
+        }
+        this.statusLine.title = message;
+        this.setDebugAttribute("data-fairy-editor-status", message);
+    }
+
     setDebugAttribute(name: string, value: string): void {
         if (this.disposed) return;
+        if (this.debugAttributeValues.get(name) === value) return;
+        this.debugAttributeValues.set(name, value);
         if (typeof document !== "undefined" && document.body) document.body.setAttribute(name, value);
     }
 

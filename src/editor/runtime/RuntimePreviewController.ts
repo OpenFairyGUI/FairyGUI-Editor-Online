@@ -36,6 +36,21 @@ import {
     fairyGuiColorToRuntimeColor,
 } from "./FairyGuiColor";
 import { setDisplayObjectPixelSnap } from "./DisplayQuality";
+import {
+    collectGroupDescendantIds,
+    getTopLevelSelectedNodeIds,
+    isGroupSolverNode,
+    resolveGroupNodeHitTarget,
+    solveGroupResize,
+    solveGroupRotation,
+    solveGroupTranslation,
+    type GroupSolverNode,
+    type GroupSolverNodePatch,
+} from "./GroupLayoutSolver";
+import {
+    computeDesktopGroupRenderDepths,
+    getDesktopGroupOrderedNodeIds,
+} from "./DesktopGroupIsolation";
 
 export type RuntimePreviewSelectionHandler = (
     nodeIds: string[],
@@ -96,6 +111,15 @@ interface RuntimePreviewBinding {
     object: fgui.GObject;
 }
 
+interface RuntimePreviewObjectSnapshot {
+    object: fgui.GObject;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    rotation: number;
+}
+
 interface RuntimePreviewDragItem {
     nodeId: string;
     object: fgui.GObject;
@@ -106,9 +130,14 @@ interface RuntimePreviewDragItem {
 
 interface RuntimePreviewDragState {
     touchId: number;
+    startedAt: number;
     startStagePointer: DesktopCanvasPoint;
     startLocalPointer: DesktopCanvasPoint;
     items: RuntimePreviewDragItem[];
+    topLevelNodeIds: string[];
+    solverNodes: GroupSolverNode[];
+    startStates: Map<string, RuntimePreviewObjectSnapshot>;
+    appliedNodeIds: Set<string>;
     moved: boolean;
 }
 
@@ -137,7 +166,11 @@ interface RuntimePreviewResizeState {
     startLocalPointer: DesktopCanvasPoint;
     startBounds: { x: number; y: number; width: number; height: number };
     items: RuntimePreviewResizeItem[];
+    topLevelItems: RuntimePreviewResizeItem[];
     targets: RuntimePreviewNodeTransform[];
+    solverNodes: GroupSolverNode[];
+    startStates: Map<string, RuntimePreviewObjectSnapshot>;
+    appliedNodeIds: Set<string>;
     moved: boolean;
 }
 
@@ -163,7 +196,12 @@ interface RuntimePreviewRotateState {
     centerProject: DesktopCanvasPoint;
     startStagePointer: DesktopCanvasPoint;
     items: RuntimePreviewRotateItem[];
+    topLevelNodeIds: string[];
+    usesGroupSolver: boolean;
     targets: RuntimePreviewNodeRotation[];
+    solverNodes: GroupSolverNode[];
+    startStates: Map<string, RuntimePreviewObjectSnapshot>;
+    appliedNodeIds: Set<string>;
     moved: boolean;
 }
 
@@ -214,6 +252,13 @@ const GRAPH_POINT_HANDLE_NAME = "runtimePreviewGraphPointHandle";
 const EDITING_VERTICES_BAR_NAME = "runtimePreviewEditingVerticesBar";
 const INLINE_TEXT_EDITOR_NAME = "runtimePreviewInlineTextEditor";
 const DOUBLE_CLICK_INTERVAL_MS = 600;
+const DOUBLE_CLICK_MAX_DISTANCE_PX = 12;
+const DRAG_START_GRACE_MS = 100;
+const DRAG_START_FAST_DISTANCE_PX = 10;
+const GROUP_ISOLATION_DIMMED_ALPHA = 0.3;
+const GROUP_SELECTION_FRAME_COLOR = "#1cbb74";
+const DEFAULT_SELECTION_FRAME_COLOR = "#6db8ff";
+const DEFAULT_RESIZE_HANDLE_FILL_COLOR = "#3f9ee8";
 const MIN_CANVAS_ZOOM = 0.25;
 const MAX_CANVAS_ZOOM = 16;
 const RESIZE_HANDLE_SPECS: Array<{
@@ -277,6 +322,7 @@ export class RuntimePreviewController {
     private inlineTextSession: RuntimePreviewInlineTextSession | null = null;
     private activeResizeCursor = "";
     private lastEmptyClickAt = 0;
+    private lastEmptyClickStagePointer: DesktopCanvasPoint | null = null;
     private previewRoot: fgui.GComponent | null = null;
     private previewPackageName = "";
     private previewComponentId = "";
@@ -290,9 +336,12 @@ export class RuntimePreviewController {
     private readonly authoringProxyIds = new Set<string>();
     private editorHiddenNodeIds = new Set<string>();
     private scopedNodeIds: Set<string> | null = null;
+    private activeGroupId = "";
+    private activeGroupPath: string[] = [];
     private showAllInvisibleNodes = false;
     private previewGearOverridesComponentId = "";
     private previewGearOverrides: ReadonlyMap<string, AuthoringNodeVisualOverride> | null = null;
+    private previewLockedGearOverrides: ReadonlyMap<string, AuthoringNodeVisualOverride> | null = null;
     private previewTransitionOverridesComponentId = "";
     private previewTransitionOverrides: ReadonlyMap<string, AuthoringNodeVisualOverride> | null = null;
     private publishedRuntimeNodeOrder: string[] = [];
@@ -321,11 +370,24 @@ export class RuntimePreviewController {
     private zoom = 1;
     private panX = 0;
     private panY = 0;
+    private panRafId: number | null = null;
+    private pendingPanCommit = false;
+    private lastRootLayoutX = 0;
+    private lastRootLayoutY = 0;
+    private hasRootLayoutPosition = false;
+    private canvasBackgroundSignature = "";
+    private componentCanvasGraphicsSignature = "";
+    private selectionFrameStyleSignature = "";
+    private resizeHandleFillColor = DEFAULT_RESIZE_HANDLE_FILL_COLOR;
+    private projectedNodeById = new Map<string, ProjectSnapshotDisplayNode>();
+    private projectedNodeMapSource: ProjectSnapshotComponent | null = null;
+    private restoreOwnerScrollPaneContentSize: (() => void) | null = null;
     private canvasFocused = false;
     private creationMode = false;
     private objectPickMode = false;
     private lastClickNodeId = "";
     private lastClickAt = 0;
+    private lastClickStagePointer: DesktopCanvasPoint | null = null;
     private refreshRevision = 0;
     private currentLoadPromise: Promise<void> | null = null;
     private disposed = false;
@@ -449,21 +511,28 @@ export class RuntimePreviewController {
         }
 
         Laya.stage.on(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
+        Laya.stage.on(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onStageRightMouseDown);
         Laya.stage.on(Laya.Event.MOUSE_WHEEL, this, this.onStageMouseWheel);
     }
 
     dispose(): void {
         this.disposed = true;
+        this.cancelPendingPanFrame();
         this.refreshRevision += 1;
+        this.panShortcutActive = false;
         this.setResizeCursor("");
         this.cancelInlineTextEdit();
         this.clearPreview();
+        this.restoreOwnerScrollPaneContentSize?.();
+        this.restoreOwnerScrollPaneContentSize = null;
         this.previewGearOverrides = null;
+        this.previewLockedGearOverrides = null;
         this.previewGearOverridesComponentId = "";
         this.previewTransitionOverrides = null;
         this.previewTransitionOverridesComponentId = "";
         this.runtimePackageLoader.reset();
         Laya.stage.off(Laya.Event.MOUSE_DOWN, this, this.onStageMouseDown);
+        Laya.stage.off(Laya.Event.RIGHT_MOUSE_DOWN, this, this.onStageRightMouseDown);
         Laya.stage.off(Laya.Event.MOUSE_WHEEL, this, this.onStageMouseWheel);
         if (this.selectionFrame.parent) {
             this.owner.removeChild(this.selectionFrame, true);
@@ -622,6 +691,7 @@ export class RuntimePreviewController {
         this.refreshRevision += 1;
         this.clearPreview();
         this.previewGearOverrides = null;
+        this.previewLockedGearOverrides = null;
         this.previewGearOverridesComponentId = "";
         this.previewTransitionOverrides = null;
         this.previewTransitionOverridesComponentId = "";
@@ -723,14 +793,19 @@ export class RuntimePreviewController {
     }
 
     layout(): void {
-        if (this.owner.scrollPane) {
-            this.owner.scrollPane.setPosX(0, false);
-            this.owner.scrollPane.setPosY(0, false);
+        this.cancelPendingPanFrame();
+        const scrollPane = this.owner.scrollPane;
+        if (scrollPane) {
+            if (scrollPane.posX !== 0) scrollPane.setPosX(0, false);
+            if (scrollPane.posY !== 0) scrollPane.setPosY(0, false);
         }
         this.layoutBackground();
 
         const root = this.previewRoot;
-        if (!root) return;
+        if (!root) {
+            this.hasRootLayoutPosition = false;
+            return;
+        }
 
         const viewportWidth = Math.max(1, this.viewport.width);
         const viewportHeight = Math.max(1, this.viewport.height);
@@ -748,8 +823,13 @@ export class RuntimePreviewController {
             root.setPivot(0, 0, false);
         }
         this.layoutComponentCanvas(x, y, width, height, scale);
-        root.setScale(scale, scale);
+        if (root.scaleX !== scale || root.scaleY !== scale) {
+            root.setScale(scale, scale);
+        }
         root.setXY(x, y);
+        this.lastRootLayoutX = x;
+        this.lastRootLayoutY = y;
+        this.hasRootLayoutPosition = true;
         this.ensureBaseLayerOrder(root);
         this.updateSelectionFrame();
         this.layoutInlineTextEditor();
@@ -806,9 +886,11 @@ export class RuntimePreviewController {
     setPreviewGearOverrides(
         componentId: string,
         overrides: ReadonlyMap<string, AuthoringNodeVisualOverride> | null,
+        lockedOverrides: ReadonlyMap<string, AuthoringNodeVisualOverride> | null = overrides,
     ): void {
         this.previewGearOverridesComponentId = componentId;
         this.previewGearOverrides = overrides && overrides.size > 0 ? new Map(overrides) : null;
+        this.previewLockedGearOverrides = lockedOverrides && lockedOverrides.size > 0 ? new Map(lockedOverrides) : null;
         if (this.projectedComponent && this.previewComponentId === componentId) {
             this.synchronizeAuthoringObjects(this.projectedComponent);
         }
@@ -825,12 +907,57 @@ export class RuntimePreviewController {
         }
     }
 
-    setScopedNodeIds(nodeIds: Iterable<string> | null): void {
+    setScopedNodeIds(
+        nodeIds: Iterable<string> | null,
+        activeGroupId = "",
+        activeGroupPath: readonly string[] = activeGroupId ? [activeGroupId] : [],
+    ): void {
+        const nextPath = activeGroupPath.length > 0
+            ? [...activeGroupPath]
+            : (activeGroupId ? [activeGroupId] : []);
+        const pathChanged = nextPath.length !== this.activeGroupPath.length
+            || nextPath.some((id, index) => id !== this.activeGroupPath[index])
+            || activeGroupId !== this.activeGroupId;
         this.scopedNodeIds = nodeIds ? new Set(nodeIds) : null;
+        this.activeGroupId = activeGroupId;
+        this.activeGroupPath = nextPath;
+        if (pathChanged && this.projectedComponent && this.previewRoot) {
+            this.synchronizeAuthoringObjects(this.projectedComponent);
+        }
     }
 
     hasCanvasFocus(): boolean {
-        return !!this.previewRoot && this.canvasFocused;
+        return Boolean(
+            this.previewRoot
+            && this.canvasFocused
+            && this.isViewportVisible(),
+        );
+    }
+
+    isViewportVisible(): boolean {
+        if (!this.previewRoot || !this.viewport.displayObject?.displayedInStage) return false;
+        let current: fgui.GObject | null = this.viewport;
+        while (current) {
+            if (!current.visible) return false;
+            current = current.parent;
+        }
+        let sprite: Laya.Node | null = this.viewport.displayObject;
+        while (sprite) {
+            if ("visible" in sprite && (sprite as Laya.Sprite).visible === false) return false;
+            sprite = sprite.parent;
+        }
+        return true;
+    }
+
+    isPointerInsideViewport(stageX?: number, stageY?: number): boolean {
+        if (!this.isViewportVisible()) return false;
+        const x = stageX ?? (typeof Laya !== "undefined" && Laya.stage ? Laya.stage.mouseX : -1);
+        const y = stageY ?? (typeof Laya !== "undefined" && Laya.stage ? Laya.stage.mouseY : -1);
+        const point = this.viewport.globalToLocal(x, y);
+        return point.x >= 0
+            && point.y >= 0
+            && point.x <= this.viewport.width
+            && point.y <= this.viewport.height;
     }
 
     requiresRuntimePublish(): boolean {
@@ -866,6 +993,7 @@ export class RuntimePreviewController {
 
     setPanShortcutActive(active: boolean): void {
         this.panShortcutActive = active;
+        this.syncCanvasCursor();
     }
 
     setCreationMode(active: boolean): void {
@@ -1015,6 +1143,15 @@ export class RuntimePreviewController {
         if (!object) return;
 
         this.applyObjectState(object, state);
+        if (this.projectedComponent && this.activeGroupPath.length > 0 && !isGroupSolverNode(state)) {
+            const { maxDepth, depths } = computeDesktopGroupRenderDepths(
+                this.projectedComponent.children,
+                this.activeGroupPath,
+            );
+            if (maxDepth > 0 && (depths.get(state.id) ?? 0) < maxDepth) {
+                object.alpha *= GROUP_ISOLATION_DIMMED_ALPHA;
+            }
+        }
         this.updateSelectionFrame();
     }
 
@@ -1064,6 +1201,8 @@ export class RuntimePreviewController {
                 object.visible = false;
             }
         }
+        const nodeById = new Map(component.children.map((child) => [child.id, child]));
+        const groupVisualOffsets = new Map<string, { dx: number; dy: number; visible: boolean; alpha?: number }>();
         for (const child of component.children) {
             const nextSignature = this.getNodeVisualSignature(child);
             let object = this.findPreviewObjectById(child.id);
@@ -1091,7 +1230,7 @@ export class RuntimePreviewController {
                 this.authoringProxyIds.add(child.id);
                 this.runtimePublishRequired = true;
             }
-            this.applyObjectState(object, child);
+            this.applyObjectState(object, child, nodeById);
             const gearOverride = this.previewGearOverridesComponentId === component.id
                 ? this.previewGearOverrides?.get(child.id)
                 : undefined;
@@ -1100,12 +1239,69 @@ export class RuntimePreviewController {
                 ? this.previewTransitionOverrides?.get(child.id)
                 : undefined;
             if (transitionOverride) this.applyVisualOverride(object, child, transitionOverride);
+            if (isGroupSolverNode(child)) {
+                const dx = object.x - child.x;
+                const dy = object.y - child.y;
+                const alphaOverridden = transitionOverride?.alpha !== undefined
+                    ? transitionOverride.alpha
+                    : gearOverride?.alpha;
+                groupVisualOffsets.set(child.id, {
+                    dx,
+                    dy,
+                    visible: object.visible,
+                    ...(alphaOverridden !== undefined ? { alpha: alphaOverridden } : {}),
+                });
+            }
         }
+        // Propagate ancestor GGroup visibility and gear/transition offsets to descendants
+        // because runtime child._group is detached on the authoring canvas to prevent layout snap-backs.
         for (const child of component.children) {
             const object = this.findPreviewObjectById(child.id);
             if (!object) continue;
+            if (child.group) {
+                let totalDx = 0;
+                let totalDy = 0;
+                let ancestorVisible = true;
+                let ancestorAlpha: number | undefined;
+                const visited = new Set<string>([child.id]);
+                let cursor = child.group;
+                while (cursor && !visited.has(cursor)) {
+                    visited.add(cursor);
+                    const ancestorNode = nodeById.get(cursor);
+                    if (!ancestorNode || !isGroupSolverNode(ancestorNode)) break;
+                    const effect = groupVisualOffsets.get(cursor);
+                    if (effect) {
+                        totalDx += effect.dx;
+                        totalDy += effect.dy;
+                        if (!effect.visible) ancestorVisible = false;
+                        if (ancestorAlpha === undefined && effect.alpha !== undefined) {
+                            ancestorAlpha = effect.alpha;
+                        }
+                    }
+                    cursor = ancestorNode.group || "";
+                }
+                if (totalDx !== 0 || totalDy !== 0) {
+                    object.setXY(object.x + totalDx, object.y + totalDy);
+                }
+                if (!ancestorVisible) object.visible = false;
+                if (ancestorAlpha !== undefined) object.alpha = ancestorAlpha;
+            }
             if (this.showAllInvisibleNodes) object.visible = true;
-            if (this.editorHiddenNodeIds.has(child.id)) object.visible = false;
+            if (this.isNodeOrAncestorEditorHidden(child, nodeById)) object.visible = false;
+        }
+        const { maxDepth, depths } = computeDesktopGroupRenderDepths(
+            component.children,
+            this.activeGroupPath,
+        );
+        if (maxDepth > 0) {
+            for (const child of component.children) {
+                if (isGroupSolverNode(child)) continue;
+                const object = this.findPreviewObjectById(child.id);
+                if (!object) continue;
+                if ((depths.get(child.id) ?? 0) < maxDepth) {
+                    object.alpha *= GROUP_ISOLATION_DIMMED_ALPHA;
+                }
+            }
         }
         this.applyProjectedDisplayListOrder(component);
         this.applyComponentContainerVisuals(root, component);
@@ -1234,18 +1430,62 @@ export class RuntimePreviewController {
     private applyProjectedDisplayListOrder(component: ProjectSnapshotComponent): void {
         const root = this.previewRoot;
         if (!root) return;
+        const orderedIds = this.activeGroupPath.length > 0
+            ? getDesktopGroupOrderedNodeIds(component.children, this.activeGroupPath)
+            : component.children.map((child) => child.id);
         let index = 0;
-        for (const child of component.children) {
-            const object = this.findPreviewObjectById(child.id);
+        for (const nodeId of orderedIds) {
+            const object = this.findPreviewObjectById(nodeId);
             if (!object || object.parent !== root) continue;
             root.setChildIndex(object, Math.min(index, root.numChildren - 1));
             index += 1;
         }
     }
 
-    private resolveObjectVisible(state: ProjectSnapshotDisplayNode): boolean {
-        return (state.visible !== false || this.showAllInvisibleNodes)
-            && !this.editorHiddenNodeIds.has(state.id);
+    private isNodeOrAncestorEditorHidden(
+        state: ProjectSnapshotDisplayNode,
+        nodeById?: Map<string, ProjectSnapshotDisplayNode>,
+    ): boolean {
+        if (this.editorHiddenNodeIds.has(state.id)) return true;
+        if (!state.group) return false;
+        const map = nodeById || (this.projectedComponent
+            ? new Map(this.projectedComponent.children.map((child) => [child.id, child]))
+            : null);
+        if (!map) return false;
+        const visited = new Set<string>([state.id]);
+        let cursor = state.group;
+        while (cursor && !visited.has(cursor)) {
+            visited.add(cursor);
+            if (this.editorHiddenNodeIds.has(cursor)) return true;
+            const ancestor = map.get(cursor);
+            if (!ancestor || !isGroupSolverNode(ancestor)) break;
+            cursor = ancestor.group || "";
+        }
+        return false;
+    }
+
+    private resolveObjectVisible(
+        state: ProjectSnapshotDisplayNode,
+        nodeById?: Map<string, ProjectSnapshotDisplayNode>,
+    ): boolean {
+        if (this.isNodeOrAncestorEditorHidden(state, nodeById)) return false;
+        if (this.showAllInvisibleNodes) return true;
+        if (state.visible === false) return false;
+        if (!state.group) return true;
+        const map = nodeById || (this.projectedComponent
+            ? new Map(this.projectedComponent.children.map((child) => [child.id, child]))
+            : null);
+        if (!map) return true;
+        const visited = new Set<string>([state.id]);
+        let cursor = state.group;
+        while (cursor && !visited.has(cursor)) {
+            visited.add(cursor);
+            const ancestor = map.get(cursor);
+            if (!ancestor || !isGroupSolverNode(ancestor)) break;
+            if (ancestor.visible === false) return false;
+            cursor = ancestor.group || "";
+        }
+        return true;
     }
 
     private hasLockedSelection(): boolean {
@@ -1285,7 +1525,6 @@ export class RuntimePreviewController {
         if (override.alpha !== undefined) object.alpha = override.alpha;
         if (override.rotation !== undefined) object.rotation = override.rotation;
         if (override.grayed !== undefined) object.grayed = override.grayed;
-        if (override.touchable !== undefined) object.touchable = override.touchable;
         if (override.visible !== undefined) {
             object.visible = (override.visible || this.showAllInvisibleNodes)
                 && !this.editorHiddenNodeIds.has(state.id);
@@ -1320,6 +1559,7 @@ export class RuntimePreviewController {
     private applyObjectState(
         object: fgui.GObject,
         state: ProjectSnapshotDisplayNode,
+        nodeById?: Map<string, ProjectSnapshotDisplayNode>,
     ): void {
         const snapshotState = state as Partial<ProjectSnapshotDisplayNode>;
         object.setPivot(state.pivotX, state.pivotY, state.pivotAsAnchor);
@@ -1332,6 +1572,8 @@ export class RuntimePreviewController {
         object.maxHeight = state.maxSize.height;
         if (state.width > 0 && state.height > 0) {
             object.setSize(state.width, state.height, true);
+        } else if (this.authoringProxyIds.has(state.id) && object.width <= 0 && object.height <= 0) {
+            object.setSize(Math.max(24, state.width || 64), Math.max(24, state.height || 32), true);
         }
         if (state.text !== undefined) {
             object.text = object instanceof fgui.GTextField && this.authoringProxyIds.has(state.id)
@@ -1340,10 +1582,12 @@ export class RuntimePreviewController {
         }
         if (snapshotState.alpha !== undefined) object.alpha = snapshotState.alpha;
         if (snapshotState.rotation !== undefined) object.rotation = snapshotState.rotation;
-        object.visible = this.resolveObjectVisible(state);
+        object.visible = this.resolveObjectVisible(state, nodeById);
         if (snapshotState.grayed !== undefined) object.grayed = snapshotState.grayed;
-        if (snapshotState.touchable !== undefined) object.touchable = snapshotState.touchable;
-        object.tooltips = state.tooltips;
+        // Authoring canvas mirrors native FairyGUI Editor (IN_TEST == 0): keep runtime
+        // child widgets non-interactive and suppress runtime tooltip popups on hover.
+        object.touchable = false;
+        if (object.tooltips) object.tooltips = "";
         object.blendMode = state.blendMode;
         if (state.filter === "color") {
             const values = state.filterData.split(",").map((value) => Number(value.trim()));
@@ -1419,6 +1663,8 @@ export class RuntimePreviewController {
             object.fillAmount = loader.fillAmount;
             try {
                 object.url = loader.url;
+                const loadedContent = (object as unknown as { _content2?: fgui.GObject | null })._content2;
+                if (loadedContent) this.disableAuthoringSubtreeInteraction(loadedContent);
             } catch {
                 this.runtimePublishRequired = true;
             }
@@ -1476,6 +1722,7 @@ export class RuntimePreviewController {
                         if (!childObj) continue;
                         if (item.title !== undefined && item.title !== null) childObj.text = item.title;
                         if (item.icon !== undefined && item.icon !== null) childObj.icon = item.icon;
+                        this.disableAuthoringSubtreeInteraction(childObj);
                     }
                 } catch {
                     // Authoring proxy creation already marks publish-required; keep preview resilient.
@@ -1534,7 +1781,7 @@ export class RuntimePreviewController {
                 this.drawGraphObject(object, graph);
             }
         }
-        object.visible = this.resolveObjectVisible(state);
+        object.visible = this.resolveObjectVisible(state, nodeById);
     }
 
     private drawGraphObject(object: fgui.GGraph, graph: GraphEditableProperties): void {
@@ -1599,9 +1846,15 @@ export class RuntimePreviewController {
         this.previewComponentId = "";
         this.previewSourceRevision = "";
         this.projectedComponent = null;
+        this.projectedNodeMapSource = null;
+        this.projectedNodeById.clear();
+        this.hasRootLayoutPosition = false;
+        this.componentCanvasGraphicsSignature = "";
         this.lastClickNodeId = "";
         this.lastClickAt = 0;
+        this.lastClickStagePointer = null;
         this.lastEmptyClickAt = 0;
+        this.lastEmptyClickStagePointer = null;
         this.componentCanvasBackground.visible = false;
         this.selectionFrame.visible = false;
         this.marqueeFrame.visible = false;
@@ -1625,6 +1878,7 @@ export class RuntimePreviewController {
     }
 
     private onPreviewObjectRightMouseDown(event: Laya.Event): void {
+        if (event.button === 1) return;
         if (this.objectPickMode) {
             event.preventDefault();
             event.stopPropagation();
@@ -1640,6 +1894,9 @@ export class RuntimePreviewController {
         if (node && !this.selectedNodeIds.has(node.id)) {
             this.selectNodes([node.id], node.id);
             this.onSelectNode([node.id], node.id);
+        } else if (!node && this.selectedNodeIds.size > 0) {
+            this.selectNodes([], "");
+            this.onSelectNode([], "");
         }
         this.onContextMenu();
     }
@@ -1669,15 +1926,26 @@ export class RuntimePreviewController {
         if (!node || event.altKey) {
             if (!node && !event.altKey) {
                 const now = Date.now();
-                if (now - this.lastEmptyClickAt <= DOUBLE_CLICK_INTERVAL_MS) {
+                const sameEmptySpot = !this.lastEmptyClickStagePointer || (
+                    Math.hypot(
+                        event.stageX - this.lastEmptyClickStagePointer.x,
+                        event.stageY - this.lastEmptyClickStagePointer.y,
+                    ) <= DOUBLE_CLICK_MAX_DISTANCE_PX
+                );
+                if (now - this.lastEmptyClickAt <= DOUBLE_CLICK_INTERVAL_MS && sameEmptySpot) {
                     this.lastEmptyClickAt = 0;
+                    this.lastEmptyClickStagePointer = null;
                     event.stopPropagation();
                     this.cancelCanvasInteraction(true);
                     this.handleEmptyCanvasDoubleClick();
                     return;
                 }
                 this.lastEmptyClickAt = now;
+                this.lastEmptyClickStagePointer = { x: event.stageX, y: event.stageY };
             }
+            this.lastClickNodeId = "";
+            this.lastClickAt = 0;
+            this.lastClickStagePointer = null;
             this.cancelCanvasInteraction(true);
             this.marqueeState = {
                 touchId: event.touchId,
@@ -1690,19 +1958,29 @@ export class RuntimePreviewController {
             return;
         }
         this.lastEmptyClickAt = 0;
+        this.lastEmptyClickStagePointer = null;
 
         const object = this.findPreviewObjectById(node.id);
         if (!object) return;
 
         const now = Date.now();
+        const sameSpot = !this.lastClickStagePointer || (
+            Math.hypot(
+                event.stageX - this.lastClickStagePointer.x,
+                event.stageY - this.lastClickStagePointer.y,
+            ) <= DOUBLE_CLICK_MAX_DISTANCE_PX
+        );
         const doubleClick = node.id === this.lastClickNodeId
-            && now - this.lastClickAt <= DOUBLE_CLICK_INTERVAL_MS;
+            && now - this.lastClickAt <= DOUBLE_CLICK_INTERVAL_MS
+            && sameSpot;
         this.lastClickNodeId = node.id;
         this.lastClickAt = now;
+        this.lastClickStagePointer = { x: event.stageX, y: event.stageY };
         if (doubleClick && this.onOpenNode) {
             event.stopPropagation();
             this.lastClickNodeId = "";
             this.lastClickAt = 0;
+            this.lastClickStagePointer = null;
             this.cancelCanvasInteraction(true);
             this.selectNodes([node.id], node.id);
             this.onSelectNode([node.id], node.id);
@@ -1732,7 +2010,13 @@ export class RuntimePreviewController {
         this.onSelectNode(nodeIds, node.id);
         const effectiveNodeIds = [...this.selectedNodeIds];
         if (!this.onMoveNode || effectiveNodeIds.length === 0) return;
-        if (this.hasActivePreviewOverride(component.id, effectiveNodeIds, "position")) {
+        const topLevelNodeIds = getTopLevelSelectedNodeIds(component.children, effectiveNodeIds);
+        if (topLevelNodeIds.length === 0) return;
+        const guardedNodeIds = [
+            ...effectiveNodeIds,
+            ...collectGroupDescendantIds(component.children, topLevelNodeIds),
+        ];
+        if (this.hasActivePreviewOverride(component.id, guardedNodeIds, "position")) {
             return;
         }
 
@@ -1754,15 +2038,24 @@ export class RuntimePreviewController {
 
         this.dragState = {
             touchId: event.touchId,
+            startedAt: Date.now(),
             startStagePointer: { x: event.stageX, y: event.stageY },
             startLocalPointer: { x: localPointer.x, y: localPointer.y },
             items,
+            topLevelNodeIds,
+            solverNodes: this.snapshotComponentSolverNodes(component),
+            startStates: this.capturePreviewObjectSnapshots(component),
+            appliedNodeIds: new Set<string>(),
             moved: false,
         };
         this.bindCanvasInteractionEvents();
     }
 
     private onStageMouseDown(event: Laya.Event): void {
+        if (!this.isViewportVisible()) {
+            this.canvasFocused = false;
+            return;
+        }
         const point = this.viewport.globalToLocal(event.stageX, event.stageY);
         this.canvasFocused = point.x >= 0
             && point.y >= 0
@@ -1770,22 +2063,39 @@ export class RuntimePreviewController {
             && point.y <= this.viewport.height;
         const panTrigger = (event.button === 0 && this.panShortcutActive) || event.button === 1;
         if (panTrigger && this.canvasFocused && this.previewRoot) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.cancelCanvasInteraction(true);
-            this.panState = {
-                touchId: event.touchId,
-                startStagePointer: { x: event.stageX, y: event.stageY },
-                startPan: { x: this.panX, y: this.panY },
-            };
-            this.bindCanvasInteractionEvents();
+            this.beginCanvasPan(event);
             return;
         }
     }
 
+    private onStageRightMouseDown(event: Laya.Event): void {
+        if (event.button !== 1 || !this.isViewportVisible()) return;
+        if (!this.isPointerInsideViewport(event.stageX, event.stageY)) return;
+        this.canvasFocused = true;
+        this.beginCanvasPan(event);
+    }
+
+    private beginCanvasPan(event: Laya.Event): void {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelCanvasInteraction(true);
+        this.panState = {
+            touchId: event.touchId,
+            startStagePointer: { x: event.stageX, y: event.stageY },
+            startPan: { x: this.panX, y: this.panY },
+        };
+        this.bindCanvasInteractionEvents();
+        this.syncCanvasCursor();
+    }
+
     private onStageMouseWheel(event: Laya.Event): void {
         const root = this.previewRoot;
-        if (!root || this.inlineTextSession || fgui.GRoot.inst.hasModalWindow) return;
+        if (
+            !root
+            || this.inlineTextSession
+            || fgui.GRoot.inst.hasModalWindow
+            || !this.isViewportVisible()
+        ) return;
         const viewportPoint = this.viewport.globalToLocal(event.stageX, event.stageY);
         const insideViewport = viewportPoint.x >= 0
             && viewportPoint.y >= 0
@@ -1795,12 +2105,23 @@ export class RuntimePreviewController {
         const delta = Number(event.delta || 0);
         if (!delta) return;
 
-        if (event.ctrlKey || event.metaKey) {
+        const hasKeyDown = typeof Laya !== "undefined"
+            ? (Laya as unknown as { InputManager?: { hasKeyDown?: (key: number | string) => boolean } }).InputManager?.hasKeyDown
+            : undefined;
+        const zoomModifier = Boolean(
+            event.ctrlKey
+            || event.metaKey
+            || hasKeyDown?.(17)
+            || hasKeyDown?.("Control")
+            || hasKeyDown?.("Meta"),
+        );
+        if (zoomModifier) {
             event.preventDefault();
+            event.stopPropagation();
             const nativeEvent = (event as unknown as { nativeEvent?: Event }).nativeEvent;
             nativeEvent?.preventDefault?.();
             const oldZoom = this.zoom;
-            const factor = delta < 0 ? 1.2 : 1 / 1.2;
+            const factor = delta < 0 ? 1.25 : 1 / 1.25;
             const nextZoom = Math.min(
                 MAX_CANVAS_ZOOM,
                 Math.max(MIN_CANVAS_ZOOM, Math.round(oldZoom * factor * 100) / 100),
@@ -1836,25 +2157,33 @@ export class RuntimePreviewController {
         const step = Math.sign(delta) * 48;
         if (event.shiftKey) this.panX -= step;
         else this.panY -= step;
-        this.layout();
+        this.applyPanOffset();
         this.emitViewChange();
     }
 
     private onResizeHandleMouseDown(handle: DesktopCanvasResizeHandle, event: Laya.Event): void {
         const root = this.previewRoot;
         const component = this.projectedComponent;
+        const selectedIds = [...this.selectedNodeIds];
+        const topLevelNodeIds = component
+            ? getTopLevelSelectedNodeIds(component.children, selectedIds)
+            : selectedIds;
+        const guardedNodeIds = component
+            ? [...selectedIds, ...collectGroupDescendantIds(component.children, topLevelNodeIds)]
+            : selectedIds;
         if (
             !root
             || !this.onResizeNode
             || event.button !== 0
-            || this.selectedNodeIds.size === 0
+            || selectedIds.length === 0
+            || topLevelNodeIds.length === 0
             || this.hasLockedSelection()
-            || (component && this.hasActivePreviewOverride(component.id, [...this.selectedNodeIds], "size"))
+            || (component && this.hasActivePreviewOverride(component.id, guardedNodeIds, "size"))
         ) {
             return;
         }
         const nodeById = new Map((component?.children || []).map((child) => [child.id, child]));
-        const items = [...this.selectedNodeIds].flatMap((nodeId) => {
+        const items = selectedIds.flatMap((nodeId) => {
             const object = this.findPreviewObjectById(nodeId);
             if (!object || object.parent !== root) return [];
             const snapshotNode = nodeById.get(nodeId);
@@ -1872,8 +2201,10 @@ export class RuntimePreviewController {
                 pivotAsAnchor: snapshotNode?.pivotAsAnchor ?? object.pivotAsAnchor ?? false,
             } satisfies RuntimePreviewResizeItem];
         });
+        const topLevelSet = new Set(topLevelNodeIds);
+        const topLevelItems = items.filter((item) => topLevelSet.has(item.nodeId));
         const startBounds = getDesktopCanvasBounds(
-            items.map((item) => ({
+            topLevelItems.map((item) => ({
                 id: item.nodeId,
                 x: item.x - (item.pivotAsAnchor ? item.pivotX * item.width : 0),
                 y: item.y - (item.pivotAsAnchor ? item.pivotY * item.height : 0),
@@ -1881,9 +2212,9 @@ export class RuntimePreviewController {
                 height: item.height,
             })),
         );
-        if (!startBounds || items.length !== this.selectedNodeIds.size) return;
+        if (!startBounds || items.length !== selectedIds.length || topLevelItems.length === 0) return;
 
-        const singleNode = items.length === 1 ? nodeById.get(items[0].nodeId) : null;
+        const singleNode = topLevelItems.length === 1 ? nodeById.get(topLevelItems[0].nodeId) : null;
         event.stopPropagation();
         this.cancelCanvasInteraction(true);
         root.requestFocus();
@@ -1898,6 +2229,7 @@ export class RuntimePreviewController {
             startLocalPointer: { x: localPointer.x, y: localPointer.y },
             startBounds,
             items,
+            topLevelItems,
             targets: items.map((item) => ({
                 nodeId: item.nodeId,
                 x: item.x,
@@ -1905,6 +2237,9 @@ export class RuntimePreviewController {
                 width: item.width,
                 height: item.height,
             })),
+            solverNodes: component ? this.snapshotComponentSolverNodes(component) : [],
+            startStates: component ? this.capturePreviewObjectSnapshots(component) : new Map(),
+            appliedNodeIds: new Set<string>(),
             moved: false,
         };
         this.bindCanvasInteractionEvents();
@@ -1912,17 +2247,27 @@ export class RuntimePreviewController {
 
     private onRotateHandleMouseDown(event: Laya.Event): void {
         const root = this.previewRoot;
+        const component = this.projectedComponent;
+        const selectedIds = [...this.selectedNodeIds];
+        const topLevelNodeIds = component
+            ? getTopLevelSelectedNodeIds(component.children, selectedIds)
+            : selectedIds;
+        const guardedNodeIds = component
+            ? [...selectedIds, ...collectGroupDescendantIds(component.children, topLevelNodeIds)]
+            : selectedIds;
         if (
             !root
             || !this.onRotateNode
             || event.button !== 0
-            || this.selectedNodeIds.size === 0
+            || selectedIds.length === 0
+            || topLevelNodeIds.length === 0
             || this.hasLockedSelection()
-            || (this.projectedComponent && this.hasActivePreviewOverride(this.projectedComponent.id, [...this.selectedNodeIds], "rotation"))
+            || (component && this.hasActivePreviewOverride(component.id, guardedNodeIds, "rotation"))
         ) {
             return;
         }
-        const items = [...this.selectedNodeIds].flatMap((nodeId) => {
+        const nodeById = new Map((component?.children || []).map((child) => [child.id, child]));
+        const items = selectedIds.flatMap((nodeId) => {
             const object = this.findPreviewObjectById(nodeId);
             if (!object || object.parent !== root) return [];
             return [{
@@ -1932,15 +2277,19 @@ export class RuntimePreviewController {
                 startObjectRotation: object.rotation,
             } satisfies RuntimePreviewRotateItem];
         });
-        const bounds = getDesktopCanvasBounds(items.map((item) => ({
+        const topLevelSet = new Set(topLevelNodeIds);
+        const topLevelItems = items.filter((item) => topLevelSet.has(item.nodeId));
+        const bounds = getDesktopCanvasBounds(topLevelItems.map((item) => ({
             id: item.nodeId,
             x: item.object.x - (item.object.pivotAsAnchor ? item.object.pivotX * item.object.width : 0),
             y: item.object.y - (item.object.pivotAsAnchor ? item.object.pivotY * item.object.height : 0),
             width: item.object.width,
             height: item.object.height,
         })));
-        if (!bounds || items.length !== this.selectedNodeIds.size) return;
-        const singleObject = items.length === 1 ? items[0].object : null;
+        if (!bounds || items.length !== selectedIds.length || topLevelItems.length === 0) return;
+        const singleTopItem = topLevelItems.length === 1 ? topLevelItems[0] : null;
+        const singleTopNode = singleTopItem ? nodeById.get(singleTopItem.nodeId) : null;
+        const singleObject = singleTopItem && !isGroupSolverNode(singleTopNode) ? singleTopItem.object : null;
         const centerProject = singleObject
             ? {
                 x: singleObject.pivotAsAnchor
@@ -1954,6 +2303,13 @@ export class RuntimePreviewController {
                 x: bounds.x + bounds.width / 2,
                 y: bounds.y + bounds.height / 2,
             };
+        const usesGroupSolver = Boolean(
+            component
+            && selectedIds.some((nodeId) => {
+                const node = nodeById.get(nodeId);
+                return Boolean(node && (isGroupSolverNode(node) || node.group));
+            }),
+        );
 
         event.stopPropagation();
         this.cancelCanvasInteraction(true);
@@ -1965,12 +2321,17 @@ export class RuntimePreviewController {
             centerProject,
             startStagePointer: { x: event.stageX, y: event.stageY },
             items,
+            topLevelNodeIds,
+            usesGroupSolver,
             targets: items.map((item) => ({
                 nodeId: item.nodeId,
                 x: item.startObjectPosition.x,
                 y: item.startObjectPosition.y,
                 rotation: item.startObjectRotation,
             })),
+            solverNodes: component ? this.snapshotComponentSolverNodes(component) : [],
+            startStates: component ? this.capturePreviewObjectSnapshots(component) : new Map(),
+            appliedNodeIds: new Set<string>(),
             moved: false,
         };
         this.bindCanvasInteractionEvents();
@@ -2076,10 +2437,12 @@ export class RuntimePreviewController {
     private onPreviewObjectMouseMove(event: Laya.Event): void {
         const pan = this.panState;
         if (pan && event.touchId === pan.touchId) {
-            this.panX = Math.round(pan.startPan.x + event.stageX - pan.startStagePointer.x);
-            this.panY = Math.round(pan.startPan.y + event.stageY - pan.startStagePointer.y);
-            this.layout();
-            this.emitViewChange();
+            const nextPanX = Math.round(pan.startPan.x + event.stageX - pan.startStagePointer.x);
+            const nextPanY = Math.round(pan.startPan.y + event.stageY - pan.startStagePointer.y);
+            if (nextPanX === this.panX && nextPanY === this.panY) return;
+            this.panX = nextPanX;
+            this.panY = nextPanY;
+            this.schedulePanUpdate();
             return;
         }
 
@@ -2173,26 +2536,58 @@ export class RuntimePreviewController {
                 { x: event.stageX, y: event.stageY },
                 event.shiftKey ? 15 : 1,
             );
-            rotate.targets = resolveDesktopCanvasGroupRotation(
-                rotate.items.map((item) => ({
-                    id: item.nodeId,
-                    x: item.startObjectPosition.x,
-                    y: item.startObjectPosition.y,
-                    rotation: item.startObjectRotation,
-                })),
-                rotate.centerProject,
-                primaryRotation - primary.startObjectRotation,
-            ).map((target) => ({
-                nodeId: target.id,
-                x: target.x,
-                y: target.y,
-                rotation: target.rotation,
-            }));
-            for (let index = 0; index < rotate.items.length; index += 1) {
-                const item = rotate.items[index];
-                const target = rotate.targets[index];
-                item.object.setXY(target.x, target.y);
-                item.object.rotation = target.rotation;
+            const deltaDegrees = Math.round(primaryRotation - primary.startObjectRotation);
+            if (rotate.usesGroupSolver && rotate.solverNodes.length > 0) {
+                const patches = solveGroupRotation(
+                    rotate.solverNodes,
+                    rotate.topLevelNodeIds,
+                    rotate.centerProject,
+                    deltaDegrees,
+                );
+                this.applySolverPatchesToPreview(rotate.startStates, rotate.appliedNodeIds, patches);
+                const patchById = new Map(patches.map((patch) => [patch.nodeId, patch]));
+                const solverById = new Map(rotate.solverNodes.map((node) => [node.id, node]));
+                rotate.targets = rotate.items.map((item) => {
+                    const patch = patchById.get(item.nodeId);
+                    const solverNode = solverById.get(item.nodeId);
+                    if (isGroupSolverNode(solverNode)) {
+                        return {
+                            nodeId: item.nodeId,
+                            x: item.startObjectPosition.x,
+                            y: item.startObjectPosition.y,
+                            rotation: item.startObjectRotation + deltaDegrees,
+                        };
+                    }
+                    return {
+                        nodeId: item.nodeId,
+                        x: patch?.x ?? item.startObjectPosition.x,
+                        y: patch?.y ?? item.startObjectPosition.y,
+                        rotation: patch?.rotation ?? (item.startObjectRotation + deltaDegrees),
+                    };
+                });
+            } else {
+                rotate.targets = resolveDesktopCanvasGroupRotation(
+                    rotate.items.map((item) => ({
+                        id: item.nodeId,
+                        x: item.startObjectPosition.x,
+                        y: item.startObjectPosition.y,
+                        rotation: item.startObjectRotation,
+                    })),
+                    rotate.centerProject,
+                    deltaDegrees,
+                ).map((target) => ({
+                    nodeId: target.id,
+                    x: target.x,
+                    y: target.y,
+                    rotation: target.rotation,
+                }));
+                for (let index = 0; index < rotate.items.length; index += 1) {
+                    const item = rotate.items[index];
+                    const target = rotate.targets[index];
+                    item.object.setXY(target.x, target.y);
+                    item.object.rotation = target.rotation;
+                    rotate.appliedNodeIds.add(item.nodeId);
+                }
             }
             this.updateSelectionFrame();
             return;
@@ -2218,8 +2613,8 @@ export class RuntimePreviewController {
                     snapStep: this.snapEnabled ? this.snapStep : 0,
                 },
             );
-            resize.targets = resolveDesktopCanvasGroupBoundsResize(
-                resize.items.map((item) => ({
+            const topLevelTargets = resolveDesktopCanvasGroupBoundsResize(
+                resize.topLevelItems.map((item) => ({
                     id: item.nodeId,
                     x: item.x,
                     y: item.y,
@@ -2238,11 +2633,38 @@ export class RuntimePreviewController {
                 width: target.width,
                 height: target.height,
             }));
-            for (let index = 0; index < resize.items.length; index += 1) {
-                const item = resize.items[index];
-                const target = resize.targets[index];
-                item.object.setXY(target.x, target.y);
-                item.object.setSize(target.width, target.height, true);
+            if (resize.solverNodes.length > 0) {
+                const patches = solveGroupResize(resize.solverNodes, topLevelTargets);
+                this.applySolverPatchesToPreview(resize.startStates, resize.appliedNodeIds, patches);
+                const patchById = new Map(patches.map((patch) => [patch.nodeId, patch]));
+                const topLevelById = new Map(topLevelTargets.map((target) => [target.nodeId, target]));
+                resize.targets = resize.items.map((item) => {
+                    const topLevelTarget = topLevelById.get(item.nodeId);
+                    const patch = patchById.get(item.nodeId);
+                    return {
+                        nodeId: item.nodeId,
+                        x: topLevelTarget?.x ?? patch?.x ?? item.x,
+                        y: topLevelTarget?.y ?? patch?.y ?? item.y,
+                        width: topLevelTarget?.width ?? patch?.width ?? item.width,
+                        height: topLevelTarget?.height ?? patch?.height ?? item.height,
+                    };
+                });
+            } else {
+                const topLevelById = new Map(topLevelTargets.map((target) => [target.nodeId, target]));
+                resize.targets = resize.items.map((item) => topLevelById.get(item.nodeId) || {
+                    nodeId: item.nodeId,
+                    x: item.x,
+                    y: item.y,
+                    width: item.width,
+                    height: item.height,
+                });
+                for (let index = 0; index < resize.items.length; index += 1) {
+                    const item = resize.items[index];
+                    const target = resize.targets[index];
+                    item.object.setXY(target.x, target.y);
+                    item.object.setSize(target.width, target.height, true);
+                    resize.appliedNodeIds.add(item.nodeId);
+                }
             }
             this.updateSelectionFrame();
             return;
@@ -2251,16 +2673,27 @@ export class RuntimePreviewController {
         const state = this.dragState;
         if (state && root && event.touchId === state.touchId) {
             if (!state.moved) {
-                state.moved = hasDesktopCanvasDragMoved(
+                const movedEnough = hasDesktopCanvasDragMoved(
                     state.startStagePointer,
                     { x: event.stageX, y: event.stageY },
                 );
-                if (!state.moved) return;
+                if (!movedEnough) return;
+                const elapsed = Date.now() - state.startedAt;
+                const dist = Math.hypot(
+                    event.stageX - state.startStagePointer.x,
+                    event.stageY - state.startStagePointer.y,
+                );
+                if (elapsed < DRAG_START_GRACE_MS && dist < DRAG_START_FAST_DISTANCE_PX) return;
+                state.moved = true;
+                this.lastClickNodeId = "";
+                this.lastClickAt = 0;
+                this.lastClickStagePointer = null;
             }
 
             const localPointer = root.globalToLocal(event.stageX, event.stageY);
             const currentPointer = { x: localPointer.x, y: localPointer.y };
-            const first = state.items[0];
+            const topLevelSet = new Set(state.topLevelNodeIds);
+            const first = state.items.find((item) => topLevelSet.has(item.nodeId)) || state.items[0];
             const rawTarget = resolveDesktopCanvasDragPosition(
                 first.startProjectPosition,
                 state.startLocalPointer,
@@ -2275,15 +2708,36 @@ export class RuntimePreviewController {
                 : rawTarget;
             const dx = target.x - first.startProjectPosition.x;
             const dy = target.y - first.startProjectPosition.y;
-            for (const item of state.items) {
-                item.targetPosition = {
+            const movedTargets = state.items
+                .filter((item) => topLevelSet.has(item.nodeId))
+                .map((item) => ({
+                    nodeId: item.nodeId,
                     x: item.startProjectPosition.x + dx,
                     y: item.startProjectPosition.y + dy,
-                };
-                item.object.setXY(
-                    item.startObjectPosition.x + dx,
-                    item.startObjectPosition.y + dy,
-                );
+                }));
+            if (state.solverNodes.length > 0) {
+                const patches = solveGroupTranslation(state.solverNodes, movedTargets);
+                this.applySolverPatchesToPreview(state.startStates, state.appliedNodeIds, patches);
+                const patchById = new Map(patches.map((patch) => [patch.nodeId, patch]));
+                for (const item of state.items) {
+                    const patch = patchById.get(item.nodeId);
+                    item.targetPosition = {
+                        x: patch?.x ?? item.startProjectPosition.x,
+                        y: patch?.y ?? item.startProjectPosition.y,
+                    };
+                }
+            } else {
+                for (const item of state.items) {
+                    item.targetPosition = {
+                        x: item.startProjectPosition.x + dx,
+                        y: item.startProjectPosition.y + dy,
+                    };
+                    item.object.setXY(
+                        item.startObjectPosition.x + dx,
+                        item.startObjectPosition.y + dy,
+                    );
+                    state.appliedNodeIds.add(item.nodeId);
+                }
             }
             this.updateSelectionFrame();
             return;
@@ -2305,8 +2759,10 @@ export class RuntimePreviewController {
     private onPreviewObjectMouseUp(event: Laya.Event): void {
         const pan = this.panState;
         if (pan && event.touchId === pan.touchId) {
+            this.flushPendingPanUpdate();
             this.panState = null;
             this.unbindCanvasInteractionEvents();
+            this.syncCanvasCursor();
             this.emitViewChange();
             return;
         }
@@ -2388,6 +2844,7 @@ export class RuntimePreviewController {
         }
 
         if (!committed && !this.disposed) {
+            this.restorePreviewObjectSnapshots(state.startStates, state.appliedNodeIds);
             for (const item of state.items) {
                 if (this.previewObjects.get(item.nodeId) === item.object) {
                     item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
@@ -2406,6 +2863,7 @@ export class RuntimePreviewController {
         }
 
         if (!committed && !this.disposed) {
+            this.restorePreviewObjectSnapshots(state.startStates, state.appliedNodeIds);
             for (const item of state.items) {
                 if (this.previewObjects.get(item.nodeId) !== item.object) continue;
                 item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
@@ -2423,6 +2881,7 @@ export class RuntimePreviewController {
             console.error("[DesktopCanvas] node rotation failed", error);
         }
         if (!committed && !this.disposed) {
+            this.restorePreviewObjectSnapshots(state.startStates, state.appliedNodeIds);
             for (const item of state.items) {
                 if (this.previewObjects.get(item.nodeId) !== item.object) continue;
                 item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
@@ -2486,11 +2945,13 @@ export class RuntimePreviewController {
         this.pivotState = null;
         this.graphPointState = null;
         this.panState = null;
+        this.cancelPendingPanFrame();
         this.setResizeCursor("");
         this.marqueeFrame.visible = false;
         this.hideSnapGuides();
         this.unbindCanvasInteractionEvents();
         if (restoreObjects && state) {
+            this.restorePreviewObjectSnapshots(state.startStates, state.appliedNodeIds);
             for (const item of state.items) {
                 if (this.previewObjects.get(item.nodeId) === item.object) {
                     item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
@@ -2498,6 +2959,7 @@ export class RuntimePreviewController {
             }
         }
         if (restoreObjects && resize) {
+            this.restorePreviewObjectSnapshots(resize.startStates, resize.appliedNodeIds);
             for (const item of resize.items) {
                 if (this.previewObjects.get(item.nodeId) !== item.object) continue;
                 item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
@@ -2505,6 +2967,7 @@ export class RuntimePreviewController {
             }
         }
         if (restoreObjects && rotate) {
+            this.restorePreviewObjectSnapshots(rotate.startStates, rotate.appliedNodeIds);
             for (const item of rotate.items) {
                 if (this.previewObjects.get(item.nodeId) !== item.object) continue;
                 item.object.setXY(item.startObjectPosition.x, item.startObjectPosition.y);
@@ -2538,19 +3001,98 @@ export class RuntimePreviewController {
         if (restoreObjects && pan) {
             this.panX = pan.startPan.x;
             this.panY = pan.startPan.y;
-            this.layout();
+            this.applyPanOffset();
             this.emitViewChange();
+        }
+    }
+
+    private schedulePanUpdate(): void {
+        if (typeof requestAnimationFrame === "function") {
+            this.pendingPanCommit = true;
+            if (this.panRafId === null) {
+                this.panRafId = requestAnimationFrame(() => {
+                    this.panRafId = null;
+                    if (!this.disposed && this.pendingPanCommit) {
+                        this.applyPanOffset();
+                    }
+                });
+            }
+            return;
+        }
+        this.applyPanOffset();
+    }
+
+    private flushPendingPanUpdate(): void {
+        if (!this.pendingPanCommit && this.panRafId === null) return;
+        this.cancelPendingPanFrame();
+        if (!this.disposed) this.applyPanOffset();
+    }
+
+    private cancelPendingPanFrame(): void {
+        this.pendingPanCommit = false;
+        if (this.panRafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(this.panRafId);
+        }
+        this.panRafId = null;
+    }
+
+    private applyPanOffset(): void {
+        this.pendingPanCommit = false;
+        const root = this.previewRoot;
+        if (!root || !this.hasRootLayoutPosition) {
+            this.layout();
+            return;
+        }
+        const viewportWidth = Math.max(1, this.viewport.width);
+        const viewportHeight = Math.max(1, this.viewport.height);
+        const width = Math.max(1, root.width) * this.zoom;
+        const height = Math.max(1, root.height) * this.zoom;
+        const viewportX = this.viewport === this.owner ? 0 : this.viewport.x;
+        const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
+        const nextX = viewportX + Math.floor((viewportWidth - width) / 2) + this.panX;
+        const nextY = viewportY + Math.floor((viewportHeight - height) / 2) + this.panY;
+        const dx = nextX - this.lastRootLayoutX;
+        const dy = nextY - this.lastRootLayoutY;
+        if (dx === 0 && dy === 0) return;
+
+        this.lastRootLayoutX = nextX;
+        this.lastRootLayoutY = nextY;
+        if (this.componentCanvasBackground.visible) {
+            this.componentCanvasBackground.setXY(Math.round(nextX), Math.round(nextY));
+        }
+        root.setXY(nextX, nextY);
+
+        if (this.selectionFrame.visible) {
+            this.selectionFrame.setXY(this.selectionFrame.x + dx, this.selectionFrame.y + dy);
+            for (const handle of this.resizeHandles.values()) {
+                if (handle.visible) handle.setXY(handle.x + dx, handle.y + dy);
+            }
+            if (this.rotateHandle.visible) {
+                this.rotateHandle.setXY(this.rotateHandle.x + dx, this.rotateHandle.y + dy);
+            }
+            if (this.pivotHandle.visible) {
+                this.pivotHandle.setXY(this.pivotHandle.x + dx, this.pivotHandle.y + dy);
+            }
+            for (const handle of this.graphPointHandles) {
+                if (handle.visible) handle.setXY(handle.x + dx, handle.y + dy);
+            }
+        }
+        if (this.inlineTextSession) {
+            const container = this.inlineTextSession.container;
+            container.setXY(container.x + dx, container.y + dy);
         }
     }
 
     private bindCanvasInteractionEvents(): void {
         Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onPreviewObjectMouseMove);
         Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onPreviewObjectMouseUp);
+        Laya.stage.on(Laya.Event.RIGHT_MOUSE_UP, this, this.onPreviewObjectMouseUp);
     }
 
     private unbindCanvasInteractionEvents(): void {
         Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.onPreviewObjectMouseMove);
         Laya.stage.off(Laya.Event.MOUSE_UP, this, this.onPreviewObjectMouseUp);
+        Laya.stage.off(Laya.Event.RIGHT_MOUSE_UP, this, this.onPreviewObjectMouseUp);
     }
 
     private emitViewChange(): void {
@@ -2580,11 +3122,14 @@ export class RuntimePreviewController {
             state.startStagePointer,
             state.currentStagePointer,
         );
-        const nodeById = new Map((this.projectedComponent?.children || []).map((child) => [child.id, child]));
-        const selected = getDesktopCanvasMarqueeSelection(
+        const componentNodes = this.projectedComponent?.children || [];
+        const nodeById = new Map(componentNodes.map((child) => [child.id, child]));
+        const nonEmptyGroupIds = this.getNonEmptyGroupIds(componentNodes);
+        const rawSelected = getDesktopCanvasMarqueeSelection(
             [...this.previewObjects].flatMap(([id, object]) => {
                 const node = nodeById.get(id);
-                if (!this.isObjectVisibleOnCanvas(object) || node?.locked || !this.isNodeInInteractionScope(id)) return [];
+                if (!node || !this.isObjectVisibleOnCanvas(object)) return [];
+                if (isGroupSolverNode(node) && nonEmptyGroupIds.has(id)) return [];
                 const bounds = this.getObjectGlobalBounds(object, node);
                 return [{
                     id,
@@ -2596,6 +3141,16 @@ export class RuntimePreviewController {
             }),
             marquee,
         );
+        const selected: string[] = [];
+        const seenSelected = new Set<string>();
+        for (const hitId of rawSelected) {
+            const targetId = resolveGroupNodeHitTarget(componentNodes, hitId, this.activeGroupId);
+            if (!targetId || seenSelected.has(targetId)) continue;
+            const targetNode = nodeById.get(targetId);
+            if (!targetNode || targetNode.locked || !this.isNodeInInteractionScope(targetId)) continue;
+            seenSelected.add(targetId);
+            selected.push(targetId);
+        }
         const nodeIds = state.additive
             ? [...new Set([...this.selectedNodeIds, ...selected])]
             : selected;
@@ -2630,7 +3185,7 @@ export class RuntimePreviewController {
         }
         const objects = visibleEntries.map((entry) => entry.object);
 
-        const nodeById = new Map((this.projectedComponent?.children || []).map((child) => [child.id, child]));
+        const nodeById = this.getProjectedNodeById();
         const globalRect = visibleEntries.length > 1
             ? (() => {
                 let minX = Number.POSITIVE_INFINITY;
@@ -2673,14 +3228,32 @@ export class RuntimePreviewController {
             globalRect.height,
         );
         const lockedSelection = this.hasLockedSelection();
+        const isGroupSelection = visibleEntries.length > 0 && visibleEntries.every(
+            (entry) => nodeById.get(entry.id)?.type === "GGroup",
+        );
+        const frameColor = this.objectPickMode
+            ? "#ffae33"
+            : lockedSelection
+                ? "#9aa5b1"
+                : isGroupSelection
+                    ? GROUP_SELECTION_FRAME_COLOR
+                    : DEFAULT_SELECTION_FRAME_COLOR;
+        const handleFillColor = isGroupSelection
+            ? GROUP_SELECTION_FRAME_COLOR
+            : DEFAULT_RESIZE_HANDLE_FILL_COLOR;
+        const frameLineSize = this.objectPickMode ? 2 : 1;
+        const frameStyleKey = `${frameLineSize}|${frameColor}`;
         this.selectionFrame.visible = true;
         this.selectionFrame.setXY(Math.round(localRect.x), Math.round(localRect.y));
         this.selectionFrame.setSize(Math.max(1, Math.round(localRect.width)), Math.max(1, Math.round(localRect.height)));
-        this.selectionFrame.drawRect(
-            this.objectPickMode ? 2 : 1,
-            this.objectPickMode ? "#ffae33" : lockedSelection ? "#9aa5b1" : "#6db8ff",
-            "rgba(0,0,0,0)",
-        );
+        if (frameStyleKey !== this.selectionFrameStyleSignature) {
+            this.selectionFrameStyleSignature = frameStyleKey;
+            this.selectionFrame.drawRect(
+                frameLineSize,
+                frameColor,
+                "rgba(0,0,0,0)",
+            );
+        }
         if (this.objectPickMode) {
             this.hideResizeHandles();
             this.rotateHandle.visible = false;
@@ -2690,16 +3263,19 @@ export class RuntimePreviewController {
             return;
         }
         const showResizeHandles = !!this.onResizeNode && !lockedSelection;
+        const needRedrawHandles = showResizeHandles && handleFillColor !== this.resizeHandleFillColor;
         for (const spec of RESIZE_HANDLE_SPECS) {
             const handle = this.resizeHandles.get(spec.handle);
             if (!handle) continue;
             handle.visible = showResizeHandles;
             if (!showResizeHandles) continue;
+            if (needRedrawHandles) handle.drawRect(1, "#d8efff", handleFillColor);
             handle.setXY(
                 Math.round(localRect.x + localRect.width * spec.xFactor - handle.width / 2),
                 Math.round(localRect.y + localRect.height * spec.yFactor - handle.height / 2),
             );
         }
+        if (needRedrawHandles) this.resizeHandleFillColor = handleFillColor;
         this.rotateHandle.visible = !!this.onRotateNode && !lockedSelection;
         if (this.rotateHandle.visible) {
             this.rotateHandle.setXY(
@@ -2877,10 +3453,19 @@ export class RuntimePreviewController {
     }
 
     private setResizeCursor(cursor: string): void {
-        if (this.activeResizeCursor === cursor) return;
+        if (this.activeResizeCursor === cursor && !this.panState && !this.panShortcutActive) return;
         this.activeResizeCursor = cursor;
-        if (typeof document !== "undefined" && document.body) {
-            document.body.style.cursor = cursor;
+        this.syncCanvasCursor();
+    }
+
+    private syncCanvasCursor(): void {
+        if (typeof document === "undefined" || !document.body) return;
+        const effective = this.panState
+            ? "grabbing"
+            : this.activeResizeCursor
+                || (this.panShortcutActive && this.isViewportVisible() ? "grab" : "");
+        if (document.body.style.cursor !== effective) {
+            document.body.style.cursor = effective;
         }
     }
 
@@ -3030,9 +3615,9 @@ export class RuntimePreviewController {
         ) {
             return true;
         }
-        if (this.previewGearOverridesComponentId === componentId && this.previewGearOverrides) {
+        if (this.previewGearOverridesComponentId === componentId && this.previewLockedGearOverrides) {
             return nodeIds.some((id) => {
-                const ov = this.previewGearOverrides?.get(id);
+                const ov = this.previewLockedGearOverrides?.get(id);
                 if (!ov) return false;
                 if (channel === "position") return ov.x !== undefined || ov.y !== undefined;
                 if (channel === "size") return ov.width !== undefined || ov.height !== undefined || ov.scaleX !== undefined || ov.scaleY !== undefined;
@@ -3040,6 +3625,114 @@ export class RuntimePreviewController {
             });
         }
         return false;
+    }
+
+    private snapshotComponentSolverNodes(component: ProjectSnapshotComponent): GroupSolverNode[] {
+        return component.children.map((node) => {
+            const previewObj = this.findPreviewObjectById(node.id);
+            const effectiveWidth = node.width > 0
+                ? node.width
+                : Math.max(0, Math.round(Number(previewObj?.width || 0)));
+            const effectiveHeight = node.height > 0
+                ? node.height
+                : Math.max(0, Math.round(Number(previewObj?.height || 0)));
+            return {
+                id: node.id,
+                type: node.type,
+                group: node.group || "",
+                x: node.x,
+                y: node.y,
+                width: effectiveWidth,
+                height: effectiveHeight,
+                pivotX: node.pivotX,
+                pivotY: node.pivotY,
+                pivotAsAnchor: node.pivotAsAnchor,
+                rotation: node.rotation,
+                visible: node.visible,
+                minSize: { width: node.minSize.width, height: node.minSize.height },
+                maxSize: { width: node.maxSize.width, height: node.maxSize.height },
+                ...(node.groupProperties ? { groupProperties: { ...node.groupProperties } } : {}),
+            };
+        });
+    }
+
+    private capturePreviewObjectSnapshots(
+        component: ProjectSnapshotComponent,
+    ): Map<string, RuntimePreviewObjectSnapshot> {
+        const snapshots = new Map<string, RuntimePreviewObjectSnapshot>();
+        for (const child of component.children) {
+            const object = this.findPreviewObjectById(child.id);
+            if (!object) continue;
+            snapshots.set(child.id, {
+                object,
+                x: object.x,
+                y: object.y,
+                width: object.width,
+                height: object.height,
+                rotation: object.rotation,
+            });
+        }
+        return snapshots;
+    }
+
+    private applySolverPatchesToPreview(
+        startStates: ReadonlyMap<string, RuntimePreviewObjectSnapshot>,
+        appliedNodeIds: Set<string>,
+        patches: readonly GroupSolverNodePatch[],
+    ): void {
+        const nextIds = new Set(patches.map((patch) => patch.nodeId));
+        for (const prevId of appliedNodeIds) {
+            if (nextIds.has(prevId)) continue;
+            const snapshot = startStates.get(prevId);
+            if (snapshot && this.previewObjects.get(prevId) === snapshot.object) {
+                snapshot.object.setXY(snapshot.x, snapshot.y);
+                if (snapshot.width > 0 && snapshot.height > 0) {
+                    snapshot.object.setSize(snapshot.width, snapshot.height, true);
+                }
+                snapshot.object.rotation = snapshot.rotation;
+            }
+        }
+        appliedNodeIds.clear();
+        for (const patch of patches) {
+            const snapshot = startStates.get(patch.nodeId);
+            if (!snapshot || this.previewObjects.get(patch.nodeId) !== snapshot.object) continue;
+            const nextX = patch.x !== undefined ? patch.x : snapshot.x;
+            const nextY = patch.y !== undefined ? patch.y : snapshot.y;
+            const nextW = patch.width !== undefined ? patch.width : snapshot.width;
+            const nextH = patch.height !== undefined ? patch.height : snapshot.height;
+            const nextRot = patch.rotation !== undefined ? patch.rotation : snapshot.rotation;
+            snapshot.object.setXY(nextX, nextY);
+            if (nextW > 0 && nextH > 0 && (nextW !== snapshot.object.width || nextH !== snapshot.object.height)) {
+                snapshot.object.setSize(nextW, nextH, true);
+            }
+            if (snapshot.object.rotation !== nextRot) {
+                snapshot.object.rotation = nextRot;
+            }
+            appliedNodeIds.add(patch.nodeId);
+        }
+    }
+
+    private restorePreviewObjectSnapshots(
+        startStates: ReadonlyMap<string, RuntimePreviewObjectSnapshot>,
+        appliedNodeIds: Iterable<string>,
+    ): void {
+        for (const nodeId of appliedNodeIds) {
+            const snapshot = startStates.get(nodeId);
+            if (!snapshot || this.previewObjects.get(nodeId) !== snapshot.object) continue;
+            snapshot.object.setXY(snapshot.x, snapshot.y);
+            if (snapshot.width > 0 && snapshot.height > 0) {
+                snapshot.object.setSize(snapshot.width, snapshot.height, true);
+            }
+            snapshot.object.rotation = snapshot.rotation;
+        }
+    }
+
+    private getNonEmptyGroupIds(nodes: readonly ProjectSnapshotDisplayNode[]): Set<string> {
+        const nonEmpty = new Set<string>();
+        for (const node of nodes) {
+            if (node.group) nonEmpty.add(node.group);
+        }
+        return nonEmpty;
     }
 
     private getObjectVisualLocalRect(
@@ -3090,8 +3783,17 @@ export class RuntimePreviewController {
             candidateX.push(rootLocal.x, rootLocal.x + rootLocal.width / 2, rootLocal.x + rootLocal.width);
             candidateY.push(rootLocal.y, rootLocal.y + rootLocal.height / 2, rootLocal.y + rootLocal.height);
         }
+        const excludedGuideIds = new Set(this.selectedNodeIds);
+        if (this.projectedComponent) {
+            for (const descendantId of collectGroupDescendantIds(
+                this.projectedComponent.children,
+                this.selectedNodeIds,
+            )) {
+                excludedGuideIds.add(descendantId);
+            }
+        }
         for (const [id, object] of this.previewObjects) {
-            if (!this.isObjectVisibleOnCanvas(object) || this.selectedNodeIds.has(id) || !this.isNodeInInteractionScope(id)) continue;
+            if (!this.isObjectVisibleOnCanvas(object) || excludedGuideIds.has(id) || !this.isNodeInInteractionScope(id)) continue;
             const global = this.getObjectGlobalBounds(object, nodeById.get(id));
             const local = this.ownerGlobalToLocalRect(global.x, global.y, global.width, global.height);
             candidateX.push(local.x, local.x + local.width / 2, local.x + local.width);
@@ -3140,11 +3842,45 @@ export class RuntimePreviewController {
         stageX: number,
         stageY: number,
     ): ProjectSnapshotDisplayNode | null {
-        for (let index = component.children.length - 1; index >= 0; index -= 1) {
-            const node = component.children[index];
-            if (node.locked || !this.isNodeInInteractionScope(node.id)) continue;
+        const root = this.previewRoot;
+        if (!root) return null;
+        const nodeById = new Map(component.children.map((child) => [child.id, child]));
+        const nonEmptyGroupIds = this.getNonEmptyGroupIds(component.children);
+        const orderedIds = this.activeGroupPath.length > 0
+            ? getDesktopGroupOrderedNodeIds(component.children, this.activeGroupPath)
+            : component.children.map((child) => child.id);
+        const rootPoint = root.globalToLocal(stageX, stageY);
+        for (let index = orderedIds.length - 1; index >= 0; index -= 1) {
+            const node = nodeById.get(orderedIds[index]);
+            if (!node) continue;
             const object = this.previewObjects.get(node.id);
             if (!this.isObjectVisibleOnCanvas(object)) continue;
+            if (isGroupSolverNode(node)) {
+                const isEmptyGroup = !nonEmptyGroupIds.has(node.id);
+                const isSelectedCurrentScopeGroup = !this.objectPickMode
+                    && this.selectedNodeIds.has(node.id)
+                    && (node.group || "") === this.activeGroupId;
+                if (!isEmptyGroup && !isSelectedCurrentScopeGroup) continue;
+                const width = Math.max(1, object.width || node.width || 0);
+                const height = Math.max(1, object.height || node.height || 0);
+                if (
+                    rootPoint.x >= object.x
+                    && rootPoint.y >= object.y
+                    && rootPoint.x <= object.x + width
+                    && rootPoint.y <= object.y + height
+                ) {
+                    const resolvedId = this.objectPickMode
+                        ? node.id
+                        : resolveGroupNodeHitTarget(component.children, node.id, this.activeGroupId);
+                    if (!resolvedId) continue;
+                    const resolvedNode = nodeById.get(resolvedId);
+                    if (!resolvedNode || resolvedNode.locked || !this.isNodeInInteractionScope(resolvedNode.id)) {
+                        continue;
+                    }
+                    return resolvedNode;
+                }
+                continue;
+            }
             if (!object.displayObject?.parent) continue;
 
             const point = object.globalToLocal(stageX, stageY);
@@ -3155,7 +3891,15 @@ export class RuntimePreviewController {
                 && point.x <= visual.x + visual.width
                 && point.y <= visual.y + visual.height
             ) {
-                return node;
+                const resolvedId = this.objectPickMode
+                    ? node.id
+                    : resolveGroupNodeHitTarget(component.children, node.id, this.activeGroupId);
+                if (!resolvedId) continue;
+                const resolvedNode = nodeById.get(resolvedId);
+                if (!resolvedNode || resolvedNode.locked || !this.isNodeInInteractionScope(resolvedNode.id)) {
+                    continue;
+                }
+                return resolvedNode;
             }
         }
 
@@ -3194,12 +3938,60 @@ export class RuntimePreviewController {
         scrollPane.onOwnerSizeChanged?.();
         scrollPane.setPosX?.(0, false);
         scrollPane.setPosY?.(0, false);
+        const mutablePane = scrollPane as unknown as {
+            setContentSize?: (width: number, height: number) => void;
+        };
+        if (typeof mutablePane.setContentSize === "function" && !this.restoreOwnerScrollPaneContentSize) {
+            const hadOwn = Object.prototype.hasOwnProperty.call(mutablePane, "setContentSize");
+            const origSetContentSize = mutablePane.setContentSize;
+            mutablePane.setContentSize = () => {};
+            this.restoreOwnerScrollPaneContentSize = () => {
+                if (hadOwn) mutablePane.setContentSize = origSetContentSize;
+                else delete mutablePane.setContentSize;
+            };
+        }
     }
 
     private disableAuthoringRuntimeBehaviors(root: fgui.GComponent): void {
         root.relations?.clearAll?.();
+        if (root.tooltips) root.tooltips = "";
+        this.stripRuntimeInteractionListeners(root);
+        this.disableAuthoringScrollPane(root.scrollPane);
+        const rootContainer = (root as unknown as { _container?: Laya.Sprite | null })._container;
+        if (rootContainer && rootContainer !== root.displayObject) {
+            rootContainer.mouseEnabled = false;
+            rootContainer.mouseThrough = true;
+        }
+        const children: fgui.GObject[] = [];
         for (let index = 0; index < root.numChildren; index += 1) {
-            this.disableAuthoringChildRuntimeBehaviors(root.getChildAt(index));
+            children.push(root.getChildAt(index));
+        }
+        // Pass 1: detach display gears and clear runtime GGroup links/timers across all children.
+        for (const child of children) {
+            this.disableAuthoringChildRuntimeBehaviors(child);
+        }
+        // Pass 2: ensure children previously unmounted or hidden by a GGroup's gearDisplay/visible
+        // during UIPackage.createObject are mounted on root._container with synchronized displayObject.visible.
+        const rootInternals = root as unknown as {
+            childStateChanged?: (child: fgui.GObject) => void;
+        };
+        for (const child of children) {
+            if (typeof fgui.GGroup === "function" && child instanceof fgui.GGroup) continue;
+            const childInternals = child as unknown as {
+                _internalVisible?: boolean;
+                handleVisibleChanged?: () => void;
+            };
+            childInternals._internalVisible = true;
+            rootInternals.childStateChanged?.(child);
+            childInternals.handleVisibleChanged?.();
+        }
+        // Pass 3: guarantee no child sprite inside root.displayObject (including ScrollPane masks/scrollbars)
+        // can intercept hover/click/wheel events on the authoring canvas.
+        const rootDisplay = root.displayObject;
+        if (rootDisplay) {
+            for (let index = 0; index < rootDisplay.numChildren; index += 1) {
+                this.disableAuthoringSpriteSubtree(rootDisplay.getChildAt(index));
+            }
         }
     }
 
@@ -3222,12 +4014,128 @@ export class RuntimePreviewController {
                 (object as unknown as { checkGearDisplay?: () => void }).checkGearDisplay?.();
             }
         }
-        const childScrollPane = object.asCom?.scrollPane;
-        if (childScrollPane) {
-            childScrollPane.touchEffect = false;
-            childScrollPane.bouncebackEffect = false;
-            childScrollPane.mouseWheelEnabled = false;
+        // Detach FairyGUI runtime GGroup links & pending layout timers on the authoring canvas:
+        // GroupLayoutSolver + UAM snapshot is the single source of truth for group geometry/layout.
+        (object as unknown as { _group?: fgui.GGroup | null })._group = null;
+        if (typeof fgui.GGroup === "function" && object instanceof fgui.GGroup) {
+            const groupInternals = object as unknown as {
+                _boundsChanged?: boolean;
+                _layout?: number;
+                ensureBoundsCorrect?: () => void;
+            };
+            if (typeof Laya !== "undefined" && typeof groupInternals.ensureBoundsCorrect === "function") {
+                Laya.timer?.clear?.(object, groupInternals.ensureBoundsCorrect);
+            }
+            groupInternals._boundsChanged = false;
+            groupInternals._layout = 0;
         }
+        this.disableAuthoringSubtreeInteraction(object);
+    }
+
+    private disableAuthoringScrollPane(scrollPane: fgui.ScrollPane | null | undefined): void {
+        if (!scrollPane) return;
+        scrollPane.touchEffect = false;
+        scrollPane.bouncebackEffect = false;
+        scrollPane.mouseWheelEnabled = false;
+        const paneInternals = scrollPane as unknown as {
+            _maskContainer?: Laya.Sprite | null;
+            _hzScrollBar?: fgui.GObject | null;
+            _vtScrollBar?: fgui.GObject | null;
+        };
+        if (paneInternals._maskContainer) {
+            paneInternals._maskContainer.mouseEnabled = false;
+            paneInternals._maskContainer.mouseThrough = true;
+        }
+        if (paneInternals._hzScrollBar) this.disableAuthoringSubtreeInteraction(paneInternals._hzScrollBar);
+        if (paneInternals._vtScrollBar) this.disableAuthoringSubtreeInteraction(paneInternals._vtScrollBar);
+    }
+
+    private stripRuntimeInteractionListeners(object: fgui.GObject): void {
+        const display = object.displayObject;
+        if (!display || typeof Laya === "undefined" || !Laya.Event) return;
+        const events = [
+            Laya.Event.ROLL_OVER,
+            Laya.Event.ROLL_OUT,
+            Laya.Event.MOUSE_OVER,
+            Laya.Event.MOUSE_OUT,
+            Laya.Event.MOUSE_DOWN,
+            Laya.Event.MOUSE_UP,
+            Laya.Event.CLICK,
+            Laya.Event.DOUBLE_CLICK,
+            Laya.Event.RIGHT_MOUSE_DOWN,
+            Laya.Event.RIGHT_MOUSE_UP,
+            Laya.Event.RIGHT_CLICK,
+            Laya.Event.MOUSE_WHEEL,
+        ];
+        for (const eventName of events) {
+            if (eventName) display.offAll?.(eventName);
+        }
+    }
+
+    private disableAuthoringSpriteSubtree(node: Laya.Node | null | undefined): void {
+        if (!node) return;
+        const sprite = node as Laya.Sprite & {
+            editable?: boolean;
+            offAll?: (type?: string) => void;
+        };
+        if ("mouseEnabled" in sprite) sprite.mouseEnabled = false;
+        if ("mouseThrough" in sprite) sprite.mouseThrough = true;
+        if (typeof Laya !== "undefined" && typeof Laya.Input === "function" && sprite instanceof Laya.Input) {
+            sprite.editable = false;
+        }
+        if (typeof Laya !== "undefined" && Laya.Event && typeof sprite.offAll === "function") {
+            const events = [
+                Laya.Event.ROLL_OVER,
+                Laya.Event.ROLL_OUT,
+                Laya.Event.MOUSE_OVER,
+                Laya.Event.MOUSE_OUT,
+                Laya.Event.MOUSE_DOWN,
+                Laya.Event.MOUSE_UP,
+                Laya.Event.CLICK,
+                Laya.Event.DOUBLE_CLICK,
+                Laya.Event.RIGHT_MOUSE_DOWN,
+                Laya.Event.RIGHT_MOUSE_UP,
+                Laya.Event.RIGHT_CLICK,
+                Laya.Event.MOUSE_WHEEL,
+            ];
+            for (const eventName of events) {
+                if (eventName) sprite.offAll(eventName);
+            }
+        }
+        for (let index = 0; index < node.numChildren; index += 1) {
+            this.disableAuthoringSpriteSubtree(node.getChildAt(index));
+        }
+    }
+
+    private disableAuthoringSubtreeInteraction(object: fgui.GObject): void {
+        object.touchable = false;
+        if (object.tooltips) object.tooltips = "";
+        this.stripRuntimeInteractionListeners(object);
+        if (typeof fgui.GButton === "function" && object instanceof fgui.GButton) {
+            const buttonInternals = object as unknown as {
+                _over?: boolean;
+                _down?: boolean;
+            };
+            buttonInternals._over = false;
+            buttonInternals._down = false;
+        }
+        const com = object.asCom;
+        if (com) {
+            this.disableAuthoringScrollPane(com.scrollPane);
+            const container = (com as unknown as { _container?: Laya.Sprite | null })._container;
+            if (container) {
+                container.mouseEnabled = false;
+                container.mouseThrough = true;
+            }
+            for (let index = 0; index < com.numChildren; index += 1) {
+                this.disableAuthoringSubtreeInteraction(com.getChildAt(index));
+            }
+        }
+        if (typeof fgui.GLoader === "function" && object instanceof fgui.GLoader) {
+            const loadedContent = (object as unknown as { _content2?: fgui.GObject | null })._content2;
+            if (loadedContent) this.disableAuthoringSubtreeInteraction(loadedContent);
+        }
+        this.disableAuthoringSpriteSubtree(object.displayObject);
     }
 
     private ensureBaseLayerOrder(root: fgui.GComponent): void {
@@ -3267,6 +4175,20 @@ export class RuntimePreviewController {
         };
     }
 
+    private getProjectedNodeById(): Map<string, ProjectSnapshotDisplayNode> {
+        const component = this.projectedComponent;
+        if (this.projectedNodeMapSource !== component) {
+            this.projectedNodeMapSource = component;
+            this.projectedNodeById.clear();
+            if (component) {
+                for (const child of component.children) {
+                    this.projectedNodeById.set(child.id, child);
+                }
+            }
+        }
+        return this.projectedNodeById;
+    }
+
     private layoutBackground(): void {
         const viewportWidth = Math.max(1, this.viewport.width);
         const viewportHeight = Math.max(1, this.viewport.height);
@@ -3274,8 +4196,12 @@ export class RuntimePreviewController {
         const viewportY = this.viewport === this.owner ? 0 : this.viewport.y;
 
         this.canvasBackground.setXY(viewportX, viewportY);
-        this.canvasBackground.setSize(viewportWidth, viewportHeight);
-        this.canvasBackground.drawRect(0, "#000000", this.canvasSettings.backgroundColor);
+        const signature = `${viewportWidth}|${viewportHeight}|${this.canvasSettings.backgroundColor}`;
+        if (signature !== this.canvasBackgroundSignature) {
+            this.canvasBackgroundSignature = signature;
+            this.canvasBackground.setSize(viewportWidth, viewportHeight);
+            this.canvasBackground.drawRect(0, "#000000", this.canvasSettings.backgroundColor);
+        }
         if (this.owner.getChildIndex(this.canvasBackground) !== 0) {
             this.owner.setChildIndex(this.canvasBackground, 0);
         }
@@ -3289,12 +4215,22 @@ export class RuntimePreviewController {
         const sameColor = componentColor === this.canvasSettings.backgroundColor;
         if (sameColor && !this.canvasSettings.showGrid && !this.canvasSettings.componentEdge) {
             this.componentCanvasBackground.visible = false;
+            this.componentCanvasGraphicsSignature = "hidden";
             return;
         }
 
+        const roundedX = Math.round(x);
+        const roundedY = Math.round(y);
+        const roundedWidth = Math.max(1, Math.round(width));
+        const roundedHeight = Math.max(1, Math.round(height));
         this.componentCanvasBackground.visible = true;
-        this.componentCanvasBackground.setXY(Math.round(x), Math.round(y));
-        this.componentCanvasBackground.setSize(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
+        this.componentCanvasBackground.setXY(roundedX, roundedY);
+
+        const signature = `${roundedWidth}|${roundedHeight}|${scale}|${componentColor}|${this.canvasSettings.showGrid ? 1 : 0}|${this.canvasSettings.gridSize}|${this.canvasSettings.gridBrightness}|${this.canvasSettings.componentEdge ? 1 : 0}`;
+        if (signature === this.componentCanvasGraphicsSignature) return;
+        this.componentCanvasGraphicsSignature = signature;
+
+        this.componentCanvasBackground.setSize(roundedWidth, roundedHeight);
         this.componentCanvasBackground.drawRect(0, "#000000", componentColor);
         const graphics = (this.componentCanvasBackground.displayObject as Laya.Sprite).graphics;
         if (this.canvasSettings.showGrid) {
@@ -3302,23 +4238,93 @@ export class RuntimePreviewController {
             const shade = Math.round(255 * this.canvasSettings.gridBrightness / 100)
                 .toString(16).padStart(2, "0");
             const color = `#${shade}${shade}${shade}`;
-            for (let gridX = step; gridX < width; gridX += step) {
-                graphics.drawLine(Math.round(gridX), 0, Math.round(gridX), height, color, 1);
+            const segments: number[] = [];
+            for (let gridX = step; gridX < roundedWidth; gridX += step) {
+                const gx = Math.round(gridX);
+                segments.push(gx, 0, gx + 1, roundedHeight);
             }
-            for (let gridY = step; gridY < height; gridY += step) {
-                graphics.drawLine(0, Math.round(gridY), width, Math.round(gridY), color, 1);
+            for (let gridY = step; gridY < roundedHeight; gridY += step) {
+                const gy = Math.round(gridY);
+                segments.push(0, gy, roundedWidth, gy + 1);
             }
+            this.appendBatchedLineQuads(graphics, segments, color);
         }
         if (this.canvasSettings.componentEdge) {
             const segment = 5;
-            for (let offset = 0; offset < width; offset += segment * 2) {
-                graphics.drawLine(offset, 0, Math.min(width, offset + segment), 0, "#d8d8d8", 1);
-                graphics.drawLine(offset, height - 1, Math.min(width, offset + segment), height - 1, "#d8d8d8", 1);
+            const segments: number[] = [];
+            for (let offset = 0; offset < roundedWidth; offset += segment * 2) {
+                const end = Math.min(roundedWidth, offset + segment);
+                segments.push(offset, 0, end, 1);
+                segments.push(offset, roundedHeight - 1, end, roundedHeight);
             }
-            for (let offset = 0; offset < height; offset += segment * 2) {
-                graphics.drawLine(0, offset, 0, Math.min(height, offset + segment), "#d8d8d8", 1);
-                graphics.drawLine(width - 1, offset, width - 1, Math.min(height, offset + segment), "#d8d8d8", 1);
+            for (let offset = 0; offset < roundedHeight; offset += segment * 2) {
+                const end = Math.min(roundedHeight, offset + segment);
+                segments.push(0, offset, 1, end);
+                segments.push(roundedWidth - 1, offset, roundedWidth, end);
             }
+            this.appendBatchedLineQuads(graphics, segments, "#d8d8d8");
+        }
+    }
+
+    private appendBatchedLineQuads(graphics: Laya.Graphics, rects: number[], color: string): void {
+        const quadCount = rects.length >> 2;
+        if (quadCount <= 0) return;
+        const drawTriangles = (graphics as unknown as {
+            drawTriangles?: (
+                texture: Laya.Texture | null,
+                x: number,
+                y: number,
+                vertices: Float32Array,
+                uvs: Float32Array,
+                indices: Uint16Array,
+                matrix?: Laya.Matrix | null,
+                alpha?: number,
+                color?: string | null,
+                blendMode?: string | null,
+            ) => void;
+        }).drawTriangles;
+        if (typeof drawTriangles !== "function") {
+            for (let i = 0; i < rects.length; i += 4) {
+                const x0 = rects[i];
+                const y0 = rects[i + 1];
+                const x1 = rects[i + 2];
+                const y1 = rects[i + 3];
+                if (x1 - x0 <= 1) graphics.drawLine(x0, y0, x0, y1, color, 1);
+                else graphics.drawLine(x0, y0, x1, y0, color, 1);
+            }
+            return;
+        }
+        const MAX_QUADS_PER_BATCH = 16000;
+        for (let startQuad = 0; startQuad < quadCount; startQuad += MAX_QUADS_PER_BATCH) {
+            const batchQuads = Math.min(MAX_QUADS_PER_BATCH, quadCount - startQuad);
+            const vertices = new Float32Array(batchQuads * 8);
+            const uvs = new Float32Array(batchQuads * 8);
+            const indices = new Uint16Array(batchQuads * 6);
+            for (let q = 0; q < batchQuads; q += 1) {
+                const src = (startQuad + q) * 4;
+                const x0 = rects[src];
+                const y0 = rects[src + 1];
+                const x1 = rects[src + 2];
+                const y1 = rects[src + 3];
+                const vOff = q * 8;
+                vertices[vOff] = x0;
+                vertices[vOff + 1] = y0;
+                vertices[vOff + 2] = x1;
+                vertices[vOff + 3] = y0;
+                vertices[vOff + 4] = x1;
+                vertices[vOff + 5] = y1;
+                vertices[vOff + 6] = x0;
+                vertices[vOff + 7] = y1;
+                const baseVert = q * 4;
+                const iOff = q * 6;
+                indices[iOff] = baseVert;
+                indices[iOff + 1] = baseVert + 1;
+                indices[iOff + 2] = baseVert + 2;
+                indices[iOff + 3] = baseVert;
+                indices[iOff + 4] = baseVert + 2;
+                indices[iOff + 5] = baseVert + 3;
+            }
+            drawTriangles.call(graphics, null, 0, 0, vertices, uvs, indices, null, 1, color, null);
         }
     }
 }

@@ -36,6 +36,7 @@ const steps = [
 	['Canvas interaction', process.execPath, ['scripts/internal/verify-desktop-canvas-interaction.mjs'], 0],
 	['Hierarchy interaction', process.execPath, ['scripts/internal/verify-desktop-hierarchy-interaction.mjs'], 0],
 	['Group membership', process.execPath, ['scripts/internal/verify-group-membership.mjs'], 0],
+	['Group layout solver', process.execPath, ['scripts/internal/verify-group-layout-solver.mjs'], 0],
 	['Copy and paste', process.execPath, ['scripts/internal/verify-desktop-copy-paste.mjs'], 0],
 	['Library placement', process.execPath, ['scripts/internal/verify-desktop-library-placement.mjs'], 0],
 	['Object creation', process.execPath, ['scripts/internal/verify-desktop-object-creation.mjs'], 0],

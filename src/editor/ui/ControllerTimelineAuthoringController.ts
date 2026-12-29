@@ -84,6 +84,7 @@ interface ControllerTimelineAuthoringOptions {
     saveLayout: () => void;
     setStatus: (message: string) => void;
     setDebugAttribute: (name: string, value: string) => void;
+    onPreviewGearOverridesApplied?: (hiddenNodeIds: ReadonlySet<string>) => void;
 }
 
 export class ControllerTimelineAuthoringController {
@@ -277,6 +278,7 @@ export class ControllerTimelineAuthoringController {
         const nameItemUrl = fgui.UIPackage.getItemURL("Builder", "ControllerNameItem") || undefined;
         const pageItemUrl = fgui.UIPackage.getItemURL("Builder", "ControllerItem") || undefined;
         const previewIndexMap = new Map<string, number>();
+        const nonDefaultPreviewIndexMap = new Map<string, number>();
         const panelDebugEntries: string[] = [];
         const previewDebugEntries: string[] = [];
 
@@ -300,6 +302,9 @@ export class ControllerTimelineAuthoringController {
                 Math.min(Math.max(0, pages.length - 1), storedIndex ?? controller.selectedIndex),
             );
             previewIndexMap.set(controller.name, activeIndex);
+            if (activeIndex !== controller.selectedIndex) {
+                nonDefaultPreviewIndexMap.set(controller.name, activeIndex);
+            }
             panelDebugEntries.push(`${controller.name}:${activeIndex}/${controller.pageCount}`);
             previewDebugEntries.push(`${controller.name}=${activeIndex}`);
 
@@ -363,7 +368,31 @@ export class ControllerTimelineAuthoringController {
         const componentModel = selector ? findComponent(workingProject, selector) : null;
         const activePageIds = resolveComponentPreviewControllerPages(componentModel, previewIndexMap);
         const gearOverrides = evaluateComponentGearsForPreview(componentModel, activePageIds);
-        this.runtimePreview.setPreviewGearOverrides(selector?.componentResourceId || "", gearOverrides);
+        let lockedGearOverrides: ReadonlyMap<string, ReturnType<typeof gearOverrides.get> extends infer T ? Exclude<T, undefined> : never> | null = null;
+        if (nonDefaultPreviewIndexMap.size > 0 && componentModel) {
+            const nonDefaultPageIds = new Map<string, string>();
+            for (const controllerName of nonDefaultPreviewIndexMap.keys()) {
+                const pageId = activePageIds.get(controllerName);
+                if (pageId !== undefined) nonDefaultPageIds.set(controllerName, pageId);
+            }
+            if (nonDefaultPageIds.size > 0) {
+                lockedGearOverrides = evaluateComponentGearsForPreview(componentModel, nonDefaultPageIds);
+            }
+        }
+        this.runtimePreview.setPreviewGearOverrides(
+            selector?.componentResourceId || "",
+            gearOverrides,
+            lockedGearOverrides,
+        );
+        if (this.options.onPreviewGearOverridesApplied && gearOverrides.size > 0) {
+            const hiddenNodeIds = new Set<string>();
+            for (const [nodeId, override] of gearOverrides) {
+                if (override.visible === false) hiddenNodeIds.add(nodeId);
+            }
+            if (hiddenNodeIds.size > 0) {
+                this.options.onPreviewGearOverridesApplied(hiddenNodeIds);
+            }
+        }
 
         const selectedModel = selector && sourceName
             ? getControllerModel(

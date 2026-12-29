@@ -31,7 +31,13 @@ import {
     createDesktopCanvasPositionCommands,
     createDesktopCanvasRotationCommands,
     createDesktopCanvasTransformCommands,
+    getDesktopCanvasBounds,
 } from "../runtime/DesktopCanvasInteraction";
+import {
+    getTopLevelSelectedNodeIds,
+    isGroupSolverNode,
+    solveGroupRotation,
+} from "../runtime/GroupLayoutSolver";
 import type { EditorModule } from "../workbench/EditorWorkbench";
 import type { FairyGuiEditorWorkbenchHost } from "../workbench/EditorShellModuleHost";
 import {
@@ -47,7 +53,7 @@ export type DocumentAuthoringEvents = {
     activateDocument(tab: DesktopDocumentTab): void;
     requestCloseDocument?(tab: DesktopDocumentTab, event?: Laya.Event): boolean;
     closeDocument(tab: DesktopDocumentTab, event?: Laya.Event): void;
-    changeGroupPathDepth(depth: number): void;
+    changeGroupPathDepth(depth: number, closedGroupId?: string): void;
     selectPreviewNodes(nodeIds: string[], primaryNodeId: string): void;
     runtimePackageLoaded(result: AuthoringRuntimePackageLoadResult): void;
     previewViewChanged(zoom: number, panX: number, panY: number): void;
@@ -103,7 +109,8 @@ export class EditorDocumentAuthoring {
                 else this.events?.closeDocument({ packageId: this.packageId, componentId: "" });
             },
             changeGroupPathDepth: (depth) => {
-                if (this.changeGroupPathDepth(depth)) this.events?.changeGroupPathDepth(depth);
+                const closedGroupId = this.changeGroupPathDepth(depth);
+                if (closedGroupId !== null) this.events?.changeGroupPathDepth(depth, closedGroupId);
             },
             setDebugAttribute: (name, value) => chrome.setDebugAttribute(name, value),
         });
@@ -266,14 +273,20 @@ export class EditorDocumentAuthoring {
         if (selectedIds.length === 0) return;
         void this.session.runExclusive(async () => {
             if (!this.sameSelection(selectedIds)) return false;
+            const selectedComponent = this.getSelectedComponent();
             const selectedNodes = this.getSelectedNodes();
-            if (selectedNodes.length !== selectedIds.length) return false;
+            if (!selectedComponent || selectedNodes.length !== selectedIds.length) return false;
             if (selectedNodes.some((node) => node.locked)) {
                 this.chrome.setStatus("Cannot nudge locked display nodes.");
                 return false;
             }
+            const topLevelSet = new Set(getTopLevelSelectedNodeIds(selectedComponent.children, selectedIds));
             return this.applyPositions(
-                selectedNodes.map((node) => ({ nodeId: node.id, x: node.x + dx, y: node.y + dy })),
+                selectedNodes.map((node) => ({
+                    nodeId: node.id,
+                    x: topLevelSet.has(node.id) ? node.x + dx : node.x,
+                    y: topLevelSet.has(node.id) ? node.y + dy : node.y,
+                })),
                 "keyboard nudge",
             );
         });
@@ -356,14 +369,76 @@ export class EditorDocumentAuthoring {
         const selectedComponent = this.getSelectedComponent();
         const selectedNodes = this.getSelectedNodes();
         if (!selectedPackage || !selectedComponent || selectedNodes.length !== this.nodeIds.length) return false;
-        const commands = createDesktopCanvasRotationCommands({
-            packageId: selectedPackage.id,
-            componentResourceId: selectedComponent.id,
-            nodes: selectedNodes,
-        }, transforms);
+
+        let commands: SetDisplayNodePropsCommand[] | null = null;
+        if (selectedNodes.length > 1 && selectedNodes.some((node) => isGroupSolverNode(node))) {
+            const topLevelIds = getTopLevelSelectedNodeIds(
+                selectedComponent.children,
+                selectedNodes.map((node) => node.id),
+            );
+            const targetById = new Map(transforms.map((transform) => [transform.nodeId, transform]));
+            if (selectedNodes.some((node) => !targetById.has(node.id))) return false;
+            const primaryNode = selectedNodes.find((node) => node.id === this.primaryNodeId) || selectedNodes[0];
+            const primaryTarget = targetById.get(primaryNode.id)!;
+            const deltaDegrees = Math.round(primaryTarget.rotation - primaryNode.rotation);
+            if (deltaDegrees === 0) return true;
+            const nodeById = new Map(selectedComponent.children.map((node) => [node.id, node]));
+            const topLevelBounds = getDesktopCanvasBounds(
+                topLevelIds.flatMap((nodeId) => {
+                    const node = nodeById.get(nodeId);
+                    return node
+                        ? [{
+                            id: node.id,
+                            x: node.x,
+                            y: node.y,
+                            width: node.width,
+                            height: node.height,
+                            pivotX: node.pivotX,
+                            pivotY: node.pivotY,
+                            pivotAsAnchor: node.pivotAsAnchor,
+                        }]
+                        : [];
+                }),
+            );
+            if (!topLevelBounds) return false;
+            const center = {
+                x: topLevelBounds.x + topLevelBounds.width / 2,
+                y: topLevelBounds.y + topLevelBounds.height / 2,
+            };
+            const patches = solveGroupRotation(selectedComponent.children, topLevelIds, center, deltaDegrees);
+            commands = patches.flatMap<SetDisplayNodePropsCommand>((patch) => {
+                const props: SetDisplayNodePropsCommand["props"] = {};
+                if (patch.x !== undefined && patch.y !== undefined) {
+                    props.position = { x: patch.x, y: patch.y };
+                }
+                if (patch.width !== undefined && patch.height !== undefined) {
+                    props.size = { width: patch.width, height: patch.height };
+                }
+                if (patch.rotation !== undefined) {
+                    props.rotation = patch.rotation;
+                }
+                return Object.keys(props).length > 0
+                    ? [{
+                        kind: "setDisplayNodeProps",
+                        selector: {
+                            packageId: selectedPackage.id,
+                            componentResourceId: selectedComponent.id,
+                            displayNodeId: patch.nodeId,
+                        },
+                        props,
+                    }]
+                    : [];
+            });
+        } else {
+            commands = createDesktopCanvasRotationCommands({
+                packageId: selectedPackage.id,
+                componentResourceId: selectedComponent.id,
+                nodes: selectedNodes,
+            }, transforms);
+        }
         if (!commands) return false;
         if (commands.length === 0) return true;
-        const nodeById = new Map(selectedNodes.map((node) => [node.id, node]));
+        const nodeById = new Map(selectedComponent.children.map((node) => [node.id, node]));
         const interaction = commands.length === 1 ? "rotate" : "group rotate";
         const summary = commands.length === 1
             ? `canvas rotate ${selectedNodes[0].name || selectedNodes[0].id} to ${commands[0].props.rotation ?? selectedNodes[0].rotation}°`
@@ -600,7 +675,8 @@ export class EditorDocumentAuthoring {
         try {
             const { result } = await this.session.applyDisplayNodePropsNow(commands, summary);
             if (result.ok) {
-                this.chrome.setStatus(result.noop ? `${summary}（未变化，已忽略）。` : `${summary}.`);
+                if (result.noop) this.refreshPreview();
+                this.chrome.setTransientStatus(result.noop ? `${summary}（未变化，已忽略）。` : `${summary}.`);
                 return true;
             }
             this.refreshPreview();
@@ -643,13 +719,28 @@ export class EditorDocumentAuthoring {
         return target;
     }
 
-    changeGroupPathDepth(targetDepth: number): boolean {
-        const path = this.getActiveGroupPath();
-        if (!Number.isInteger(targetDepth) || targetDepth < 0 || targetDepth >= path.length) return false;
+    changeGroupPathDepth(
+        targetDepth: number,
+        options: { selectClosedGroup?: boolean } = {},
+    ): string | null {
+        const component = this.getSelectedComponent();
+        const path = this.getActiveGroupPath(component);
+        if (!Number.isInteger(targetDepth) || targetDepth < 0 || targetDepth >= path.length) return null;
+        const closedGroupId = path[targetDepth] || "";
         this.workspace.setGroupPath(this.getActiveTab(), path.slice(0, targetDepth));
         this.syncPreviewScope();
-        this.clearSelection();
-        return true;
+        const closedGroup = component?.children.find((node) => node.id === closedGroupId) || null;
+        if (
+            options.selectClosedGroup !== false
+            && closedGroup
+            && !closedGroup.locked
+            && closedGroup.visible !== false
+        ) {
+            this.setSelection([closedGroup.id], closedGroup.id);
+        } else {
+            this.clearSelection();
+        }
+        return closedGroupId;
     }
 
     openGroup(nodeId: string = this.primaryNodeId): string[] | null {
@@ -667,10 +758,47 @@ export class EditorDocumentAuthoring {
     closeGroup(): string | null {
         const path = this.getActiveGroupPath();
         if (path.length === 0) return null;
-        this.workspace.setGroupPath(this.getActiveTab(), path.slice(0, -1));
+        return this.changeGroupPathDepth(path.length - 1);
+    }
+
+    syncGroupPathForNode(nodeId: string): boolean {
+        const component = this.getSelectedComponent();
+        const tab = this.getActiveTab();
+        if (!component || !tab) return false;
+        const node = component.children.find((candidate) => candidate.id === nodeId);
+        if (!node) return false;
+        const currentPath = this.getActiveGroupPath(component);
+        const targetPath = node.group
+            ? this.workspace.getPathForGroup(component, node.group)
+            : [];
+        const same = currentPath.length === targetPath.length
+            && currentPath.every((id, index) => id === targetPath[index]);
+        if (same) return false;
+        this.workspace.setGroupPath(tab, targetPath);
+        this.workspace.syncGroupPathBar(tab, component);
         this.syncPreviewScope();
-        this.clearSelection();
-        return path[path.length - 1];
+        return true;
+    }
+
+    reconcileGroupPathVisibility(
+        hiddenNodeIds: ReadonlySet<string>,
+    ): { changed: boolean; closedGroupId: string; remainingPath: string[] } {
+        const component = this.getSelectedComponent();
+        const tab = this.getActiveTab();
+        if (!component || !tab || hiddenNodeIds.size === 0) {
+            return { changed: false, closedGroupId: "", remainingPath: this.getActiveGroupPath(component) };
+        }
+        const path = this.getActiveGroupPath(component);
+        const hiddenIndex = path.findIndex((groupId) => hiddenNodeIds.has(groupId));
+        if (hiddenIndex < 0) {
+            return { changed: false, closedGroupId: "", remainingPath: path };
+        }
+        const closedGroupId = this.changeGroupPathDepth(hiddenIndex, { selectClosedGroup: false })
+            || path[hiddenIndex]
+            || "";
+        const remainingPath = path.slice(0, hiddenIndex);
+        this.workspace.syncGroupPathBar(tab, component);
+        return { changed: true, closedGroupId, remainingPath };
     }
 
     getReferencedComponentTab(nodeId: string = this.primaryNodeId): DesktopDocumentTab | null {
@@ -700,17 +828,22 @@ export class EditorDocumentAuthoring {
     syncPreviewScope(snapshot: EditorProjectSnapshot | null = this.session.snapshot): void {
         const component = this.getSelectedComponent(snapshot);
         if (!component) {
-            this.preview.setScopedNodeIds(null);
+            this.preview.setScopedNodeIds(null, "", []);
             return;
         }
         const path = this.getActiveGroupPath(component);
-        this.preview.setScopedNodeIds(path.length > 0 ? this.getScopedNodeIds(component) : null);
+        const activeGroupId = path[path.length - 1] || "";
+        this.preview.setScopedNodeIds(
+            path.length > 0 ? this.getScopedNodeIds(component) : null,
+            activeGroupId,
+            path,
+        );
     }
 
     reset(): void {
         this.workspace.clear();
         this.activeDocument.reset();
-        this.preview.setScopedNodeIds(null);
+        this.preview.setScopedNodeIds(null, "", []);
         this.viewByDocument.clear();
     }
 

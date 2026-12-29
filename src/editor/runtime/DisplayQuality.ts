@@ -169,3 +169,139 @@ export function observeDevicePixelRatioChanges(onChange: () => void): () => void
         detach();
     };
 }
+
+interface LayaWorldMatrixStore {
+    dirtyM?: boolean;
+    readWorldMatrix?: (slot: number, out: Float32Array) => void;
+    computeWorldMatrix?: (slot: number, out: Float32Array) => void;
+}
+
+interface LayaGraphicsRendererLike {
+    _transformMask?: number;
+    _render?: (runner: unknown) => void;
+    _onOwnerWorldTransformChanged?: () => void;
+    owner?: {
+        _globalTrans?: { slot?: number } | null;
+    } | null;
+}
+
+interface LayaTranslationGuardRuntime {
+    GraphicsRenderer?: { prototype?: LayaGraphicsRendererLike };
+    Transform2DStore?: { instance?: LayaWorldMatrixStore };
+    TransformKind?: { Scale?: number };
+}
+
+const WORLD_MATRIX_SCRATCH = new Float32Array(6);
+const WORLD_LINEAR_EPSILON = 1e-5;
+
+let translationRepaintGuardRefCount = 0;
+let translationRepaintGuardTeardown: (() => void) | null = null;
+
+function readOwnerWorldLinear(
+    renderer: LayaGraphicsRendererLike,
+    store: LayaWorldMatrixStore,
+): boolean {
+    const slot = renderer.owner?._globalTrans?.slot;
+    if (typeof slot !== "number" || slot < 0) return false;
+    if (store.dirtyM) {
+        if (typeof store.computeWorldMatrix !== "function") return false;
+        store.computeWorldMatrix(slot, WORLD_MATRIX_SCRATCH);
+        return true;
+    }
+    if (typeof store.readWorldMatrix !== "function") return false;
+    store.readWorldMatrix(slot, WORLD_MATRIX_SCRATCH);
+    return true;
+}
+
+/**
+ * Prevents LayaAir 3.4's `GraphicsRenderer._onOwnerWorldTransformChanged()` from triggering
+ * full `GraphicsCommandStreamMode` rebuilds and root `WebRender2DPass.repaint = true` on pure
+ * `(tx, ty)` translation changes (such as panning a container). `SpriteGlobalTransform.CHANGED`
+ * is only subscribed by `GraphicsRenderer` for `ScaleTessellation`, so rebuilds are only needed
+ * when the 2x2 linear transform `(a, b, c, d)` actually changes.
+ */
+export function installLayaTranslationRepaintGuard(): () => void {
+    if (typeof Laya === "undefined") return () => {};
+    translationRepaintGuardRefCount += 1;
+    if (!translationRepaintGuardTeardown) {
+        const runtime = Laya as unknown as LayaTranslationGuardRuntime;
+        const proto = runtime.GraphicsRenderer?.prototype;
+        const origTransformChanged = proto?._onOwnerWorldTransformChanged;
+        const origRender = proto?._render;
+        if (proto && typeof origTransformChanged === "function" && typeof origRender === "function") {
+            const scaleBit = runtime.TransformKind?.Scale ?? 4;
+            const lastLinearByRenderer = new WeakMap<object, Float32Array>();
+
+            const captureLinear = (renderer: LayaGraphicsRendererLike): void => {
+                const store = runtime.Transform2DStore?.instance;
+                if (!store || !readOwnerWorldLinear(renderer, store)) return;
+                let cached = lastLinearByRenderer.get(renderer);
+                if (!cached) {
+                    cached = new Float32Array(4);
+                    lastLinearByRenderer.set(renderer, cached);
+                }
+                cached[0] = WORLD_MATRIX_SCRATCH[0];
+                cached[1] = WORLD_MATRIX_SCRATCH[1];
+                cached[2] = WORLD_MATRIX_SCRATCH[2];
+                cached[3] = WORLD_MATRIX_SCRATCH[3];
+            };
+
+            const guardedRender = function (this: LayaGraphicsRendererLike, runner: unknown): void {
+                origRender.call(this, runner);
+                if (((this._transformMask ?? 0) & scaleBit) !== 0) {
+                    captureLinear(this);
+                }
+            };
+
+            const guardedOnOwnerWorldTransformChanged = function (
+                this: LayaGraphicsRendererLike,
+            ): void {
+                const store = runtime.Transform2DStore?.instance;
+                if (store && readOwnerWorldLinear(this, store)) {
+                    const cached = lastLinearByRenderer.get(this);
+                    if (
+                        cached
+                        && Math.abs(WORLD_MATRIX_SCRATCH[0] - cached[0]) <= WORLD_LINEAR_EPSILON
+                        && Math.abs(WORLD_MATRIX_SCRATCH[1] - cached[1]) <= WORLD_LINEAR_EPSILON
+                        && Math.abs(WORLD_MATRIX_SCRATCH[2] - cached[2]) <= WORLD_LINEAR_EPSILON
+                        && Math.abs(WORLD_MATRIX_SCRATCH[3] - cached[3]) <= WORLD_LINEAR_EPSILON
+                    ) {
+                        return;
+                    }
+                    let next = cached;
+                    if (!next) {
+                        next = new Float32Array(4);
+                        lastLinearByRenderer.set(this, next);
+                    }
+                    next[0] = WORLD_MATRIX_SCRATCH[0];
+                    next[1] = WORLD_MATRIX_SCRATCH[1];
+                    next[2] = WORLD_MATRIX_SCRATCH[2];
+                    next[3] = WORLD_MATRIX_SCRATCH[3];
+                }
+                origTransformChanged.call(this);
+            };
+
+            proto._render = guardedRender;
+            proto._onOwnerWorldTransformChanged = guardedOnOwnerWorldTransformChanged;
+
+            translationRepaintGuardTeardown = () => {
+                if (proto._render === guardedRender) proto._render = origRender;
+                if (proto._onOwnerWorldTransformChanged === guardedOnOwnerWorldTransformChanged) {
+                    proto._onOwnerWorldTransformChanged = origTransformChanged;
+                }
+            };
+        }
+    }
+
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        translationRepaintGuardRefCount = Math.max(0, translationRepaintGuardRefCount - 1);
+        if (translationRepaintGuardRefCount === 0 && translationRepaintGuardTeardown) {
+            const teardown = translationRepaintGuardTeardown;
+            translationRepaintGuardTeardown = null;
+            teardown();
+        }
+    };
+}

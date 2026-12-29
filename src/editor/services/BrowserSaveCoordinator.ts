@@ -717,8 +717,7 @@ export class BrowserSaveCoordinator {
             if (!persisted) return;
 
             try {
-                const files = await this.storage.readWorkspaceFiles();
-                if (!files.some((file) => file.path === persisted.fairyPath)) {
+                if (!(await this.storage.hasFile(persisted.fairyPath))) {
                     this.directoryBindingState = {
                         status: "unavailable",
                         directoryName: persisted.directoryName,

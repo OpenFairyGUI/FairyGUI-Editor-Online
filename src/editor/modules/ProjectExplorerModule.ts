@@ -284,16 +284,39 @@ export class EditorProjectExplorer {
         this.updateHierarchyToolbarState(selectedComponent);
         if (!selectedComponent) return;
 
-        const scopedIds = new Set(this.document.getScopedNodeIds(selectedComponent));
-        const visibleIds = this.getHierarchySearchVisibleIds(selectedComponent, scopedIds);
+        const allIds = new Set(selectedComponent.children.map((node) => node.id));
+        const visibleIds = this.getHierarchySearchVisibleIds(selectedComponent, allIds);
         const groupPath = this.document.getActiveGroupPath(selectedComponent);
+        const openedGroupIds = new Set(groupPath);
         this.appendHierarchyNodes(
             tree.rootNode,
             selectedComponent,
-            groupPath[groupPath.length - 1] || "",
+            "",
             visibleIds,
+            openedGroupIds,
         );
         this.selectCurrentHierarchyNode(tree);
+        if (this.document.nodeIds.length === 0 && groupPath.length > 0) {
+            this.scrollHierarchyNodeIntoView(tree, groupPath[groupPath.length - 1]);
+        }
+    }
+
+    expandHierarchyGroupPathInPlace(groupIds: readonly string[], scrollToNodeId = ""): void {
+        if (groupIds.length === 0 && !scrollToNodeId) return;
+        const tree = this.chrome.panels.hierarchy.getChild("list").asTree;
+        const targetGroupIds = new Set(groupIds);
+        const expandMatches = (parent: fgui.GTreeNode): void => {
+            for (let index = 0; index < parent.numChildren; index += 1) {
+                const child = parent.getChildAt(index);
+                const data = child.data as HierarchyItemData | null;
+                if (data && targetGroupIds.has(data.nodeId) && child.isFolder && !child.expanded) {
+                    child.expanded = true;
+                }
+                if (child.isFolder) expandMatches(child);
+            }
+        };
+        if (targetGroupIds.size > 0) expandMatches(tree.rootNode);
+        if (scrollToNodeId) this.scrollHierarchyNodeIntoView(tree, scrollToNodeId);
     }
 
     syncRuntimePreviewPresentation(): void {
@@ -386,8 +409,12 @@ export class EditorProjectExplorer {
     toggleHierarchyExpansion(): void {
         this.hierarchyExpandedState = !this.hierarchyExpandedState;
         const tree = this.chrome.panels.hierarchy.getChild("list").asTree;
-        if (this.hierarchyExpandedState) tree.expandAll();
-        else tree.collapseAll();
+        if (this.hierarchyExpandedState) {
+            tree.expandAll();
+        } else {
+            tree.collapseAll();
+            this.expandHierarchyGroupPathInPlace(this.document.getActiveGroupPath());
+        }
         this.chrome.panels.hierarchy.getChild("expand").asButton.selected = !this.hierarchyExpandedState;
         this.chrome.setDebugAttribute("data-fairy-editor-hierarchy-expanded", String(this.hierarchyExpandedState));
         this.setTransientStatus(this.hierarchyExpandedState ? "显示列表已全部展开。" : "显示列表已全部折叠。");
@@ -832,6 +859,7 @@ export class EditorProjectExplorer {
             this.populateLibrary();
         } else {
             if (!this.events?.activateDocument(result.packageId, result.componentId)) return false;
+            this.document.syncGroupPathForNode(result.nodeId);
             this.document.setSelection([result.nodeId], result.nodeId);
             this.events.documentSelectionChanged();
             this.populateHierarchy();
@@ -841,6 +869,7 @@ export class EditorProjectExplorer {
 
     private selectHierarchyDragNode(data: HierarchyItemData): void {
         if (this.objectPickActive) return;
+        this.document.syncGroupPathForNode(data.nodeId);
         this.document.setActiveSelection(
             this.document.packageId,
             data.componentId,
@@ -985,7 +1014,14 @@ export class EditorProjectExplorer {
         }
         const duplicate = [...groups.entries()].find(([, ids]) => ids.length > 1);
         if (!duplicate) return;
-        this.document.setSelection(duplicate[1], duplicate[1][0]);
+        const firstId = duplicate[1][0];
+        this.document.syncGroupPathForNode(firstId);
+        const activeGroupId = this.document.getActiveGroupPath(component).slice(-1)[0] || "";
+        const sameScopeIds = duplicate[1].filter((id) => (
+            (component.children.find((node) => node.id === id)?.group || "") === activeGroupId
+        ));
+        const targetIds = sameScopeIds.length > 0 ? sameScopeIds : [firstId];
+        this.document.setSelection(targetIds, targetIds[0]);
         this.events?.documentSelectionChanged();
         this.populateHierarchy();
         this.setTransientStatus(`已选中重名元件：${duplicate[0]}。`);
@@ -996,6 +1032,7 @@ export class EditorProjectExplorer {
         component: ProjectSnapshotComponent,
         parentGroupId: string,
         scopedIds: Set<string>,
+        openedGroupIds: ReadonlySet<string> = new Set(),
     ): void {
         for (const child of component.children) {
             if (!scopedIds.has(child.id) || child.group !== parentGroupId) continue;
@@ -1007,7 +1044,7 @@ export class EditorProjectExplorer {
                 `${child.name || child.id} [${child.type}]`,
                 DISPLAY_NODE_ICONS[child.type] || "icon_component",
             );
-            node.expanded = hasChildren && this.hierarchyExpandedState;
+            node.expanded = hasChildren && (this.hierarchyExpandedState || openedGroupIds.has(child.id));
             node.data = {
                 kind: "displayNode",
                 componentId: component.id,
@@ -1016,7 +1053,7 @@ export class EditorProjectExplorer {
                 hidden: this.getHierarchyHiddenNodeIds().has(child.id),
             } as HierarchyItemData;
             parent.addChild(node);
-            if (hasChildren) this.appendHierarchyNodes(node, component, child.id, scopedIds);
+            if (hasChildren) this.appendHierarchyNodes(node, component, child.id, scopedIds, openedGroupIds);
         }
     }
 
@@ -1044,7 +1081,10 @@ export class EditorProjectExplorer {
                 }
                 if (child.isFolder) {
                     const nested = find(child);
-                    if (nested.length > 0) matched.push(...nested);
+                    if (nested.length > 0) {
+                        if (!child.expanded) child.expanded = true;
+                        matched.push(...nested);
+                    }
                 }
             }
             return matched;
@@ -1052,6 +1092,27 @@ export class EditorProjectExplorer {
         for (const entry of find(tree.rootNode)) {
             tree.selectNode(entry.node, entry.id === this.document.primaryNodeId);
         }
+    }
+
+    private scrollHierarchyNodeIntoView(tree: fgui.GTree, nodeId: string): void {
+        if (!nodeId) return;
+        const findNode = (parent: fgui.GTreeNode): fgui.GTreeNode | null => {
+            for (let index = 0; index < parent.numChildren; index += 1) {
+                const child = parent.getChildAt(index);
+                const data = child.data as HierarchyItemData | null;
+                if (data?.nodeId === nodeId) return child;
+                if (child.isFolder) {
+                    const nested = findNode(child);
+                    if (nested) return nested;
+                }
+            }
+            return null;
+        };
+        const target = findNode(tree.rootNode);
+        const cell = target?.cell;
+        if (!cell) return;
+        const childIndex = tree.getChildIndex(cell);
+        if (childIndex >= 0) tree.scrollToView(childIndex, false);
     }
 
     findResource(packageId: string, resourceId: string): ProjectSnapshotResource | null {

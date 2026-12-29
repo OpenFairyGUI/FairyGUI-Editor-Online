@@ -260,6 +260,13 @@ export class DocumentWorkspaceController {
         });
     }
 
+    syncGroupPathBar(
+        activeDocument: DesktopDocumentTab | null,
+        component: ProjectSnapshotComponent | null,
+    ): void {
+        this.renderGroupPath(activeDocument, component);
+    }
+
     private renderGroupPath(
         activeDocument: DesktopDocumentTab | null,
         component: ProjectSnapshotComponent | null,
@@ -289,7 +296,7 @@ export class DocumentWorkspaceController {
             item.touchable = !isLeaf;
             item.grayed = isLeaf;
             item.tooltips = isLeaf
-                ? `当前所在组：${group?.name || groupId}`
+                ? `当前所在组：${group?.name || groupId}（双击空白处或点击左侧按钮退出）`
                 : `返回组：${group?.name || groupId}`;
         });
         this.groupPathList.resizeToFit();
@@ -372,6 +379,10 @@ export class DocumentWorkspaceController {
     private onTabRightMouseDown(documentTab: DesktopDocumentTab, anchor: fgui.GObject, event: Laya.Event): void {
         event.preventDefault();
         event.stopPropagation();
+        if (event.button === 1) {
+            this.context.closeDocument(documentTab, event);
+            return;
+        }
         disposePopupMenu(this.tabContextMenu);
         const menu = new fgui.PopupMenu();
         this.tabContextMenu = menu;

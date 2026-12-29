@@ -10,6 +10,13 @@ interface BrowserStorageStatLike {
     kind: "file" | "directory";
 }
 
+export interface BrowserStorageSummaryStats {
+    fileCount: number;
+    directoryCount: number;
+    totalBytes: number;
+    projectFileExists: boolean;
+}
+
 export interface BrowserSessionLock {
     writeMetadata(content: string): Promise<void>;
     release(): Promise<void>;
@@ -31,6 +38,8 @@ export interface BrowserProjectStorageAdapter {
     dirname(filePath: string): string;
     resolve(...paths: string[]): string;
     getWriteCount?(): number;
+    getSummaryStats?(fairyPath: string): Promise<BrowserStorageSummaryStats>;
+    getMutationVersion?(): number;
     clear?(): Promise<void>;
     dispose?(): void;
 }
@@ -56,6 +65,8 @@ interface OpfsStorageManager {
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+const MAX_FILE_BYTES_CACHE_BYTES = 96 * 1024 * 1024;
+const MAX_SINGLE_CACHED_FILE_BYTES = 16 * 1024 * 1024;
 
 // Persisted namespace. Changing this would orphan existing browser workspaces.
 const LEGACY_DEFAULT_WORKSPACE_NAME = "fairygui-editor-online-phase8";
@@ -67,6 +78,12 @@ export class BrowserProjectStorage {
     private kind: BrowserProjectStorageKind = "indexeddb";
     private error = "";
     private initializePromise: Promise<BrowserProjectStorageState> | null = null;
+    private cachedSummary: {
+        adapter: BrowserProjectStorageAdapter;
+        fairyPath: string;
+        mutationVersion: number;
+        state: BrowserProjectStorageState;
+    } | null = null;
 
     constructor(
         private workspaceName: string = LEGACY_DEFAULT_WORKSPACE_NAME,
@@ -84,6 +101,7 @@ export class BrowserProjectStorage {
         this.fairyPath = normalizeStoragePath(fairyPath || DEFAULT_FAIRY_PATH);
         this.status = "idle";
         this.adapter = null;
+        this.cachedSummary = null;
         this.error = "";
         return await this.initialize();
     }
@@ -93,7 +111,11 @@ export class BrowserProjectStorage {
     }
 
     setFairyPath(fairyPath: string): void {
-        this.fairyPath = normalizeStoragePath(fairyPath || DEFAULT_FAIRY_PATH);
+        const nextFairyPath = normalizeStoragePath(fairyPath || DEFAULT_FAIRY_PATH);
+        if (nextFairyPath !== this.fairyPath) {
+            this.fairyPath = nextFairyPath;
+            this.cachedSummary = null;
+        }
     }
 
     async initialize(): Promise<BrowserProjectStorageState> {
@@ -110,6 +132,7 @@ export class BrowserProjectStorage {
 
     private async initializeInternal(): Promise<BrowserProjectStorageState> {
         this.status = "initializing";
+        this.cachedSummary = null;
         this.error = "";
 
         try {
@@ -138,16 +161,46 @@ export class BrowserProjectStorage {
 
     async getState(): Promise<BrowserProjectStorageState> {
         if (!this.adapter || this.status !== "ready") {
+            this.cachedSummary = null;
             return this.createState(0, 0, 0, 0);
         }
 
-        return this.createSummaryState();
+        const adapter = this.adapter;
+        const fairyPath = this.fairyPath;
+        const mutationVersion = adapter.getMutationVersion?.();
+        if (
+            mutationVersion !== undefined
+            && this.cachedSummary
+            && this.cachedSummary.adapter === adapter
+            && this.cachedSummary.fairyPath === fairyPath
+            && this.cachedSummary.mutationVersion === mutationVersion
+        ) {
+            return { ...this.cachedSummary.state };
+        }
+
+        const state = await this.createSummaryState();
+        if (
+            mutationVersion !== undefined
+            && this.adapter === adapter
+            && this.status === "ready"
+            && this.fairyPath === fairyPath
+            && adapter.getMutationVersion?.() === mutationVersion
+        ) {
+            this.cachedSummary = {
+                adapter,
+                fairyPath,
+                mutationVersion,
+                state,
+            };
+        }
+        return { ...state };
     }
 
     async clearWorkspace(): Promise<BrowserProjectStorageState> {
         const state = await this.initialize();
         if (!state.available || !this.adapter) return state;
 
+        this.cachedSummary = null;
         if (this.adapter.clear) {
             await this.adapter.clear();
         } else {
@@ -160,8 +213,10 @@ export class BrowserProjectStorage {
     async replaceWorkspaceFiles(files: BrowserWorkspaceFile[]): Promise<BrowserProjectStorageState> {
         const state = await this.initialize();
         if (!state.available || !this.adapter) return state;
+        this.cachedSummary = null;
         const previousFiles = await this.collectFiles(this.adapter, ".");
         const replace = async (nextFiles: readonly BrowserWorkspaceFile[]): Promise<void> => {
+            this.cachedSummary = null;
             if (this.adapter?.clear) await this.adapter.clear();
             else if (this.adapter) await this.clearFilesOnly(this.adapter, ".");
             if (!this.adapter) throw new Error("Browser workspace storage is unavailable.");
@@ -275,9 +330,14 @@ export class BrowserProjectStorage {
     async exportRuntimeBundleZip(
         extraFiles: readonly Array<{ path: string; data: Uint8Array }>[number][] = [],
     ): Promise<BrowserWorkspaceExport> {
-        const runtimeFiles = (await this.readWorkspaceFiles()).filter((file) => (
-            file.path.startsWith(".fairygui-runtime/")
-        ));
+        const adapter = await this.ensureReadyAdapter();
+        let runtimeFiles: BrowserWorkspaceFile[] = [];
+        if (await adapter.exists(".fairygui-runtime")) {
+            const runtimeStat = await adapter.stat(".fairygui-runtime");
+            if (runtimeStat.kind === "directory") {
+                runtimeFiles = await this.collectFiles(adapter, ".fairygui-runtime");
+            }
+        }
         const normalizedExtraFiles: BrowserWorkspaceFile[] = extraFiles.map((file) => ({
             path: file.path.replaceAll("\\", "/").replace(/^\/+/, ""),
             data: file.data,
@@ -300,11 +360,26 @@ export class BrowserProjectStorage {
     }
 
     async readWorkspaceFiles(): Promise<BrowserWorkspaceFile[]> {
+        const adapter = await this.ensureReadyAdapter();
+        return await this.collectFiles(adapter, ".");
+    }
+
+    async hasFile(filePath: string): Promise<boolean> {
+        const adapter = await this.ensureReadyAdapter();
+        try {
+            return (await adapter.stat(filePath)).kind === "file";
+        } catch {
+            return false;
+        }
+    }
+
+    private async ensureReadyAdapter(): Promise<BrowserProjectStorageAdapter> {
+        if (this.status === "ready" && this.adapter) return this.adapter;
         const state = await this.initialize();
         if (!state.available || !this.adapter) {
             throw new Error(state.error || "Browser workspace storage is unavailable.");
         }
-        return await this.collectFiles(this.adapter, ".");
+        return this.adapter;
     }
 
     private async tryCreateOpfsAdapter(): Promise<BrowserProjectStorageAdapter | null> {
@@ -325,6 +400,29 @@ export class BrowserProjectStorage {
     private async createSummaryState(): Promise<BrowserProjectStorageState> {
         const adapter = this.adapter;
         if (!adapter) return this.createState(0, 0, 0, 0);
+
+        if (typeof adapter.getSummaryStats === "function") {
+            try {
+                const summary = await adapter.getSummaryStats(this.fairyPath);
+                return this.createState(
+                    summary.fileCount,
+                    summary.directoryCount,
+                    summary.totalBytes,
+                    adapter.getWriteCount ? adapter.getWriteCount() : 0,
+                    summary.projectFileExists,
+                );
+            } catch (error) {
+                this.error = error instanceof Error ? error.message : String(error);
+                return this.createState(
+                    0,
+                    0,
+                    0,
+                    adapter.getWriteCount ? adapter.getWriteCount() : 0,
+                    false,
+                    "unknown",
+                );
+            }
+        }
 
         let fileCount = 0;
         let directoryCount = 0;
@@ -373,20 +471,19 @@ export class BrowserProjectStorage {
         adapter: BrowserProjectStorageAdapter,
         dirPath: string,
     ): Promise<Array<{ path: string; data: Uint8Array }>> {
-        const files: Array<{ path: string; data: Uint8Array }> = [];
         const names = await adapter.readdir(dirPath);
-        for (const name of names) {
+        const nested = await Promise.all(names.map(async (name) => {
             const childPath = dirPath === "." ? name : adapter.join(dirPath, name);
             const stat = await adapter.stat(childPath);
             if (stat.kind === "directory") {
-                files.push(...await this.collectFiles(adapter, childPath));
-            } else {
-                files.push({
-                    path: childPath,
-                    data: await adapter.readFileRaw(childPath),
-                });
+                return await this.collectFiles(adapter, childPath);
             }
-        }
+            return [{
+                path: childPath,
+                data: await adapter.readFileRaw(childPath),
+            }];
+        }));
+        const files = nested.flat();
         return files.sort((a, b) => a.path.localeCompare(b.path));
     }
 
@@ -428,8 +525,95 @@ export class BrowserProjectStorage {
     }
 }
 
+class BoundedFileBytesCache {
+    private readonly entries = new Map<string, Uint8Array>();
+    private readonly unverifiedWrittenPaths = new Set<string>();
+    private totalBytes = 0;
+
+    getForRead(path: string): Uint8Array | undefined {
+        if (this.unverifiedWrittenPaths.has(path)) return undefined;
+        const existing = this.entries.get(path);
+        if (existing === undefined) return undefined;
+        this.entries.delete(path);
+        this.entries.set(path, existing);
+        return existing;
+    }
+
+    getForWriteCompare(path: string): Uint8Array | undefined {
+        return this.entries.get(path);
+    }
+
+    hasVerifiedFile(path: string): boolean {
+        return this.entries.has(path) && !this.unverifiedWrittenPaths.has(path);
+    }
+
+    getByteLength(path: string): number | undefined {
+        return this.entries.get(path)?.byteLength;
+    }
+
+    setVerified(path: string, data: Uint8Array): void {
+        this.unverifiedWrittenPaths.delete(path);
+        this.store(path, data);
+    }
+
+    setWritten(path: string, data: Uint8Array): void {
+        this.unverifiedWrittenPaths.add(path);
+        this.store(path, data);
+    }
+
+    delete(path: string): void {
+        this.unverifiedWrittenPaths.delete(path);
+        const existing = this.entries.get(path);
+        if (existing !== undefined) {
+            this.totalBytes -= existing.byteLength;
+            this.entries.delete(path);
+        }
+    }
+
+    deleteSubtree(dirPath: string): void {
+        const prefix = dirPath === "." ? "" : `${dirPath}/`;
+        for (const key of [...this.entries.keys()]) {
+            if (dirPath === "." || key === dirPath || key.startsWith(prefix)) {
+                this.delete(key);
+            }
+        }
+        for (const key of [...this.unverifiedWrittenPaths]) {
+            if (dirPath === "." || key === dirPath || key.startsWith(prefix)) {
+                this.unverifiedWrittenPaths.delete(key);
+            }
+        }
+    }
+
+    clear(): void {
+        this.entries.clear();
+        this.unverifiedWrittenPaths.clear();
+        this.totalBytes = 0;
+    }
+
+    private store(path: string, data: Uint8Array): void {
+        const existing = this.entries.get(path);
+        if (existing !== undefined) {
+            this.totalBytes -= existing.byteLength;
+            this.entries.delete(path);
+        }
+        if (data.byteLength > MAX_SINGLE_CACHED_FILE_BYTES) return;
+        const copy = data.slice();
+        this.entries.set(path, copy);
+        this.totalBytes += copy.byteLength;
+        while (this.totalBytes > MAX_FILE_BYTES_CACHE_BYTES && this.entries.size > 1) {
+            const oldestKey = this.entries.keys().next().value;
+            if (oldestKey === undefined) break;
+            const oldest = this.entries.get(oldestKey);
+            this.entries.delete(oldestKey);
+            if (oldest !== undefined) this.totalBytes -= oldest.byteLength;
+        }
+    }
+}
+
 class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
     private writeCount = 0;
+    private mutationVersion = 0;
+    private readonly fileCache = new BoundedFileBytesCache();
 
     private constructor(
         private readonly db: IDBDatabase,
@@ -467,18 +651,16 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
     }
 
     dispose(): void {
+        this.fileCache.clear();
         this.db.close();
     }
 
     async readFile(filePath: string): Promise<string> {
-        return TEXT_DECODER.decode(await this.readFileRaw(filePath));
+        return TEXT_DECODER.decode(await this.readFileBytesInternal(filePath));
     }
 
     async readFileRaw(filePath: string): Promise<Uint8Array> {
-        const path = normalizeStoragePath(filePath);
-        const record = await this.getRecord<IndexedDbFileRecord>("files", path);
-        if (!record) throw createPathError("ENOENT", `File not found: ${path}`);
-        return new Uint8Array(record.data);
+        return (await this.readFileBytesInternal(filePath)).slice();
     }
 
     async writeFile(filePath: string, content: string): Promise<void> {
@@ -487,16 +669,27 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     async writeFileRaw(filePath: string, data: Uint8Array): Promise<void> {
         const path = normalizeStoragePath(filePath);
+        const cached = this.fileCache.getForWriteCompare(path);
+        if (cached !== undefined && bytesEqual(cached, data)) {
+            return;
+        }
         if (path === "." || await this.getRecord("directories", path)) {
             throw createPathError("EISDIR", `Cannot write file over directory: ${path}`);
         }
-        await this.mkdir(dirnameStoragePath(path), { recursive: true });
-        await this.putRecord("files", {
-            path,
-            data: copyArrayBuffer(data),
-            updatedAt: Date.now(),
-        });
+        try {
+            await this.mkdir(dirnameStoragePath(path), { recursive: true });
+            await this.putRecord("files", {
+                path,
+                data: copyArrayBuffer(data),
+                updatedAt: Date.now(),
+            });
+        } catch (error) {
+            this.fileCache.delete(path);
+            throw error;
+        }
+        this.fileCache.setWritten(path, data);
         this.writeCount += 1;
+        this.mutationVersion += 1;
     }
 
     async mkdir(dirPath: string, _options: { recursive?: boolean } = {}): Promise<void> {
@@ -511,6 +704,7 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             }
             await this.putRecord("directories", { path: cursor, updatedAt: Date.now() });
         }
+        this.mutationVersion += 1;
     }
 
     async readdir(dirPath: string): Promise<string[]> {
@@ -519,17 +713,19 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         if (!(await this.getRecord("directories", path))) throw createPathError("ENOENT", `Directory not found: ${path}`);
         const prefix = path === "." ? "" : `${path}/`;
         const names = new Set<string>();
-        const directories = await this.getAllRecords<IndexedDbDirectoryRecord>("directories");
-        const files = await this.getAllRecords<IndexedDbFileRecord>("files");
+        const [directoryPaths, filePaths] = await Promise.all([
+            this.getAllPaths("directories"),
+            this.getAllPaths("files"),
+        ]);
 
-        for (const directory of directories) {
-            if (directory.path === path || !directory.path.startsWith(prefix)) continue;
-            const rest = directory.path.slice(prefix.length);
+        for (const directoryPath of directoryPaths) {
+            if (directoryPath === path || !directoryPath.startsWith(prefix)) continue;
+            const rest = directoryPath.slice(prefix.length);
             if (rest) names.add(rest.split("/")[0]);
         }
-        for (const file of files) {
-            if (!file.path.startsWith(prefix)) continue;
-            const rest = file.path.slice(prefix.length);
+        for (const filePathEntry of filePaths) {
+            if (!filePathEntry.startsWith(prefix)) continue;
+            const rest = filePathEntry.slice(prefix.length);
             if (rest) names.add(rest.split("/")[0]);
         }
         return Array.from(names).sort();
@@ -537,11 +733,13 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     async exists(filePath: string): Promise<boolean> {
         const path = normalizeStoragePath(filePath);
+        if (this.fileCache.hasVerifiedFile(path)) return true;
         return Boolean(await this.getRecord("files", path) || await this.getRecord("directories", path));
     }
 
     async stat(filePath: string): Promise<BrowserStorageStatLike> {
         const path = normalizeStoragePath(filePath);
+        if (this.fileCache.hasVerifiedFile(path)) return { kind: "file" };
         if (await this.getRecord("files", path)) return { kind: "file" };
         if (await this.getRecord("directories", path)) return { kind: "directory" };
         throw createPathError("ENOENT", `Path not found: ${path}`);
@@ -552,7 +750,10 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
     }
 
     async unlink(filePath: string): Promise<void> {
-        await this.deleteRecord("files", normalizeStoragePath(filePath));
+        const path = normalizeStoragePath(filePath);
+        await this.deleteRecord("files", path);
+        this.fileCache.delete(path);
+        this.mutationVersion += 1;
     }
 
     async rmdir(dirPath: string): Promise<void> {
@@ -562,16 +763,18 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             throw createPathError("ENOENT", `Directory not found: ${path}`);
         }
         const prefix = `${path}/`;
-        const [directories, files] = await Promise.all([
-            this.getAllRecords<IndexedDbDirectoryRecord>("directories"),
-            this.getAllRecords<IndexedDbFileRecord>("files"),
+        const [directoryPaths, filePaths] = await Promise.all([
+            this.getAllPaths("directories"),
+            this.getAllPaths("files"),
         ]);
-        if (directories.some((directory) => directory.path.startsWith(prefix))
-            || files.some((file) => file.path.startsWith(prefix))) {
+        if (directoryPaths.some((directoryPath) => directoryPath.startsWith(prefix))
+            || filePaths.some((filePathEntry) => filePathEntry.startsWith(prefix))) {
             throw createPathError("ENOTEMPTY", `Directory is not empty: ${path}`);
         }
         await this.deleteRecord("directories", path);
+        this.fileCache.deleteSubtree(path);
         this.writeCount += 1;
+        this.mutationVersion += 1;
     }
 
     async clear(): Promise<void> {
@@ -579,8 +782,33 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             this.clearStore("files"),
             this.clearStore("directories"),
         ]);
+        this.fileCache.clear();
         this.writeCount += 1;
+        this.mutationVersion += 1;
         await this.mkdir(".", { recursive: true });
+    }
+
+    async getSummaryStats(fairyPath: string): Promise<BrowserStorageSummaryStats> {
+        const targetFairyPath = normalizeStoragePath(fairyPath);
+        const [directories, files] = await Promise.all([
+            this.getAllPaths("directories"),
+            this.getAllRecords<IndexedDbFileRecord>("files"),
+        ]);
+        let totalBytes = 0;
+        let projectFileExists = false;
+        for (const file of files) {
+            totalBytes += file.data.byteLength;
+            if (file.path === targetFairyPath) projectFileExists = true;
+        }
+        if (!projectFileExists && directories.includes(targetFairyPath)) {
+            projectFileExists = true;
+        }
+        return {
+            fileCount: files.length,
+            directoryCount: directories.length,
+            totalBytes,
+            projectFileExists,
+        };
     }
 
     join(...paths: string[]): string {
@@ -597,6 +825,24 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     getWriteCount(): number {
         return this.writeCount;
+    }
+
+    getMutationVersion(): number {
+        return this.mutationVersion;
+    }
+
+    private async readFileBytesInternal(filePath: string): Promise<Uint8Array> {
+        const path = normalizeStoragePath(filePath);
+        const cached = this.fileCache.getForRead(path);
+        if (cached !== undefined) return cached;
+        const record = await this.getRecord<IndexedDbFileRecord>("files", path);
+        if (!record) {
+            this.fileCache.delete(path);
+            throw createPathError("ENOENT", `File not found: ${path}`);
+        }
+        const bytes = new Uint8Array(record.data);
+        this.fileCache.setVerified(path, bytes);
+        return bytes;
     }
 
     private transaction(storeName: string, mode: IDBTransactionMode): IDBObjectStore {
@@ -617,6 +863,20 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             request.onerror = () => reject(request.error || new Error(`IndexedDB getAll failed: ${storeName}`));
             request.onsuccess = () => resolve(request.result as T[]);
         });
+    }
+
+    private getAllPaths(storeName: string): Promise<string[]> {
+        const store = this.transaction(storeName, "readonly") as IDBObjectStore & {
+            getAllKeys?: () => IDBRequest<IDBValidKey[]>;
+        };
+        if (typeof store.getAllKeys === "function") {
+            return new Promise((resolve, reject) => {
+                const request = store.getAllKeys!();
+                request.onerror = () => reject(request.error || new Error(`IndexedDB getAllKeys failed: ${storeName}`));
+                request.onsuccess = () => resolve(request.result.map((key) => String(key)));
+            });
+        }
+        return this.getAllRecords<{ path: string }>(storeName).then((records) => records.map((record) => record.path));
     }
 
     private runWriteTransaction(
@@ -652,19 +912,29 @@ class IndexedDbBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
 class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
     private writeCount = 0;
+    private mutationVersion = 0;
+    private readonly dirCache = new Map<string, FileSystemDirectoryHandle>();
+    private readonly fileCache = new BoundedFileBytesCache();
 
     constructor(
         private readonly root: FileSystemDirectoryHandle,
         private readonly workspaceName: string,
-    ) {}
+    ) {
+        this.dirCache.set(".", root);
+    }
+
+    dispose(): void {
+        this.dirCache.clear();
+        this.dirCache.set(".", this.root);
+        this.fileCache.clear();
+    }
 
     async readFile(filePath: string): Promise<string> {
-        return await (await this.getFile(filePath)).text();
+        return TEXT_DECODER.decode(await this.readFileBytesInternal(filePath));
     }
 
     async readFileRaw(filePath: string): Promise<Uint8Array> {
-        const buffer = await (await this.getFile(filePath)).arrayBuffer();
-        return new Uint8Array(buffer);
+        return (await this.readFileBytesInternal(filePath)).slice();
     }
 
     async writeFile(filePath: string, content: string): Promise<void> {
@@ -673,6 +943,10 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     async writeFileRaw(filePath: string, data: Uint8Array): Promise<void> {
         const path = normalizeStoragePath(filePath);
+        const cached = this.fileCache.getForWriteCompare(path);
+        if (cached !== undefined && bytesEqual(cached, data)) {
+            return;
+        }
         const directory = await this.getDirectory(dirnameStoragePath(path), true);
         const file = await directory.getFileHandle(basenameStoragePath(path), { create: true });
         const writable = await file.createWritable();
@@ -680,6 +954,7 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             await writable.write(copyArrayBuffer(data));
             await writable.close();
         } catch (error) {
+            this.fileCache.delete(path);
             try {
                 await writable.abort();
             } catch {
@@ -687,11 +962,16 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
             }
             throw error;
         }
+        this.fileCache.setWritten(path, data);
         this.writeCount += 1;
+        this.mutationVersion += 1;
     }
 
     async mkdir(dirPath: string, _options: { recursive?: boolean } = {}): Promise<void> {
-        await this.getDirectory(dirPath, true);
+        const path = normalizeStoragePath(dirPath);
+        if (this.dirCache.has(path)) return;
+        await this.getDirectory(path, true);
+        this.mutationVersion += 1;
     }
 
     async readdir(dirPath: string): Promise<string[]> {
@@ -717,14 +997,16 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     async stat(filePath: string): Promise<BrowserStorageStatLike> {
         const path = normalizeStoragePath(filePath);
-        if (path === ".") return { kind: "directory" };
+        if (path === "." || this.dirCache.has(path)) return { kind: "directory" };
+        if (this.fileCache.hasVerifiedFile(path)) return { kind: "file" };
         const parent = await this.getDirectory(dirnameStoragePath(path), false);
         const name = basenameStoragePath(path);
         try {
             await parent.getFileHandle(name);
             return { kind: "file" };
         } catch {
-            await parent.getDirectoryHandle(name);
+            const childDir = await parent.getDirectoryHandle(name);
+            this.dirCache.set(path, childDir);
             return { kind: "directory" };
         }
     }
@@ -737,6 +1019,8 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         const path = normalizeStoragePath(filePath);
         const parent = await this.getDirectory(dirnameStoragePath(path), false);
         await parent.removeEntry(basenameStoragePath(path));
+        this.fileCache.delete(path);
+        this.mutationVersion += 1;
     }
 
     async rmdir(dirPath: string): Promise<void> {
@@ -744,7 +1028,10 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         if (path === ".") throw createPathError("EBUSY", "Cannot remove the storage root.");
         const parent = await this.getDirectory(dirnameStoragePath(path), false);
         await parent.removeEntry(basenameStoragePath(path));
+        this.evictDirCacheSubtree(path);
+        this.fileCache.deleteSubtree(path);
         this.writeCount += 1;
+        this.mutationVersion += 1;
     }
 
     async clear(): Promise<void> {
@@ -755,7 +1042,75 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         for (const name of names) {
             await removableRoot.removeEntry(name, { recursive: true });
         }
+        this.dirCache.clear();
+        this.dirCache.set(".", this.root);
+        this.fileCache.clear();
         this.writeCount += 1;
+        this.mutationVersion += 1;
+    }
+
+    async getSummaryStats(fairyPath: string): Promise<BrowserStorageSummaryStats> {
+        const targetFairyPath = normalizeStoragePath(fairyPath);
+        let fileCount = 0;
+        let directoryCount = 0;
+        let totalBytes = 0;
+        let projectFileExists = false;
+
+        const visitDir = async (dirPath: string, directory: FileSystemDirectoryHandle): Promise<void> => {
+            directoryCount += 1;
+            const iterable = directory as unknown as {
+                entries?: () => AsyncIterableIterator<[string, FileSystemHandle]>;
+                keys?: () => { next(): Promise<{ done?: boolean; value: string }> };
+            };
+            if (typeof iterable.entries === "function") {
+                const tasks: Array<Promise<void>> = [];
+                for await (const [name, handle] of iterable.entries()) {
+                    const childPath = dirPath === "." ? name : joinStoragePath(dirPath, name);
+                    if (handle.kind === "directory") {
+                        const childDir = handle as FileSystemDirectoryHandle;
+                        this.dirCache.set(childPath, childDir);
+                        tasks.push(visitDir(childPath, childDir));
+                    } else {
+                        fileCount += 1;
+                        if (childPath === targetFairyPath) projectFileExists = true;
+                        const cachedLength = this.fileCache.getByteLength(childPath);
+                        if (cachedLength !== undefined) {
+                            totalBytes += cachedLength;
+                        } else {
+                            tasks.push(
+                                (handle as FileSystemFileHandle).getFile().then((file) => {
+                                    totalBytes += file.size;
+                                }),
+                            );
+                        }
+                    }
+                }
+                if (tasks.length > 0) await Promise.all(tasks);
+                return;
+            }
+            if (typeof iterable.keys === "function") {
+                const names = await this.readdir(dirPath);
+                for (const name of names) {
+                    const childPath = dirPath === "." ? name : joinStoragePath(dirPath, name);
+                    const stat = await this.stat(childPath);
+                    if (stat.kind === "directory") {
+                        await visitDir(childPath, await this.getDirectory(childPath, false));
+                    } else {
+                        fileCount += 1;
+                        if (childPath === targetFairyPath) projectFileExists = true;
+                        const cachedLength = this.fileCache.getByteLength(childPath);
+                        if (cachedLength !== undefined) {
+                            totalBytes += cachedLength;
+                        } else {
+                            totalBytes += (await this.getFile(childPath)).size;
+                        }
+                    }
+                }
+            }
+        };
+
+        await visitDir(".", this.root);
+        return { fileCount, directoryCount, totalBytes, projectFileExists };
     }
 
     join(...paths: string[]): string {
@@ -774,12 +1129,31 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
         return this.writeCount;
     }
 
+    getMutationVersion(): number {
+        return this.mutationVersion;
+    }
+
+    private async readFileBytesInternal(filePath: string): Promise<Uint8Array> {
+        const path = normalizeStoragePath(filePath);
+        const cached = this.fileCache.getForRead(path);
+        if (cached !== undefined) return cached;
+        const buffer = await (await this.getFile(path)).arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        this.fileCache.setVerified(path, bytes);
+        return bytes;
+    }
+
     private async getFile(filePath: string): Promise<File> {
         const path = normalizeStoragePath(filePath);
+        const dirPath = dirnameStoragePath(path);
         try {
-            const directory = await this.getDirectory(dirnameStoragePath(path), false);
+            const directory = await this.getDirectory(dirPath, false);
             return await (await directory.getFileHandle(basenameStoragePath(path))).getFile();
         } catch (error) {
+            this.fileCache.delete(path);
+            if (isNotFoundError(error) && dirPath !== ".") {
+                this.evictDirCacheSubtree(dirPath);
+            }
             const message = error instanceof Error ? error.message : String(error);
             throw new Error(`OPFS read failed for ${path}: ${message}`);
         }
@@ -787,13 +1161,48 @@ class OpfsBrowserStorageAdapter implements BrowserProjectStorageAdapter {
 
     private async getDirectory(dirPath: string, create: boolean): Promise<FileSystemDirectoryHandle> {
         const path = normalizeStoragePath(dirPath);
-        if (path === ".") return this.root;
+        const cached = this.dirCache.get(path);
+        if (cached) return cached;
 
+        const parts = path.split("/");
         let current = this.root;
-        for (const part of path.split("/")) {
-            current = await current.getDirectoryHandle(part, { create });
+        let startIndex = 0;
+        let prefix = "";
+        for (let index = parts.length - 1; index >= 1; index -= 1) {
+            const ancestor = parts.slice(0, index).join("/");
+            const ancestorHandle = this.dirCache.get(ancestor);
+            if (ancestorHandle) {
+                current = ancestorHandle;
+                prefix = ancestor;
+                startIndex = index;
+                break;
+            }
+        }
+
+        for (let index = startIndex; index < parts.length; index += 1) {
+            const part = parts[index];
+            try {
+                current = await current.getDirectoryHandle(part, { create });
+            } catch (error) {
+                if (isNotFoundError(error) && prefix) {
+                    this.evictDirCacheSubtree(prefix);
+                }
+                throw error;
+            }
+            prefix = prefix ? `${prefix}/${part}` : part;
+            this.dirCache.set(prefix, current);
         }
         return current;
+    }
+
+    private evictDirCacheSubtree(dirPath: string): void {
+        if (dirPath === ".") return;
+        const prefix = `${dirPath}/`;
+        for (const key of [...this.dirCache.keys()]) {
+            if (key === dirPath || key.startsWith(prefix)) {
+                this.dirCache.delete(key);
+            }
+        }
     }
 }
 
@@ -898,6 +1307,20 @@ function copyArrayBuffer(data: Uint8Array): ArrayBuffer {
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);
     return copy.buffer;
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+    if (left.byteLength !== right.byteLength) return false;
+    for (let index = 0; index < left.byteLength; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
+
+function isNotFoundError(error: unknown): boolean {
+    if (!error || typeof error !== "object") return false;
+    const candidate = error as { name?: unknown; code?: unknown };
+    return candidate.name === "NotFoundError" || candidate.code === "ENOENT";
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

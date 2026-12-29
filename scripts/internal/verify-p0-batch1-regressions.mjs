@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { importTypeScriptModule } from "../import-typescript-module.mjs";
@@ -988,6 +989,546 @@ const [
             /Simulated OPFS QuotaExceededError/,
         );
         assert.equal(abortCount, 1, "OPFS writeFileRaw must call writable.abort() when write() throws.");
+
+        // 5F: OPFS fast summary stats (entries() + file.size, 0 arrayBuffer reads), summary cache,
+        //     no-op write elision, post-write forced readback verification, cache isolation, and unlink/clear invalidation.
+        {
+            const opfsStats = {
+                entriesCalls: 0,
+                arrayBufferCalls: 0,
+                sizeReads: 0,
+                createWritableCalls: 0,
+                getDirectoryHandleCalls: 0,
+            };
+
+            function createTreeOpfsDir(nodeMap = new Map()) {
+                return {
+                    kind: "directory",
+                    async getDirectoryHandle(name, opts = {}) {
+                        opfsStats.getDirectoryHandleCalls += 1;
+                        let entry = nodeMap.get(name);
+                        if (!entry) {
+                            if (!opts.create) {
+                                const err = new Error(`Directory not found: ${name}`);
+                                err.name = "NotFoundError";
+                                throw err;
+                            }
+                            entry = { kind: "directory", children: new Map() };
+                            nodeMap.set(name, entry);
+                        }
+                        if (entry.kind !== "directory") {
+                            const err = new Error(`TypeMismatch: ${name}`);
+                            err.name = "TypeMismatchError";
+                            throw err;
+                        }
+                        return createTreeOpfsDir(entry.children);
+                    },
+                    async getFileHandle(name, opts = {}) {
+                        let entry = nodeMap.get(name);
+                        if (!entry) {
+                            if (!opts.create) {
+                                const err = new Error(`File not found: ${name}`);
+                                err.name = "NotFoundError";
+                                throw err;
+                            }
+                            entry = { kind: "file", bytes: new Uint8Array(0) };
+                            nodeMap.set(name, entry);
+                        }
+                        if (entry.kind !== "file") {
+                            const err = new Error(`TypeMismatch: ${name}`);
+                            err.name = "TypeMismatchError";
+                            throw err;
+                        }
+                        return {
+                            kind: "file",
+                            async getFile() {
+                                return {
+                                    get size() {
+                                        opfsStats.sizeReads += 1;
+                                        return entry.bytes.byteLength;
+                                    },
+                                    async arrayBuffer() {
+                                        opfsStats.arrayBufferCalls += 1;
+                                        return entry.bytes.slice().buffer;
+                                    },
+                                    async text() {
+                                        opfsStats.arrayBufferCalls += 1;
+                                        return new TextDecoder().decode(entry.bytes);
+                                    },
+                                };
+                            },
+                            async createWritable() {
+                                opfsStats.createWritableCalls += 1;
+                                let pending = new Uint8Array(0);
+                                return {
+                                    async write(data) {
+                                        pending = new Uint8Array(data).slice();
+                                    },
+                                    async close() {
+                                        entry.bytes = pending;
+                                    },
+                                    async abort() {},
+                                };
+                            },
+                        };
+                    },
+                    async removeEntry(name) {
+                        if (!nodeMap.delete(name)) {
+                            const err = new Error(`Not found: ${name}`);
+                            err.name = "NotFoundError";
+                            throw err;
+                        }
+                    },
+                    async *entries() {
+                        opfsStats.entriesCalls += 1;
+                        for (const [name, entry] of nodeMap.entries()) {
+                            if (entry.kind === "directory") {
+                                yield [name, createTreeOpfsDir(entry.children)];
+                            } else {
+                                yield [name, await this.getFileHandle(name)];
+                            }
+                        }
+                    },
+                    async *keys() {
+                        for (const name of nodeMap.keys()) yield name;
+                    },
+                };
+            }
+
+            const rootMap = new Map();
+            const preSeededRoot = new Map([
+                ["Demo.fairy", { kind: "file", bytes: new TextEncoder().encode("<project />") }],
+                ["assets", {
+                    kind: "directory",
+                    children: new Map([
+                        ["Bag", {
+                            kind: "directory",
+                            children: new Map([
+                                ["BagWin.xml", { kind: "file", bytes: new TextEncoder().encode("<component />") }],
+                                ["icon.png", { kind: "file", bytes: new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]) }],
+                            ]),
+                        }],
+                    ]),
+                }],
+            ]);
+            rootMap.set("workspace-perf-opfs", { kind: "directory", children: preSeededRoot });
+
+            Object.defineProperty(globalThis, "navigator", {
+                configurable: true,
+                value: {
+                    locks: fakeLocks,
+                    storage: {
+                        getDirectory: async () => createTreeOpfsDir(rootMap),
+                    },
+                },
+            });
+
+            const perfStorage = new BrowserProjectStorage("workspace-perf-opfs", "Demo.fairy");
+            const state1 = await perfStorage.initialize();
+            assert.equal(state1.kind, "opfs");
+            assert.equal(state1.projectFileExists, true);
+            assert.equal(state1.fileCount, 3);
+            assert.equal(state1.totalBytes, 11 + 13 + 8);
+            assert.equal(opfsStats.arrayBufferCalls, 0, "OPFS getState() must use file.size and never read file contents.");
+
+            // Repeated getState() calls without mutation must hit summary cache (0 OPFS scans).
+            const entriesAfterInit = opfsStats.entriesCalls;
+            const state2 = await perfStorage.getState();
+            const state3 = await perfStorage.getState();
+            assert.equal(opfsStats.entriesCalls, entriesAfterInit, "Unmutated getState() calls must hit summary cache.");
+            assert.equal(state2.fileCount, 3);
+            assert.equal(state3.totalBytes, state1.totalBytes);
+
+            // Read all 3 pre-seeded files (populates verified read cache) and confirm returned Uint8Array is isolated.
+            const perfAdapter = perfStorage.getAdapter();
+            const iconBytes1 = await perfAdapter.readFileRaw("assets/Bag/icon.png");
+            await perfAdapter.readFile("Demo.fairy");
+            await perfAdapter.readFile("assets/Bag/BagWin.xml");
+            assert.equal(opfsStats.arrayBufferCalls, 3);
+            iconBytes1[0] = 0; // Mutate caller buffer; must not poison adapter cache.
+            const iconBytes2 = await perfAdapter.readFileRaw("assets/Bag/icon.png");
+            assert.equal(iconBytes2[0], 137, "Read cache must return isolated Uint8Array copies.");
+            assert.equal(opfsStats.arrayBufferCalls, 3, "Verified file read must hit memory cache.");
+
+            // Re-write all 3 files where only BagWin.xml actually changed -> only 1 OPFS createWritable() call!
+            opfsStats.createWritableCalls = 0;
+            await perfAdapter.writeFile("Demo.fairy", "<project />");
+            await perfAdapter.writeFileRaw("assets/Bag/icon.png", new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]));
+            await perfAdapter.writeFile("assets/Bag/BagWin.xml", "<component v='2' />");
+            assert.equal(
+                opfsStats.createWritableCalls,
+                1,
+                "No-op write elision must skip unchanged files and only write modified files to OPFS.",
+            );
+
+            // Post-write readback: BagWin.xml MUST perform 1 real OPFS read to verify persistence; untouched files stay cached.
+            const arrayBuffersBeforeVerify = opfsStats.arrayBufferCalls;
+            assert.equal(await perfAdapter.readFile("Demo.fairy"), "<project />");
+            assert.equal((await perfAdapter.readFileRaw("assets/Bag/icon.png")).byteLength, 8);
+            assert.equal(opfsStats.arrayBufferCalls, arrayBuffersBeforeVerify);
+            assert.equal(await perfAdapter.readFile("assets/Bag/BagWin.xml"), "<component v='2' />");
+            assert.equal(
+                opfsStats.arrayBufferCalls,
+                arrayBuffersBeforeVerify + 1,
+                "Newly written files must bypass read cache once for real OPFS readback verification.",
+            );
+
+            // Summary cache must have invalidated on write and refreshed totalBytes.
+            const stateAfterWrite = await perfStorage.getState();
+            assert.equal(stateAfterWrite.totalBytes, 11 + 19 + 8);
+            assert.equal(await perfStorage.hasFile("Demo.fairy"), true);
+            assert.equal(await perfStorage.hasFile("missing.fairy"), false);
+
+            // unlink() must invalidate write-elision cache so re-writing the same bytes writes physically.
+            await perfAdapter.unlink("assets/Bag/icon.png");
+            const writesBeforeRecreate = opfsStats.createWritableCalls;
+            await perfAdapter.writeFileRaw("assets/Bag/icon.png", new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]));
+            assert.equal(opfsStats.createWritableCalls, writesBeforeRecreate + 1, "unlink() must invalidate file cache.");
+
+            // clear() must invalidate both file and directory caches.
+            await perfAdapter.clear();
+            const writesAfterClear = opfsStats.createWritableCalls;
+            await perfAdapter.writeFile("Demo.fairy", "<project />");
+            assert.equal(opfsStats.createWritableCalls, writesAfterClear + 1, "clear() must invalidate file cache.");
+        }
+
+        // 5G: IndexedDB getAllKeys() for readdir + single-pass summary stats + no-op write elision
+        {
+            const idbPerfCounters = { getAllFiles: 0, getAllKeysFiles: 0, putFiles: 0 };
+            const baseIdbEnv = createFakeIndexedDb();
+            const wrappedIdb = {
+                open(name) {
+                    const req = baseIdbEnv.fakeIndexedDb.open(name);
+                    const origOpen = () => {};
+                    void origOpen;
+                    const origDescriptor = Object.getOwnPropertyDescriptor(req, "onsuccess");
+                    let userOnSuccess = null;
+                    Object.defineProperty(req, "onsuccess", {
+                        configurable: true,
+                        get() { return userOnSuccess; },
+                        set(fn) {
+                            userOnSuccess = function (...args) {
+                                const db = req.result;
+                                const origTx = db.transaction.bind(db);
+                                db.transaction = (storeName, mode) => {
+                                    const tx = origTx(storeName, mode);
+                                    const origStore = tx.objectStore.bind(tx);
+                                    tx.objectStore = (targetName) => {
+                                        const store = origStore(targetName);
+                                        const origGetAll = store.getAll.bind(store);
+                                        const origPut = store.put.bind(store);
+                                        store.getAll = () => {
+                                            if (targetName === "files") idbPerfCounters.getAllFiles += 1;
+                                            return origGetAll();
+                                        };
+                                        store.getAllKeys = () => {
+                                            if (targetName === "files") idbPerfCounters.getAllKeysFiles += 1;
+                                            const r = { result: [], error: null, onsuccess: null, onerror: null };
+                                            const inner = origGetAll();
+                                            inner.onsuccess = () => {
+                                                r.result = inner.result.map((item) => item.path);
+                                                r.onsuccess?.();
+                                            };
+                                            inner.onerror = () => {
+                                                r.error = inner.error;
+                                                r.onerror?.();
+                                            };
+                                            return r;
+                                        };
+                                        store.put = (val) => {
+                                            if (targetName === "files") idbPerfCounters.putFiles += 1;
+                                            return origPut(val);
+                                        };
+                                        return store;
+                                    };
+                                    return tx;
+                                };
+                                return fn?.apply(this, args);
+                            };
+                        },
+                    });
+                    void origDescriptor;
+                    return req;
+                },
+            };
+            globalThis.indexedDB = wrappedIdb;
+            Object.defineProperty(globalThis, "navigator", {
+                configurable: true,
+                value: { locks: fakeLocks, storage: {} },
+            });
+
+            const idbPerfWs = new BrowserProjectStorage("workspace-perf-idb", "Demo.fairy");
+            await idbPerfWs.initialize();
+            const idbAdapter = idbPerfWs.getAdapter();
+            await idbAdapter.writeFile("Demo.fairy", "<project />");
+            await idbAdapter.writeFile("assets/Bag/BagWin.xml", "<component />");
+            assert.equal(idbPerfCounters.putFiles, 2);
+
+            // No-op write elision on IndexedDB
+            await idbAdapter.writeFile("Demo.fairy", "<project />");
+            assert.equal(idbPerfCounters.putFiles, 2, "IndexedDB writeFileRaw must elide unchanged writes.");
+
+            // readdir must use getAllKeys without calling getAll on files store
+            const getAllBeforeReaddir = idbPerfCounters.getAllFiles;
+            const entries = await idbAdapter.readdir("assets/Bag");
+            assert.deepEqual(entries, ["BagWin.xml"]);
+            assert.equal(idbPerfCounters.getAllFiles, getAllBeforeReaddir, "IndexedDB readdir must prefer getAllKeys over getAll.");
+            assert.ok(idbPerfCounters.getAllKeysFiles > 0);
+
+            // Repeated getState() calls must hit summary cache (1 single getAll on first call, 0 on second)
+            const getAllBeforeState = idbPerfCounters.getAllFiles;
+            const s1 = await idbPerfWs.getState();
+            const s2 = await idbPerfWs.getState();
+            assert.equal(s1.fileCount, 2);
+            assert.equal(s2.fileCount, 2);
+            assert.equal(idbPerfCounters.getAllFiles, getAllBeforeState + 1, "IndexedDB summary stats must run once and cache.");
+        }
+
+        // 5H: Sole dirty component close routing must prefer saveComponents instead of forcing full save
+        {
+            const editorShellSource = readFileSync("src/editor/EditorShell.ts", "utf8");
+            const tabCloseSection = editorShellSource.slice(
+                editorShellSource.indexOf("private requestDocumentTabClose"),
+                editorShellSource.indexOf("private onDocumentClosed"),
+            );
+            assert.equal(
+                tabCloseSection.includes("const useFullSave = this.isSoleDirtyComponentTab"),
+                false,
+                "Closing the sole dirty component tab must try scoped saveComponents before falling back to full save.",
+            );
+            assert.equal(
+                tabCloseSection.includes("allowFullSaveFallback"),
+                true,
+                "Closing the sole dirty component tab must allow safe full-save fallback only when scoped save rejects metadata/baseline changes.",
+            );
+        }
+
+        // 5I: Lightweight post-save reload verification skips unchanged binary reads while preserving workingProject bytes
+        //     and falls back to full binary reload for binary-mutating targets.
+        {
+            const { MemoryBrowserStorage } = await import("../browser-storage-fixture.mjs");
+            const { BrowserLiveSessionBridge } = await importTypeScriptModule(
+                "src/editor/services/BrowserLiveSessionBridge.ts",
+            );
+            const {
+                createDisplayNodeSaveTarget,
+                createTransactionSaveTarget,
+                saveTargetRequiresBinaryReload,
+            } = await importTypeScriptModule(
+                "src/editor/services/BrowserSaveTargetVerifier.ts",
+            );
+
+            assert.equal(
+                saveTargetRequiresBinaryReload({
+                    kind: "displayNode",
+                    selector: { packageId: "p1", componentResourceId: "c1", displayNodeId: "n0" },
+                    expected: {},
+                }),
+                false,
+            );
+            assert.equal(
+                saveTargetRequiresBinaryReload({
+                    kind: "transaction",
+                    operation: { opId: "1", kind: "setComponentProps", selector: { packageId: "p1", componentResourceId: "c1" }, props: {} },
+                    expected: {},
+                    description: "comp",
+                }),
+                false,
+            );
+            assert.equal(
+                saveTargetRequiresBinaryReload({
+                    kind: "transaction",
+                    operation: { opId: "2", kind: "replaceResourceBytes", selector: { packageId: "p1", resourceId: "img1" }, sourceBytes: new Uint8Array([1]) },
+                    expected: {},
+                    description: "bytes",
+                }),
+                true,
+            );
+            assert.equal(
+                saveTargetRequiresBinaryReload({
+                    kind: "transactionBatch",
+                    operations: [
+                        { opId: "3", kind: "setDisplayNodeProps", selector: { packageId: "p1", componentResourceId: "c1", displayNodeId: "n0" }, props: {} },
+                        { opId: "4", kind: "retargetResourceReferences", from: { packageId: "p1", resourceId: "img1" }, to: { packageId: "p1", resourceId: "img2" } },
+                    ],
+                    expected: [{}, {}],
+                    description: "batch",
+                }),
+                true,
+            );
+
+            const pngFirst = new Uint8Array(readFileSync("samples/FairyGUI-layabox/demo/UIProject/assets/Bag/images/0.png"));
+            const pngSecond = new Uint8Array(readFileSync("samples/FairyGUI-layabox/demo/UIProject/assets/Bag/images/1.png"));
+            const fntText = [
+                'info face="TestFont" size=24',
+                "common lineHeight=24 base=20 scaleW=64 scaleH=64 pages=1",
+                "char id=65 x=0 y=0 width=10 height=10 xoffset=0 yoffset=0 xadvance=12 page=0 chnl=15",
+            ].join("\n");
+
+            const mem = new MemoryBrowserStorage();
+            await mem.writeFile("Demo.fairy", '<?xml version="1.0" encoding="utf-8"?>\n<projectDescription id="proj_lite" type="LayaBox" version="3.0"/>\n');
+            await mem.writeFile("settings/Publish.json", JSON.stringify({
+                fileExtension: "fui",
+                binaryFormat: true,
+                compressDesc: false,
+            }));
+            await mem.writeFile("assets/Main/package.xml", [
+                '<?xml version="1.0" encoding="utf-8"?>',
+                '<packageDescription id="pkg_main">',
+                "  <resources>",
+                '    <component id="cmp_a" name="CompA.xml" path="/" exported="true"/>',
+                '    <image id="img_1" name="pic.png" path="/"/>',
+                '    <font id="fnt_1" name="font.fnt" path="/"/>',
+                "  </resources>",
+                '  <publish name="Main"/>',
+                "</packageDescription>",
+            ].join("\n"));
+            await mem.writeFile("assets/Main/CompA.xml", [
+                '<?xml version="1.0" encoding="utf-8"?>',
+                '<component size="200,100">',
+                "  <displayList>",
+                '    <text id="n0_abc" name="title" xy="10,20" size="100,24" text="Hello"/>',
+                "  </displayList>",
+                "</component>",
+            ].join("\n"));
+            await mem.writeFileRaw("assets/Main/pic.png", pngFirst.slice());
+            await mem.writeFileRaw("assets/Main/font.fnt", new TextEncoder().encode(fntText));
+
+            const readPaths = [];
+            const origMemReadFileRaw = mem.readFileRaw.bind(mem);
+            mem.readFileRaw = async (filePath) => {
+                readPaths.push(filePath);
+                return await origMemReadFileRaw(filePath);
+            };
+
+            const liteStorage = new BrowserProjectStorage("workspace-lite-reload", "Demo.fairy");
+            liteStorage.status = "ready";
+            liteStorage.kind = "memory";
+            liteStorage.adapter = mem;
+
+            const bridge = new BrowserLiveSessionBridge(liteStorage);
+            const fileSystem = backend.createBackendStorageFileSystem(mem);
+            const runtime = new backend.BackendRuntime({ fileSystem });
+            const opened = await runtime.openSession({ projectPath: "Demo.fairy" });
+            assert.equal(opened.ok, true, `openSession failed: ${opened.error?.message}`);
+            const initialDoc = await new backend.ProjectReader(fileSystem).read("Demo.fairy", {
+                includeBinaryData: true,
+                hydrateResourceBytes: true,
+            });
+            const initialProject = backend.liftDocumentToUamProject(initialDoc);
+
+            bridge.status = "connected";
+            bridge.backendModule = backend;
+            bridge.runtime = runtime;
+            bridge.hostController = backend.createBackendHostController(runtime);
+            bridge.fileSystem = fileSystem;
+            bridge.sessionId = opened.data.sessionId;
+            bridge.revision = opened.data.revision;
+            bridge.dirty = opened.data.dirty;
+            bridge.projectSource = "browser_workspace";
+            bridge.setWorkingProject(initialProject, "BrowserWorkspace");
+            const initialImg = bridge.getWorkingProject().packages
+                .find((pkg) => pkg.id === "pkg_main")
+                .resources.find((res) => res.id === "img_1");
+            const initialImgDims = { ...initialImg.dimensions };
+            assert.ok(initialImgDims.width > 0 && initialImgDims.height > 0);
+
+            // A) Display node edit -> lightweight post-save reload (0 readFileRaw calls, bytes & dimensions preserved)
+            const nodeOp = {
+                opId: "lite-node-1",
+                kind: "setDisplayNodeProps",
+                selector: { packageId: "pkg_main", componentResourceId: "cmp_a", displayNodeId: "n0_abc" },
+                props: { position: { x: 42, y: 20 } },
+            };
+            const appliedNode = await bridge.applyTransaction([nodeOp], bridge.getState().revision);
+            assert.equal(appliedNode.ok, true, `applyTransaction(node) failed: ${appliedNode.error?.message}`);
+            const nodeTarget = createDisplayNodeSaveTarget(bridge.getWorkingProject(), nodeOp.selector);
+            assert.ok(nodeTarget);
+
+            readPaths.length = 0;
+            const liteSaved = await bridge.saveWorkspace(nodeTarget);
+            assert.equal(liteSaved.save.ok, true);
+            assert.equal(liteSaved.reload.ok, true);
+            assert.equal(liteSaved.reload.mode, "lightweight", "Display node save must use lightweight reload.");
+            assert.equal(
+                readPaths.some((p) => p.endsWith("pic.png") || p.endsWith("font.fnt")),
+                false,
+                `Lightweight reload must not read unchanged binary resources, saw: ${readPaths.join(", ")}`,
+            );
+            assert.equal(
+                readPaths.some((p) => p.endsWith("CompA.xml")),
+                true,
+                "Lightweight reload must still re-read component XML from storage.",
+            );
+
+            const projectAfterLite = bridge.getWorkingProject();
+            const mainPkgAfterLite = projectAfterLite.packages.find((pkg) => pkg.id === "pkg_main");
+            const imgAfterLite = mainPkgAfterLite.resources.find((res) => res.id === "img_1");
+            const fntAfterLite = mainPkgAfterLite.resources.find((res) => res.id === "fnt_1");
+            const compAfterLite = mainPkgAfterLite.resources.find((res) => res.id === "cmp_a");
+            assert.equal(compAfterLite.component.displayList[0].position.x, 42);
+            assert.deepEqual(imgAfterLite.dimensions, initialImgDims);
+            assert.equal(imgAfterLite.sourceBytes.byteLength, pngFirst.byteLength);
+            assert.equal(fntAfterLite.font.lineHeight, 24);
+            assert.equal(fntAfterLite.sourceBytes.byteLength, new TextEncoder().encode(fntText).byteLength);
+
+            // B) Binary replaceResourceBytes edit -> full binary post-save reload (reads & verifies persisted bytes)
+            const bytesOp = {
+                opId: "full-bytes-1",
+                kind: "replaceResourceBytes",
+                selector: { packageId: "pkg_main", resourceId: "img_1" },
+                sourceBytes: pngSecond.slice(),
+            };
+            const appliedBytes = await bridge.applyTransaction([bytesOp], bridge.getState().revision);
+            assert.equal(appliedBytes.ok, true, `applyTransaction(bytes) failed: ${appliedBytes.error?.message}`);
+            const bytesTarget = createTransactionSaveTarget(bridge.getWorkingProject(), [bytesOp]);
+            assert.ok(bytesTarget);
+
+            readPaths.length = 0;
+            const fullSaved = await bridge.saveWorkspace(bytesTarget);
+            assert.equal(fullSaved.save.ok, true);
+            assert.equal(fullSaved.reload.ok, true);
+            assert.equal(fullSaved.reload.mode, "full", "Binary resource save must use full binary reload.");
+            assert.equal(
+                readPaths.some((p) => p.endsWith("pic.png")),
+                true,
+                "Full binary reload must read and verify persisted binary files.",
+            );
+
+            const imgAfterFull = bridge.getWorkingProject().packages
+                .find((pkg) => pkg.id === "pkg_main")
+                .resources.find((res) => res.id === "img_1");
+            assert.ok(imgAfterFull.dimensions.width > 0 && imgAfterFull.dimensions.height > 0);
+            assert.equal(imgAfterFull.sourceBytes.byteLength, pngSecond.byteLength);
+
+            // C) Fail-closed fallback: if previousWorkingProject lacks a resource present on disk, lightweight reload falls back to full binary reload
+            const nodeOp2 = {
+                opId: "lite-node-fallback",
+                kind: "setDisplayNodeProps",
+                selector: { packageId: "pkg_main", componentResourceId: "cmp_a", displayNodeId: "n0_abc" },
+                props: { position: { x: 88, y: 20 } },
+            };
+            const appliedNode2 = await bridge.applyTransaction([nodeOp2], bridge.getState().revision);
+            assert.equal(appliedNode2.ok, true);
+            const nodeTarget2 = createDisplayNodeSaveTarget(bridge.getWorkingProject(), nodeOp2.selector);
+            assert.ok(nodeTarget2);
+            // Simulate a stale previousWorkingProject missing img_1
+            const workingPkg = bridge.workingProject.packages.find((pkg) => pkg.id === "pkg_main");
+            workingPkg.resources = workingPkg.resources.filter((res) => res.id !== "img_1");
+
+            readPaths.length = 0;
+            const fallbackSaved = await bridge.saveWorkspace(nodeTarget2);
+            assert.equal(fallbackSaved.save.ok, true);
+            assert.equal(fallbackSaved.reload.ok, true);
+            assert.equal(fallbackSaved.reload.mode, "full", "Missing resource in previous workingProject must fail-closed fall back to full binary reload.");
+            assert.equal(readPaths.some((p) => p.endsWith("pic.png")), true);
+            const restoredImg = bridge.getWorkingProject().packages
+                .find((pkg) => pkg.id === "pkg_main")
+                .resources.find((res) => res.id === "img_1");
+            assert.equal(restoredImg.sourceBytes.byteLength, pngSecond.byteLength);
+
+            await runtime.closeSession({ sessionId: opened.data.sessionId });
+        }
     } finally {
         globalThis.indexedDB = originalIndexedDb;
         if (originalNavigatorDescriptor) {
@@ -1008,5 +1549,9 @@ console.log(JSON.stringify({
         "browser project storage scopes Web Locks by storage kind and workspace name",
         "indexeddb waits for transaction.oncomplete, rejects onabort, cleans up open() failures, and guards file/dir collisions",
         "opfs aborts writable stream on write failure",
+        "opfs fast summary stats (entries + file.size), summary cache, no-op write elision, and forced post-write readback verification",
+        "indexeddb getAllKeys readdir, single-pass summary cache, and no-op write elision",
+        "sole dirty component tab close prefers scoped saveComponents with safe full-save fallback",
+        "lightweight post-save reload skips unchanged binary reads while preserving bytes and falls back to full binary reload for binary-mutating targets",
     ],
 }));

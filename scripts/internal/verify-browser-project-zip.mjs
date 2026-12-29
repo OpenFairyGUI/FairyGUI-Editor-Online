@@ -91,7 +91,26 @@ assert.deepEqual(
 
 await adapter.writeFileRaw(".fairygui-runtime/manifest.json", encoder.encode("{}"));
 await adapter.writeFileRaw(".fairygui-runtime/Bag.fui", new Uint8Array([7, 8, 9]));
-const runtimeExported = await storage.exportRuntimeBundleZip();
+const origReadFileRaw = adapter.readFileRaw.bind(adapter);
+const runtimeReadPaths = [];
+adapter.readFileRaw = async (filePath) => {
+    runtimeReadPaths.push(filePath);
+    if (!filePath.startsWith(".fairygui-runtime/")) {
+        throw new Error(`exportRuntimeBundleZip must not read non-runtime file: ${filePath}`);
+    }
+    return await origReadFileRaw(filePath);
+};
+let runtimeExported;
+try {
+    runtimeExported = await storage.exportRuntimeBundleZip();
+} finally {
+    adapter.readFileRaw = origReadFileRaw;
+}
+assert.deepEqual(
+    runtimeReadPaths.sort(),
+    [".fairygui-runtime/Bag.fui", ".fairygui-runtime/manifest.json"],
+    "exportRuntimeBundleZip must scan only .fairygui-runtime without reading authoring source files.",
+);
 const runtimeRoundTrip = await readZipProjectFiles(new File(
     [new Uint8Array(await runtimeExported.blob.arrayBuffer())],
     runtimeExported.fileName,
